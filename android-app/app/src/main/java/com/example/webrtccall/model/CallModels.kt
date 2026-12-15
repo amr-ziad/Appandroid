@@ -1,0 +1,106 @@
+package com.example.webrtccall.model
+
+enum class CallType(val raw: String) {
+    AUDIO("audio"),
+    VIDEO("video");
+
+    companion object {
+        fun fromRaw(value: String?): CallType =
+            if (value.equals("video", ignoreCase = true)) VIDEO else AUDIO
+    }
+}
+
+enum class CallPhase {
+    IDLE,
+    OUTGOING_RINGING,
+    INCOMING_RINGING,
+    CONNECTING,
+    CONNECTED,
+    ENDED
+}
+
+enum class CallDirection {
+    OUTGOING,
+    INCOMING,
+    MISSED,
+    REJECTED
+}
+
+enum class AudioOutputRoute {
+    EARPIECE,
+    SPEAKER,
+    BLUETOOTH
+}
+
+enum class NetworkQuality(val labelAr: String) {
+    EXCELLENT("ممتاز"),
+    GOOD("جيد"),
+    FAIR("متوسط"),
+    POOR("ضعيف")
+}
+
+data class CallChatMessage(
+    val id: String,
+    val senderName: String,
+    val text: String,
+    val isFromMe: Boolean,
+    val timestampMillis: Long = System.currentTimeMillis()
+)
+
+data class CallHistoryItem(
+    val id: String,
+    val remoteUserId: String,
+    val remoteUserName: String,
+    val callType: CallType,
+    val direction: CallDirection,
+    val durationSeconds: Long,
+    val timestampMillis: Long
+)
+
+data class OnlineUser(
+    val userId: String,
+    val name: String,
+    val inCall: Boolean = false
+)
+
+data class IncomingCallInfo(
+    val callId: String,
+    val callerId: String,
+    val callerName: String,
+    val callType: CallType
+)
+
+data class CallUiState(
+    val localUserId: String = "",
+    val localUserName: String = "",
+    val serverUrl: String = "",
+    val isRegistered: Boolean = false,
+    val isSocketConnected: Boolean = false,
+    val isFcmReady: Boolean = false,
+    val isTurnEnabled: Boolean = false,
+    val onlineUsers: List<OnlineUser> = emptyList(),
+    val searchQuery: String = "",
+    val callHistory: List<CallHistoryItem> = emptyList(),
+    val phase: CallPhase = CallPhase.IDLE,
+    val callId: String? = null,
+    val remoteUserId: String? = null,
+    val remoteUserName: String = "",
+    val callType: CallType = CallType.AUDIO,
+    val isMuted: Boolean = false,
+    val isSpeakerOn: Boolean = false,
+    val audioRoute: AudioOutputRoute = AudioOutputRoute.EARPIECE,
+    val isBluetoothAvailable: Boolean = false,
+    val isCameraOn: Boolean = true,
+    val isFrontCamera: Boolean = true,
+    val isRemoteMuted: Boolean = false,
+    val isRemoteCameraOn: Boolean = true,
+    val elapsedSeconds: Long = 0L,
+    val networkQuality: NetworkQuality = NetworkQuality.EXCELLENT,
+    val rttMs: Int? = null,
+    val connectionQualityLabel: String = "HD",
+    val chatMessages: List<CallChatMessage> = emptyList(),
+    val unreadChatCount: Int = 0,
+    val isChatOpen: Boolean = false,
+    val isInPipMode: Boolean = false,
+    val statusMessage: String? = null
+)

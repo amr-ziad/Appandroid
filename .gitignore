@@ -1,0 +1,25 @@
+# Node.js / Signaling Server
+node_modules/
+signaling-server/.env
+signaling-server/data/
+signaling-server/service-account.json
+
+# Hetzner Deployment Secrets & Data
+deploy/hetzner/.env
+deploy/hetzner/data/
+deploy/hetzner/secrets/
+
+# Android / Gradle
+android-app/.gradle/
+android-app/.idea/
+android-app/local.properties
+android-app/build/
+android-app/app/build/
+android-app/app/google-services.json
+*.iml
+*.keystore
+*.jks
+
+# OS
+.DS_Store
+Thumbs.db

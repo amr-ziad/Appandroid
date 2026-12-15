@@ -1,0 +1,482 @@
+package com.example.webrtccall.ui.screens
+
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BluetoothAudio
+import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.webrtccall.model.AudioOutputRoute
+import com.example.webrtccall.model.CallPhase
+import com.example.webrtccall.model.CallUiState
+import com.example.webrtccall.model.NetworkQuality
+import com.example.webrtccall.ui.components.InCallChatOverlay
+import com.example.webrtccall.ui.theme.AcceptGreen
+import com.example.webrtccall.ui.theme.AccentCyan
+import com.example.webrtccall.ui.theme.AccentIndigo
+import com.example.webrtccall.ui.theme.MidnightBg
+import com.example.webrtccall.ui.theme.RejectRed
+import com.example.webrtccall.ui.theme.TextPrimary
+import com.example.webrtccall.ui.theme.TextSecondary
+
+@Composable
+fun VoiceCallScreen(
+    state: CallUiState,
+    onToggleMute: () -> Unit,
+    onCycleAudioRoute: () -> Unit,
+    onUpgradeToVideo: () -> Unit,
+    onToggleChat: () -> Unit,
+    onSendChatMessage: (String) -> Unit,
+    onEndCall: () -> Unit
+) {
+    val isConnected = state.phase == CallPhase.CONNECTED
+    val qualityColor = when (state.networkQuality) {
+        NetworkQuality.EXCELLENT -> AcceptGreen
+        NetworkQuality.GOOD -> AccentCyan
+        NetworkQuality.FAIR -> Color(0xFFFBBF24)
+        NetworkQuality.POOR -> RejectRed
+    }
+
+    val (audioIcon, audioLabel, audioActive) = when (state.audioRoute) {
+        AudioOutputRoute.BLUETOOTH -> Triple(Icons.Rounded.BluetoothAudio, "بلوتوث", true)
+        AudioOutputRoute.SPEAKER -> Triple(Icons.Rounded.VolumeUp, "المكبر", true)
+        AudioOutputRoute.EARPIECE -> Triple(Icons.Rounded.VolumeOff, "السماعة", false)
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(Color(0xFF172554), MidnightBg, Color(0xFF060913)),
+                    radius = 1100f
+                )
+            )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 24.dp, vertical = 44.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            // Top Encrypted & Live Network Quality Badge
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = Color.White.copy(alpha = 0.08f),
+                modifier = Modifier.border(
+                    width = 1.dp,
+                    color = Color.White.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(50)
+                )
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = null,
+                        tint = qualityColor,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "مكالمة مشفّرة • ${state.connectionQualityLabel}",
+                        color = TextPrimary.copy(alpha = 0.92f),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
+            // Center Pulsing Avatar + Caller Name + Live Equalizer + Timer
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                PulsingVoiceAvatar(
+                    name = state.remoteUserName.ifEmpty { "متصل" },
+                    active = isConnected && !state.isRemoteMuted
+                )
+
+                Spacer(Modifier.height(24.dp))
+
+                Text(
+                    text = state.remoteUserName.ifEmpty { "مكالمة صوتية" },
+                    color = TextPrimary,
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold
+                )
+
+                Spacer(Modifier.height(10.dp))
+
+                if (isConnected) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(qualityColor)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = formatDuration(state.elapsedSeconds),
+                            color = AccentCyan,
+                            fontSize = 20.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+
+                    VoiceEqualizerBars(isActive = !state.isMuted)
+                } else {
+                    Text(
+                        text = when (state.phase) {
+                            CallPhase.OUTGOING_RINGING -> "جارٍ الرنين..."
+                            CallPhase.CONNECTING -> "جارٍ تأمين الاتصال..."
+                            else -> state.statusMessage ?: "جارٍ الاتصال..."
+                        },
+                        color = AccentCyan,
+                        fontSize = 16.sp
+                    )
+                }
+
+                if (state.isRemoteMuted) {
+                    Spacer(Modifier.height(12.dp))
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = RejectRed.copy(alpha = 0.16f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MicOff,
+                                contentDescription = null,
+                                tint = RejectRed,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "الطرف الآخر كتم الميكروفون",
+                                color = Color(0xFFFCA5A5),
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Bottom Action Pills (Upgrade to Video + P2P Chat) & Main Dock
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                if (isConnected) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(bottom = 14.dp)
+                    ) {
+                        QuickPillAction(
+                            icon = Icons.Rounded.Videocam,
+                            label = "تحويل لفيديو",
+                            badgeCount = 0,
+                            onClick = onUpgradeToVideo
+                        )
+                        QuickPillAction(
+                            icon = Icons.Rounded.ChatBubbleOutline,
+                            label = "دردشة P2P",
+                            badgeCount = state.unreadChatCount,
+                            onClick = onToggleChat
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(32.dp),
+                    color = Color.White.copy(alpha = 0.08f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(
+                            width = 1.dp,
+                            color = Color.White.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(32.dp)
+                        )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 18.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        VoiceControlButton(
+                            icon = if (state.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                            label = if (state.isMuted) "مكتوم" else "الميكروفون",
+                            isActive = state.isMuted,
+                            onClick = onToggleMute
+                        )
+
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            IconButton(
+                                onClick = onEndCall,
+                                modifier = Modifier
+                                    .size(68.dp)
+                                    .clip(CircleShape)
+                                    .background(RejectRed)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CallEnd,
+                                    contentDescription = "إنهاء المكالمة",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text("إنهاء", color = TextSecondary, fontSize = 12.sp)
+                        }
+
+                        VoiceControlButton(
+                            icon = audioIcon,
+                            label = audioLabel,
+                            isActive = audioActive,
+                            onClick = onCycleAudioRoute
+                        )
+                    }
+                }
+            }
+        }
+
+        if (state.isChatOpen) {
+            InCallChatOverlay(
+                messages = state.chatMessages,
+                onSendMessage = onSendChatMessage,
+                onClose = onToggleChat,
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickPillAction(
+    icon: ImageVector,
+    label: String,
+    badgeCount: Int,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = Color.White.copy(alpha = 0.1f),
+        modifier = Modifier
+            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(50))
+            .clip(RoundedCornerShape(50))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(icon, contentDescription = null, tint = AccentCyan, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(label, color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            if (badgeCount > 0) {
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(RejectRed),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("$badgeCount", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PulsingVoiceAvatar(name: String, active: Boolean) {
+    val transition = rememberInfiniteTransition(label = "voice_rings")
+    val ring1 by transition.animateFloat(
+        initialValue = 1.0f,
+        targetValue = if (active) 1.55f else 1.15f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1600, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "ring1"
+    )
+    val ring2 by transition.animateFloat(
+        initialValue = 1.0f,
+        targetValue = if (active) 1.38f else 1.1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1600, delayMillis = 450, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "ring2"
+    )
+
+    Box(
+        modifier = Modifier.size(190.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(122.dp)
+                .scale(ring1)
+                .alpha((1.6f - ring1).coerceIn(0f, 0.35f))
+                .clip(CircleShape)
+                .background(AccentCyan)
+        )
+        Box(
+            modifier = Modifier
+                .size(122.dp)
+                .scale(ring2)
+                .alpha((1.45f - ring2).coerceIn(0f, 0.45f))
+                .clip(CircleShape)
+                .background(AccentIndigo)
+        )
+        Box(
+            modifier = Modifier
+                .size(120.dp)
+                .clip(CircleShape)
+                .background(Brush.linearGradient(listOf(AccentCyan, AccentIndigo)))
+                .border(3.dp, Color.White.copy(alpha = 0.3f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = name.take(1).uppercase(),
+                color = Color.White,
+                fontSize = 46.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+@Composable
+private fun VoiceEqualizerBars(isActive: Boolean) {
+    val transition = rememberInfiniteTransition(label = "eq")
+    val heights = listOf(380, 520, 440, 610, 470).mapIndexed { idx, dur ->
+        val animated by transition.animateFloat(
+            initialValue = 6f,
+            targetValue = if (isActive) (18f + (idx % 3) * 8f) else 6f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(dur, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "bar_$idx"
+        )
+        animated
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.GraphicEq,
+            contentDescription = null,
+            tint = AccentCyan.copy(alpha = 0.7f),
+            modifier = Modifier.size(16.dp)
+        )
+        heights.forEach { h ->
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .height(h.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(AccentCyan)
+            )
+        }
+    }
+}
+
+@Composable
+private fun VoiceControlButton(
+    icon: ImageVector,
+    label: String,
+    isActive: Boolean,
+    onClick: () -> Unit
+) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        IconButton(
+            onClick = onClick,
+            modifier = Modifier
+                .size(56.dp)
+                .clip(CircleShape)
+                .background(
+                    if (isActive) Color.White else Color.White.copy(alpha = 0.14f)
+                )
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (isActive) MidnightBg else Color.White,
+                modifier = Modifier.size(26.dp)
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(label, color = TextSecondary, fontSize = 12.sp)
+    }
+}
+
+fun formatDuration(totalSeconds: Long): String {
+    val hours = totalSeconds / 3600
+    val minutes = (totalSeconds % 3600) / 60
+    val seconds = totalSeconds % 60
+    return if (hours > 0) {
+        String.format("%02d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format("%02d:%02d", minutes, seconds)
+    }
+}

@@ -1,0 +1,8 @@
+{$DOMAIN} {
+    encode gzip zstd
+
+    reverse_proxy signaling:3000 {
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}

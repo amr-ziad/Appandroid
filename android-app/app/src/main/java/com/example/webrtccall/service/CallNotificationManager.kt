@@ -1,0 +1,248 @@
+package com.example.webrtccall.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.media.AudioAttributes
+import android.media.RingtoneManager
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
+import com.example.webrtccall.MainActivity
+import com.example.webrtccall.R
+import com.example.webrtccall.model.CallType
+import com.example.webrtccall.ui.IncomingCallActivity
+
+object CallNotificationManager {
+
+    const val INCOMING_CHANNEL_ID = "incoming_calls_channel"
+    const val ONGOING_CHANNEL_ID = "ongoing_calls_channel"
+    const val MISSED_CHANNEL_ID = "missed_calls_channel"
+    const val INCOMING_NOTIFICATION_ID = 1001
+    const val ONGOING_NOTIFICATION_ID = 1002
+    const val MISSED_NOTIFICATION_ID = 1003
+
+    fun createChannels(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+        val ringtoneUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+
+        val incomingChannel = NotificationChannel(
+            INCOMING_CHANNEL_ID,
+            "المكالمات الواردة",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "إشعارات المكالمات الصوتية والفيديو الواردة"
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0, 600, 400, 600)
+            setSound(ringtoneUri, audioAttrs)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            setBypassDnd(true)
+        }
+
+        val ongoingChannel = NotificationChannel(
+            ONGOING_CHANNEL_ID,
+            "المكالمات الجارية",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "إشعار استمرار المكالمة في الخلفية"
+            setSound(null, null)
+        }
+
+        val missedChannel = NotificationChannel(
+            MISSED_CHANNEL_ID,
+            "المكالمات الفائتة",
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = "إشعارات المكالمات التي لم يتم الرد عليها"
+        }
+
+        manager.createNotificationChannel(incomingChannel)
+        manager.createNotificationChannel(ongoingChannel)
+        manager.createNotificationChannel(missedChannel)
+    }
+
+    fun showIncomingCallNotification(
+        context: Context,
+        callId: String,
+        callerId: String,
+        callerName: String,
+        callType: CallType
+    ) {
+        createChannels(context)
+
+        val fullScreenIntent = Intent(context, IncomingCallActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_CALL_ID, callId)
+            putExtra(EXTRA_CALLER_ID, callerId)
+            putExtra(EXTRA_CALLER_NAME, callerName)
+            putExtra(EXTRA_CALL_TYPE, callType.raw)
+        }
+
+        val fullScreenPendingIntent = PendingIntent.getActivity(
+            context,
+            200,
+            fullScreenIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val acceptIntent = Intent(context, MainActivity::class.java).apply {
+            action = ACTION_ACCEPT_CALL
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_CALL_ID, callId)
+            putExtra(EXTRA_CALLER_ID, callerId)
+            putExtra(EXTRA_CALLER_NAME, callerName)
+            putExtra(EXTRA_CALL_TYPE, callType.raw)
+        }
+        val acceptPendingIntent = PendingIntent.getActivity(
+            context,
+            201,
+            acceptIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val rejectIntent = Intent(context, CallActionReceiver::class.java).apply {
+            action = ACTION_REJECT_CALL
+            putExtra(EXTRA_CALL_ID, callId)
+            putExtra(EXTRA_CALLER_ID, callerId)
+        }
+        val rejectPendingIntent = PendingIntent.getBroadcast(
+            context,
+            202,
+            rejectIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val callerPerson = Person.Builder()
+            .setName(callerName)
+            .setImportant(true)
+            .build()
+
+        val callTypeLabel = if (callType == CallType.VIDEO) "مكالمة فيديو واردة" else "مكالمة صوتية واردة"
+
+        val notification = NotificationCompat.Builder(context, INCOMING_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_call_notification)
+            .setContentTitle(callerName)
+            .setContentText(callTypeLabel)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setFullScreenIntent(fullScreenPendingIntent, true)
+            .setStyle(
+                NotificationCompat.CallStyle.forIncomingCall(
+                    callerPerson,
+                    rejectPendingIntent,
+                    acceptPendingIntent
+                ).setIsVideo(callType == CallType.VIDEO)
+            )
+            .build()
+
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(INCOMING_NOTIFICATION_ID, notification)
+    }
+
+    fun buildOngoingCallNotification(
+        context: Context,
+        remoteName: String,
+        callType: CallType
+    ): Notification {
+        createChannels(context)
+
+        val openCallIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPendingIntent = PendingIntent.getActivity(
+            context,
+            300,
+            openCallIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val endIntent = Intent(context, CallActionReceiver::class.java).apply {
+            action = ACTION_END_CALL
+        }
+        val endPendingIntent = PendingIntent.getBroadcast(
+            context,
+            301,
+            endIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val person = Person.Builder().setName(remoteName).build()
+
+        return NotificationCompat.Builder(context, ONGOING_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_call_notification)
+            .setContentTitle(remoteName)
+            .setContentText(if (callType == CallType.VIDEO) "مكالمة فيديو جارية" else "مكالمة صوتية جارية")
+            .setContentIntent(openPendingIntent)
+            .setOngoing(true)
+            .setUsesChronometer(true)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setStyle(
+                NotificationCompat.CallStyle.forOngoingCall(person, endPendingIntent)
+                    .setIsVideo(callType == CallType.VIDEO)
+            )
+            .build()
+    }
+
+    fun showMissedCallNotification(
+        context: Context,
+        callerId: String,
+        callerName: String,
+        callType: CallType
+    ) {
+        createChannels(context)
+
+        val callBackIntent = Intent(context, MainActivity::class.java).apply {
+            action = ACTION_CALL_BACK
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_CALLER_ID, callerId)
+            putExtra(EXTRA_CALLER_NAME, callerName)
+            putExtra(EXTRA_CALL_TYPE, callType.raw)
+        }
+        val callBackPendingIntent = PendingIntent.getActivity(
+            context,
+            400,
+            callBackIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val label = if (callType == CallType.VIDEO) "مكالمة فيديو فائتة" else "مكالمة صوتية فائتة"
+        val notification = NotificationCompat.Builder(context, MISSED_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_call_notification)
+            .setContentTitle(label)
+            .setContentText("من $callerName")
+            .setAutoCancel(true)
+            .setContentIntent(callBackPendingIntent)
+            .addAction(R.drawable.ic_call_notification, "معاودة الاتصال", callBackPendingIntent)
+            .build()
+
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(MISSED_NOTIFICATION_ID, notification)
+    }
+
+    fun cancelIncomingNotification(context: Context) {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.cancel(INCOMING_NOTIFICATION_ID)
+    }
+
+    const val ACTION_ACCEPT_CALL = "com.example.webrtccall.ACTION_ACCEPT_CALL"
+    const val ACTION_REJECT_CALL = "com.example.webrtccall.ACTION_REJECT_CALL"
+    const val ACTION_END_CALL = "com.example.webrtccall.ACTION_END_CALL"
+    const val ACTION_CALL_BACK = "com.example.webrtccall.ACTION_CALL_BACK"
+
+    const val EXTRA_CALL_ID = "extra_call_id"
+    const val EXTRA_CALLER_ID = "extra_caller_id"
+    const val EXTRA_CALLER_NAME = "extra_caller_name"
+    const val EXTRA_CALL_TYPE = "extra_call_type"
+}

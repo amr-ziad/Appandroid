@@ -1,0 +1,484 @@
+require("dotenv").config();
+const http = require("http");
+const fs = require("fs");
+const path = require("path");
+const crypto = require("crypto");
+const express = require("express");
+const cors = require("cors");
+const { Server } = require("socket.io");
+
+const app = express();
+app.set("trust proxy", 1);
+app.use(cors());
+app.use(express.json());
+
+const JWT_SECRET = process.env.JWT_SECRET || "";
+const DATA_DIR = path.join(__dirname, "data");
+const STORE_PATH = path.join(DATA_DIR, "store.json");
+
+// Lightweight zero-dependency HS256 JWT helpers
+function base64UrlEncode(input) {
+  return Buffer.from(input)
+    .toString("base64")
+    .replace(/=/g, "")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_");
+}
+
+function signJwt(payload, expiresInSeconds = 86400 * 7) {
+  const header = base64UrlEncode(JSON.stringify({ alg: "HS256", typ: "JWT" }));
+  const body = base64UrlEncode(
+    JSON.stringify({ ...payload, iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + expiresInSeconds })
+  );
+  const sig = crypto
+    .createHmac("sha256", JWT_SECRET)
+    .update(`${header}.${body}`)
+    .digest("base64")
+    .replace(/=/g, "")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_");
+  return `${header}.${body}.${sig}`;
+}
+
+function verifyJwt(token) {
+  if (!JWT_SECRET) return { valid: true, payload: null };
+  if (!token) return { valid: false };
+  const parts = token.split(".");
+  if (parts.length !== 3) return { valid: false };
+  const [header, body, sig] = parts;
+  const expected = crypto
+    .createHmac("sha256", JWT_SECRET)
+    .update(`${header}.${body}`)
+    .digest("base64")
+    .replace(/=/g, "")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_");
+  if (sig !== expected) return { valid: false };
+  try {
+    const payload = JSON.parse(Buffer.from(body, "base64").toString("utf8"));
+    if (payload.exp && payload.exp < Math.floor(Date.now() / 1000)) {
+      return { valid: false };
+    }
+    return { valid: true, payload };
+  } catch {
+    return { valid: false };
+  }
+}
+
+function generateCoturnCredentials(userId = "guest") {
+  const ttl = Number(process.env.TURN_TTL_SECONDS || 3600);
+  const unixExpiry = Math.floor(Date.now() / 1000) + ttl;
+  const username = `${unixExpiry}:${userId}`;
+  const credential = crypto
+    .createHmac("sha1", process.env.TURN_SECRET)
+    .update(username)
+    .digest("base64");
+  return { username, credential, ttl };
+}
+
+// Persistent JSON store for FCM tokens and server-side call logs
+function loadStore() {
+  try {
+    if (fs.existsSync(STORE_PATH)) {
+      return JSON.parse(fs.readFileSync(STORE_PATH, "utf8"));
+    }
+  } catch (e) {
+    console.warn("[Store] Could not load store.json:", e.message);
+  }
+  return { fcmTokens: {}, callLogs: [] };
+}
+
+function saveStore() {
+  try {
+    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+    const payload = {
+      fcmTokens: Object.fromEntries(fcmTokens.entries()),
+      callLogs: callLogs.slice(0, 200),
+    };
+    fs.writeFileSync(STORE_PATH, JSON.stringify(payload, null, 2));
+  } catch (e) {
+    console.warn("[Store] Could not persist store.json:", e.message);
+  }
+}
+
+// Optional Firebase Admin initialization for terminated-state wake-up notifications
+let firebaseAdmin = null;
+try {
+  let serviceAccount = null;
+  if (process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
+    serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON);
+  } else if (
+    process.env.FIREBASE_SERVICE_ACCOUNT_PATH &&
+    fs.existsSync(process.env.FIREBASE_SERVICE_ACCOUNT_PATH)
+  ) {
+    serviceAccount = JSON.parse(fs.readFileSync(process.env.FIREBASE_SERVICE_ACCOUNT_PATH, "utf8"));
+  }
+  if (serviceAccount) {
+    const admin = require("firebase-admin");
+    admin.initializeApp({
+      credential: admin.credential.cert(serviceAccount),
+    });
+    firebaseAdmin = admin;
+    console.log("[FCM] Firebase Admin initialized for terminated-state wake-ups.");
+  } else {
+    console.log("[FCM] Running without Firebase Admin (set FIREBASE_SERVICE_ACCOUNT_PATH or FIREBASE_SERVICE_ACCOUNT_JSON to enable terminated-state push).");
+  }
+} catch (err) {
+  console.error("[FCM] Failed to initialize Firebase Admin:", err.message);
+}
+
+const persisted = loadStore();
+const connectedUsers = new Map(); // userId -> { socketId, name, inCall }
+const fcmTokens = new Map(Object.entries(persisted.fcmTokens || {}));
+const activeCalls = new Map(); // callId -> { callerId, calleeId, callType, startedAt, connectedAt }
+const callLogs = Array.isArray(persisted.callLogs) ? persisted.callLogs : [];
+
+function logCall(entry) {
+  callLogs.unshift({ ...entry, loggedAt: Date.now() });
+  if (callLogs.length > 200) callLogs.length = 200;
+  saveStore();
+}
+
+app.get("/health", (_req, res) => {
+  res.json({
+    status: "ok",
+    onlineUsers: connectedUsers.size,
+    activeCalls: activeCalls.size,
+    fcmEnabled: Boolean(firebaseAdmin),
+    turnEnabled: Boolean(process.env.TURN_URL),
+    jwtRequired: Boolean(JWT_SECRET),
+    storedFcmTokens: fcmTokens.size,
+  });
+});
+
+app.post("/api/auth/token", (req, res) => {
+  const { userId, name } = req.body || {};
+  if (!userId) return res.status(400).json({ error: "userId is required" });
+  if (!JWT_SECRET) {
+    return res.json({ token: null, authRequired: false });
+  }
+  const token = signJwt({ userId, name: name || userId });
+  res.json({ token, authRequired: true });
+});
+
+app.get("/ice-servers", (req, res) => {
+  const userId = req.query.userId || "guest";
+  const iceServers = [
+    { urls: "stun:stun.l.google.com:19302" },
+    { urls: "stun:stun1.l.google.com:19302" },
+  ];
+  if (process.env.TURN_URL) {
+    const turnUrls = process.env.TURN_URL.split(",")
+      .map((u) => u.trim())
+      .filter(Boolean);
+    const creds = process.env.TURN_SECRET
+      ? generateCoturnCredentials(String(userId))
+      : {
+          username: process.env.TURN_USERNAME || "",
+          credential: process.env.TURN_PASSWORD || "",
+        };
+
+    for (const url of turnUrls) {
+      iceServers.push({
+        urls: url,
+        username: creds.username,
+        credential: creds.credential,
+      });
+    }
+  }
+  res.json({
+    iceServers,
+    turnEnabled: Boolean(process.env.TURN_URL),
+    fcmEnabled: Boolean(firebaseAdmin),
+  });
+});
+
+// Allows rejecting an incoming call from an Android notification even in terminated state
+app.post("/api/calls/reject", (req, res) => {
+  const { callId, callerId, calleeId, reason } = req.body || {};
+  if (callId) {
+    const call = activeCalls.get(callId);
+    if (call) {
+      logCall({ ...call, callId, status: reason || "declined", durationSec: 0 });
+      activeCalls.delete(callId);
+    }
+  }
+  const caller = callerId ? connectedUsers.get(callerId) : null;
+  if (caller) {
+    caller.inCall = false;
+    io.to(caller.socketId).emit("call-rejected", {
+      callId: callId || "",
+      calleeId: calleeId || "",
+      reason: reason || "declined",
+    });
+    broadcastOnlineUsers();
+  }
+  res.json({ ok: true });
+});
+
+app.post("/api/fcm/test", async (req, res) => {
+  const { userId, callerName = "اختبار النظام", callType = "audio" } = req.body || {};
+  if (!firebaseAdmin) {
+    return res.status(400).json({ ok: false, error: "Firebase Admin is not configured." });
+  }
+  if (!userId || !fcmTokens.has(userId)) {
+    return res.status(404).json({ ok: false, error: "No FCM token registered for this userId." });
+  }
+  const sent = await sendIncomingCallPush(userId, {
+    callId: `test-${Date.now()}`,
+    callerId: "system_test",
+    callerName,
+    callType,
+  });
+  res.json({ ok: sent });
+});
+
+const server = http.createServer(app);
+const io = new Server(server, {
+  cors: { origin: "*" },
+  pingTimeout: 20000,
+  pingInterval: 10000,
+});
+
+// Optional JWT middleware when JWT_SECRET is configured
+io.use((socket, next) => {
+  if (!JWT_SECRET) return next();
+  const token = socket.handshake.auth?.token || socket.handshake.headers?.authorization?.replace("Bearer ", "");
+  const check = verifyJwt(token);
+  if (!check.valid) return next(new Error("Unauthorized"));
+  socket.data.jwt = check.payload;
+  next();
+});
+
+function broadcastOnlineUsers() {
+  const users = Array.from(connectedUsers.entries()).map(([userId, info]) => ({
+    userId,
+    name: info.name,
+    inCall: info.inCall,
+  }));
+  io.emit("online-users", users);
+}
+
+async function sendIncomingCallPush(calleeId, payload) {
+  const token = fcmTokens.get(calleeId);
+  if (!firebaseAdmin || !token) return false;
+
+  try {
+    await firebaseAdmin.messaging().send({
+      token,
+      android: {
+        priority: "high",
+        ttl: 35 * 1000,
+      },
+      data: {
+        type: "INCOMING_CALL",
+        callId: String(payload.callId),
+        callerId: String(payload.callerId),
+        callerName: String(payload.callerName),
+        callType: String(payload.callType),
+      },
+    });
+    console.log(`[FCM] Sent high-priority incoming call data push to ${calleeId}`);
+    return true;
+  } catch (err) {
+    console.error(`[FCM] Failed to send push to ${calleeId}:`, err.message);
+    return false;
+  }
+}
+
+io.on("connection", (socket) => {
+  console.log(`[Socket] Connected: ${socket.id}`);
+
+  socket.on("register", ({ userId, name, fcmToken }) => {
+    if (!userId) return;
+    socket.data.userId = userId;
+    connectedUsers.set(userId, {
+      socketId: socket.id,
+      name: name || userId,
+      inCall: false,
+    });
+    if (fcmToken) {
+      fcmTokens.set(userId, fcmToken);
+      saveStore();
+    }
+    console.log(`[Register] ${userId} (${name || userId})`);
+    broadcastOnlineUsers();
+  });
+
+  socket.on("update-fcm-token", ({ userId, fcmToken }) => {
+    if (userId && fcmToken) {
+      fcmTokens.set(userId, fcmToken);
+      saveStore();
+    }
+  });
+
+  socket.on("call-user", async ({ callId, callerId, callerName, calleeId, callType }) => {
+    const id = callId || `${callerId}-${calleeId}-${Date.now()}`;
+    const callee = connectedUsers.get(calleeId);
+
+    if (callee && callee.inCall) {
+      socket.emit("call-busy", { callId: id, calleeId });
+      return;
+    }
+
+    activeCalls.set(id, {
+      callerId,
+      calleeId,
+      callType: callType || "audio",
+      startedAt: Date.now(),
+      connectedAt: null,
+    });
+
+    const payload = {
+      callId: id,
+      callerId,
+      callerName: callerName || callerId,
+      callType: callType || "audio",
+    };
+
+    if (callee) {
+      io.to(callee.socketId).emit("incoming-call", payload);
+      console.log(`[Call] ${callerId} -> ${calleeId} (${payload.callType}) via Socket`);
+    } else {
+      const pushed = await sendIncomingCallPush(calleeId, payload);
+      if (!pushed) {
+        socket.emit("call-unavailable", { callId: id, calleeId, reason: "User is offline" });
+        activeCalls.delete(id);
+      }
+    }
+  });
+
+  socket.on("accept-call", ({ callId, callerId, calleeId }) => {
+    const call = activeCalls.get(callId);
+    if (call) call.connectedAt = Date.now();
+    const caller = connectedUsers.get(callerId);
+    const callee = connectedUsers.get(calleeId);
+    if (caller) caller.inCall = true;
+    if (callee) callee.inCall = true;
+
+    if (caller) {
+      io.to(caller.socketId).emit("call-accepted", { callId, calleeId });
+    }
+    broadcastOnlineUsers();
+  });
+
+  socket.on("reject-call", ({ callId, callerId, calleeId, reason }) => {
+    const call = activeCalls.get(callId);
+    if (call) {
+      logCall({ ...call, callId, status: reason || "declined", durationSec: 0 });
+      activeCalls.delete(callId);
+    }
+    const caller = connectedUsers.get(callerId);
+    if (caller) {
+      io.to(caller.socketId).emit("call-rejected", {
+        callId,
+        calleeId,
+        reason: reason || "declined",
+      });
+    }
+  });
+
+  socket.on("end-call", ({ callId, targetUserId }) => {
+    const call = activeCalls.get(callId);
+    if (call) {
+      const durationSec = call.connectedAt ? Math.round((Date.now() - call.connectedAt) / 1000) : 0;
+      logCall({ ...call, callId, status: durationSec > 0 ? "completed" : "missed", durationSec });
+      activeCalls.delete(callId);
+    }
+    const senderId = socket.data.userId;
+    if (senderId && connectedUsers.has(senderId)) {
+      connectedUsers.get(senderId).inCall = false;
+    }
+    const target = connectedUsers.get(targetUserId);
+    if (target) {
+      target.inCall = false;
+      io.to(target.socketId).emit("call-ended", { callId, endedBy: senderId });
+    }
+    broadcastOnlineUsers();
+  });
+
+  // WebRTC SDP Offer / Answer / ICE Candidate relays (supports initial handshake, ICE restart, and Audio->Video upgrade)
+  socket.on("offer", ({ targetUserId, sdp, callId, renegotiate }) => {
+    const target = connectedUsers.get(targetUserId);
+    if (target) {
+      io.to(target.socketId).emit("offer", {
+        fromUserId: socket.data.userId,
+        sdp,
+        callId,
+        renegotiate: Boolean(renegotiate),
+      });
+    }
+  });
+
+  socket.on("answer", ({ targetUserId, sdp, callId }) => {
+    const target = connectedUsers.get(targetUserId);
+    if (target) {
+      io.to(target.socketId).emit("answer", {
+        fromUserId: socket.data.userId,
+        sdp,
+        callId,
+      });
+    }
+  });
+
+  socket.on("ice-candidate", ({ targetUserId, candidate, callId }) => {
+    const target = connectedUsers.get(targetUserId);
+    if (target) {
+      io.to(target.socketId).emit("ice-candidate", {
+        fromUserId: socket.data.userId,
+        candidate,
+        callId,
+      });
+    }
+  });
+
+  // Live call type upgrade signal (Audio -> Video)
+  socket.on("upgrade-to-video", ({ targetUserId, callId }) => {
+    const target = connectedUsers.get(targetUserId);
+    if (target) {
+      io.to(target.socketId).emit("upgrade-to-video", {
+        fromUserId: socket.data.userId,
+        callId,
+      });
+    }
+  });
+
+  // Remote media state indicators (muted / camera toggled)
+  socket.on("media-state", ({ targetUserId, isMuted, isCameraOn }) => {
+    const target = connectedUsers.get(targetUserId);
+    if (target) {
+      io.to(target.socketId).emit("media-state", {
+        fromUserId: socket.data.userId,
+        isMuted,
+        isCameraOn,
+      });
+    }
+  });
+
+  socket.on("disconnect", () => {
+    const userId = socket.data.userId;
+    if (userId) {
+      connectedUsers.delete(userId);
+      for (const [callId, call] of activeCalls.entries()) {
+        if (call.callerId === userId || call.calleeId === userId) {
+          const durationSec = call.connectedAt ? Math.round((Date.now() - call.connectedAt) / 1000) : 0;
+          logCall({ ...call, callId, status: "disconnected", durationSec });
+          activeCalls.delete(callId);
+          const peerId = call.callerId === userId ? call.calleeId : call.callerId;
+          const peer = connectedUsers.get(peerId);
+          if (peer) {
+            peer.inCall = false;
+            io.to(peer.socketId).emit("call-ended", { callId, endedBy: userId });
+          }
+        }
+      }
+      console.log(`[Disconnect] ${userId}`);
+      broadcastOnlineUsers();
+    }
+  });
+});
+
+const PORT = process.env.PORT || 3000;
+server.listen(PORT, "0.0.0.0", () => {
+  console.log(`[Signaling] Server listening on http://0.0.0.0:${PORT}`);
+});

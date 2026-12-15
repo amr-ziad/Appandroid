@@ -1,0 +1,352 @@
+package com.example.webrtccall.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.VideocamOff
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.example.webrtccall.model.CallPhase
+import com.example.webrtccall.model.CallUiState
+import com.example.webrtccall.ui.components.InCallChatOverlay
+import com.example.webrtccall.ui.theme.AccentCyan
+import com.example.webrtccall.ui.theme.AccentIndigo
+import com.example.webrtccall.ui.theme.MidnightBg
+import com.example.webrtccall.ui.theme.RejectRed
+import com.example.webrtccall.ui.theme.TextPrimary
+import com.example.webrtccall.ui.theme.TextSecondary
+import org.webrtc.EglBase
+import org.webrtc.RendererCommon
+import org.webrtc.SurfaceViewRenderer
+
+@Composable
+fun VideoCallScreen(
+    state: CallUiState,
+    eglBase: EglBase,
+    onAttachLocalRenderer: (SurfaceViewRenderer) -> Unit,
+    onDetachLocalRenderer: (SurfaceViewRenderer) -> Unit,
+    onAttachRemoteRenderer: (SurfaceViewRenderer) -> Unit,
+    onDetachRemoteRenderer: (SurfaceViewRenderer) -> Unit,
+    onToggleMute: () -> Unit,
+    onToggleCamera: () -> Unit,
+    onSwitchCamera: () -> Unit,
+    onToggleChat: () -> Unit,
+    onSendChatMessage: (String) -> Unit,
+    onEnterPip: () -> Unit,
+    onEndCall: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MidnightBg)
+    ) {
+        // Full-Screen Remote Video Renderer
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                SurfaceViewRenderer(ctx).apply {
+                    init(eglBase.eglBaseContext, null)
+                    setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+                    setEnableHardwareScaler(true)
+                    onAttachRemoteRenderer(this)
+                }
+            },
+            onRelease = { renderer ->
+                onDetachRemoteRenderer(renderer)
+                renderer.release()
+            }
+        )
+
+        // Overlay when remote user turned camera off
+        if (!state.isRemoteCameraOn) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MidnightBg.copy(alpha = 0.92f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        modifier = Modifier
+                            .size(if (state.isInPipMode) 56.dp else 110.dp)
+                            .clip(CircleShape)
+                            .background(Brush.linearGradient(listOf(AccentCyan, AccentIndigo))),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = state.remoteUserName.ifEmpty { "م" }.take(1).uppercase(),
+                            color = Color.White,
+                            fontSize = if (state.isInPipMode) 22.sp else 42.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    if (!state.isInPipMode) {
+                        Spacer(Modifier.height(14.dp))
+                        Text("كاميرا الطرف الآخر مغلقة", color = TextSecondary, fontSize = 14.sp)
+                    }
+                }
+            }
+        }
+
+        // Hide all HUD controls in System Picture-in-Picture mode
+        if (!state.isInPipMode) {
+            // Top Scrim with Remote Name + Call Duration + PiP Button
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent)
+                        )
+                    )
+                    .padding(top = 44.dp, start = 20.dp, end = 20.dp, bottom = 28.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Column {
+                        Text(
+                            text = state.remoteUserName.ifEmpty { "مكالمة فيديو" },
+                            color = TextPrimary,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = if (state.phase == CallPhase.CONNECTED) {
+                                "${formatDuration(state.elapsedSeconds)} • ${state.connectionQualityLabel}"
+                            } else {
+                                "جارٍ الاتصال..."
+                            },
+                            color = AccentCyan,
+                            fontSize = 13.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        if (state.isRemoteMuted) {
+                            Spacer(Modifier.height(8.dp))
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = RejectRed.copy(alpha = 0.22f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MicOff,
+                                        contentDescription = null,
+                                        tint = RejectRed,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("الميكروفون مكتوم", color = Color(0xFFFCA5A5), fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onEnterPip,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.45f))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PictureInPictureAlt,
+                            contentDescription = "تصغير في نافذة عائمة",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+
+            // Local Camera Picture-in-Picture Preview
+            if (state.isCameraOn) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 100.dp, end = 16.dp)
+                        .width(114.dp)
+                        .height(164.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .border(2.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
+                ) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { ctx ->
+                            SurfaceViewRenderer(ctx).apply {
+                                init(eglBase.eglBaseContext, null)
+                                setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+                                setMirror(state.isFrontCamera)
+                                setZOrderMediaOverlay(true)
+                                onAttachLocalRenderer(this)
+                            }
+                        },
+                        update = { renderer ->
+                            renderer.setMirror(state.isFrontCamera)
+                        },
+                        onRelease = { renderer ->
+                            onDetachLocalRenderer(renderer)
+                            renderer.release()
+                        }
+                    )
+                }
+            }
+
+            // Bottom Floating Video Controls
+            Surface(
+                shape = RoundedCornerShape(30.dp),
+                color = Color.Black.copy(alpha = 0.58f),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 16.dp, vertical = 30.dp)
+                    .fillMaxWidth()
+                    .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(30.dp))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 14.dp, horizontal = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = onToggleMute,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(if (state.isMuted) Color.White else Color.White.copy(alpha = 0.16f))
+                    ) {
+                        Icon(
+                            imageVector = if (state.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                            contentDescription = "صوت",
+                            tint = if (state.isMuted) MidnightBg else Color.White
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onToggleCamera,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(if (!state.isCameraOn) Color.White else Color.White.copy(alpha = 0.16f))
+                    ) {
+                        Icon(
+                            imageVector = if (state.isCameraOn) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
+                            contentDescription = "كاميرا",
+                            tint = if (!state.isCameraOn) MidnightBg else Color.White
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onSwitchCamera,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.16f))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Cameraswitch,
+                            contentDescription = "تبديل الكاميرا",
+                            tint = Color.White
+                        )
+                    }
+
+                    Box {
+                        IconButton(
+                            onClick = onToggleChat,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(if (state.isChatOpen) AccentCyan else Color.White.copy(alpha = 0.16f))
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ChatBubbleOutline,
+                                contentDescription = "دردشة",
+                                tint = if (state.isChatOpen) MidnightBg else Color.White
+                            )
+                        }
+                        if (state.unreadChatCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(18.dp)
+                                    .clip(CircleShape)
+                                    .background(RejectRed),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "${state.unreadChatCount}",
+                                    color = Color.White,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onEndCall,
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(CircleShape)
+                            .background(RejectRed)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CallEnd,
+                            contentDescription = "إنهاء",
+                            tint = Color.White
+                        )
+                    }
+                }
+            }
+
+            if (state.isChatOpen) {
+                InCallChatOverlay(
+                    messages = state.chatMessages,
+                    onSendMessage = onSendChatMessage,
+                    onClose = onToggleChat,
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                )
+            }
+        }
+    }
+}
