@@ -39,6 +39,34 @@ enum class NetworkQuality(val labelAr: String) {
     POOR("ضعيف")
 }
 
+enum class AppTab {
+    CHATS,
+    CALLS,
+    CONTACTS,
+    SETTINGS
+}
+
+data class DirectMessage(
+    val id: String,
+    val peerPhone: String,
+    val peerName: String,
+    val text: String,
+    val isFromMe: Boolean,
+    val timestampMillis: Long = System.currentTimeMillis(),
+    val isDelivered: Boolean = false,
+    val isRead: Boolean = false
+)
+
+data class ChatThread(
+    val peerPhone: String,
+    val peerName: String,
+    val lastMessage: String,
+    val lastTimestampMillis: Long,
+    val unreadCount: Int = 0,
+    val isOnline: Boolean = false,
+    val isTyping: Boolean = false
+)
+
 data class CallChatMessage(
     val id: String,
     val senderName: String,
@@ -73,13 +101,19 @@ data class IncomingCallInfo(
 data class CallUiState(
     val localUserId: String = "",
     val localUserName: String = "",
-    val serverUrl: String = "",
     val isRegistered: Boolean = false,
     val isSocketConnected: Boolean = false,
+    val isBackgroundServiceRunning: Boolean = false,
     val isFcmReady: Boolean = false,
     val isTurnEnabled: Boolean = false,
+    val activeTab: AppTab = AppTab.CHATS,
     val onlineUsers: List<OnlineUser> = emptyList(),
     val searchQuery: String = "",
+    val chatThreads: List<ChatThread> = emptyList(),
+    val openChatPeerPhone: String? = null,
+    val openChatPeerName: String = "",
+    val activeThreadMessages: List<DirectMessage> = emptyList(),
+    val typingPeers: Set<String> = emptySet(),
     val callHistory: List<CallHistoryItem> = emptyList(),
     val phase: CallPhase = CallPhase.IDLE,
     val callId: String? = null,

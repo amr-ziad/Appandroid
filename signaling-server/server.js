@@ -94,7 +94,7 @@ function loadStore() {
   } catch (e) {
     console.warn("[Store] Could not load store.json:", e.message);
   }
-  return { fcmTokens: {}, callLogs: [] };
+  return { fcmTokens: {}, callLogs: [], offlineMessages: {}, userProfiles: {} };
 }
 
 function saveStore() {
@@ -103,6 +103,8 @@ function saveStore() {
     const payload = {
       fcmTokens: Object.fromEntries(fcmTokens.entries()),
       callLogs: callLogs.slice(0, 200),
+      offlineMessages: Object.fromEntries(offlineMessages.entries()),
+      userProfiles: Object.fromEntries(userProfiles.entries()),
     };
     fs.writeFileSync(STORE_PATH, JSON.stringify(payload, null, 2));
   } catch (e) {
@@ -137,10 +139,12 @@ try {
 }
 
 const persisted = loadStore();
-const connectedUsers = new Map(); // userId -> { socketId, name, inCall }
+const connectedUsers = new Map(); // phone -> { socketId, name, inCall }
 const fcmTokens = new Map(Object.entries(persisted.fcmTokens || {}));
 const activeCalls = new Map(); // callId -> { callerId, calleeId, callType, startedAt, connectedAt }
 const callLogs = Array.isArray(persisted.callLogs) ? persisted.callLogs : [];
+const offlineMessages = new Map(Object.entries(persisted.offlineMessages || {})); // phone -> [messages]
+const userProfiles = new Map(Object.entries(persisted.userProfiles || {})); // phone -> { name, lastSeen }
 
 function logCall(entry) {
   callLogs.unshift({ ...entry, loggedAt: Date.now() });
@@ -264,8 +268,32 @@ function broadcastOnlineUsers() {
     userId,
     name: info.name,
     inCall: info.inCall,
+    online: true,
   }));
   io.emit("online-users", users);
+}
+
+async function sendChatMessagePush(recipientId, msg) {
+  const token = fcmTokens.get(recipientId);
+  if (!firebaseAdmin || !token) return false;
+  try {
+    await firebaseAdmin.messaging().send({
+      token,
+      android: { priority: "high" },
+      data: {
+        type: "CHAT_MESSAGE",
+        messageId: String(msg.id),
+        fromUserId: String(msg.fromUserId),
+        fromName: String(msg.fromName),
+        text: String(msg.text),
+        timestamp: String(msg.timestamp),
+      },
+    });
+    return true;
+  } catch (err) {
+    console.error(`[FCM] Failed to send chat push to ${recipientId}:`, err.message);
+    return false;
+  }
 }
 
 async function sendIncomingCallPush(calleeId, payload) {
@@ -301,17 +329,81 @@ io.on("connection", (socket) => {
   socket.on("register", ({ userId, name, fcmToken }) => {
     if (!userId) return;
     socket.data.userId = userId;
+    const displayName = name || userProfiles.get(userId)?.name || userId;
     connectedUsers.set(userId, {
       socketId: socket.id,
-      name: name || userId,
+      name: displayName,
       inCall: false,
     });
+    userProfiles.set(userId, { name: displayName, lastSeen: Date.now() });
     if (fcmToken) {
       fcmTokens.set(userId, fcmToken);
+    }
+    saveStore();
+    console.log(`[Register] ${userId} (${displayName})`);
+    broadcastOnlineUsers();
+
+    // Deliver any queued offline messages immediately
+    const queued = offlineMessages.get(userId);
+    if (Array.isArray(queued) && queued.length > 0) {
+      for (const msg of queued) {
+        socket.emit("chat-message", msg);
+      }
+      offlineMessages.delete(userId);
       saveStore();
     }
-    console.log(`[Register] ${userId} (${name || userId})`);
-    broadcastOnlineUsers();
+  });
+
+  // Real-time 1-to-1 encrypted/private chat messaging
+  socket.on("send-message", async ({ id, toUserId, text, timestamp }) => {
+    const fromUserId = socket.data.userId;
+    if (!fromUserId || !toUserId || !text) return;
+    const fromName = connectedUsers.get(fromUserId)?.name || fromUserId;
+    const msg = {
+      id: id || `${fromUserId}-${Date.now()}`,
+      fromUserId,
+      fromName,
+      toUserId,
+      text: String(text).slice(0, 4000),
+      timestamp: timestamp || Date.now(),
+    };
+
+    const recipient = connectedUsers.get(toUserId);
+    if (recipient) {
+      io.to(recipient.socketId).emit("chat-message", msg);
+      socket.emit("message-delivered", { id: msg.id, toUserId });
+    } else {
+      const queue = offlineMessages.get(toUserId) || [];
+      queue.push(msg);
+      if (queue.length > 100) queue.shift();
+      offlineMessages.set(toUserId, queue);
+      saveStore();
+      await sendChatMessagePush(toUserId, msg);
+    }
+  });
+
+  socket.on("typing", ({ toUserId, isTyping }) => {
+    const fromUserId = socket.data.userId;
+    if (!fromUserId || !toUserId) return;
+    const recipient = connectedUsers.get(toUserId);
+    if (recipient) {
+      io.to(recipient.socketId).emit("typing", {
+        fromUserId,
+        isTyping: Boolean(isTyping),
+      });
+    }
+  });
+
+  socket.on("message-read", ({ toUserId, lastMessageId }) => {
+    const fromUserId = socket.data.userId;
+    if (!fromUserId || !toUserId) return;
+    const recipient = connectedUsers.get(toUserId);
+    if (recipient) {
+      io.to(recipient.socketId).emit("message-read", {
+        fromUserId,
+        lastMessageId: lastMessageId || "",
+      });
+    }
   });
 
   socket.on("update-fcm-token", ({ userId, fcmToken }) => {

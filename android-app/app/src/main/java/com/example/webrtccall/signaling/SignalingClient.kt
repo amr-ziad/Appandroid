@@ -29,6 +29,16 @@ class SignalingClient(
         fun onIceCandidateReceived(fromUserId: String, candidate: IceCandidate)
         fun onRemoteMediaStateChanged(isMuted: Boolean, isCameraOn: Boolean)
         fun onUpgradeToVideoReceived(fromUserId: String, callId: String)
+        fun onDirectMessageReceived(
+            id: String,
+            fromUserId: String,
+            fromName: String,
+            text: String,
+            timestamp: Long
+        )
+        fun onMessageDelivered(id: String, toUserId: String)
+        fun onPeerTyping(fromUserId: String, isTyping: Boolean)
+        fun onPeerMessageRead(fromUserId: String)
     }
 
     private var socket: Socket? = null
@@ -178,6 +188,38 @@ class SignalingClient(
                     )
                 }
 
+                on("chat-message") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    listener.onDirectMessageReceived(
+                        id = obj.optString("id"),
+                        fromUserId = obj.optString("fromUserId"),
+                        fromName = obj.optString("fromName"),
+                        text = obj.optString("text"),
+                        timestamp = obj.optLong("timestamp", System.currentTimeMillis())
+                    )
+                }
+
+                on("message-delivered") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    listener.onMessageDelivered(
+                        id = obj.optString("id"),
+                        toUserId = obj.optString("toUserId")
+                    )
+                }
+
+                on("typing") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    listener.onPeerTyping(
+                        fromUserId = obj.optString("fromUserId"),
+                        isTyping = obj.optBoolean("isTyping", false)
+                    )
+                }
+
+                on("message-read") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    listener.onPeerMessageRead(obj.optString("fromUserId"))
+                }
+
                 connect()
             }
         } catch (e: Exception) {
@@ -279,6 +321,29 @@ class SignalingClient(
         socket?.emit("update-fcm-token", JSONObject().apply {
             put("userId", userId)
             put("fcmToken", fcmToken)
+        })
+    }
+
+    fun sendDirectMessage(id: String, toUserId: String, text: String, timestamp: Long) {
+        socket?.emit("send-message", JSONObject().apply {
+            put("id", id)
+            put("toUserId", toUserId)
+            put("text", text)
+            put("timestamp", timestamp)
+        })
+    }
+
+    fun sendTyping(toUserId: String, isTyping: Boolean) {
+        socket?.emit("typing", JSONObject().apply {
+            put("toUserId", toUserId)
+            put("isTyping", isTyping)
+        })
+    }
+
+    fun sendMessageRead(toUserId: String, lastMessageId: String = "") {
+        socket?.emit("message-read", JSONObject().apply {
+            put("toUserId", toUserId)
+            put("lastMessageId", lastMessageId)
         })
     }
 

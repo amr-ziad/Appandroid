@@ -21,9 +21,12 @@ object CallNotificationManager {
     const val INCOMING_CHANNEL_ID = "incoming_calls_channel"
     const val ONGOING_CHANNEL_ID = "ongoing_calls_channel"
     const val MISSED_CHANNEL_ID = "missed_calls_channel"
+    const val MESSAGES_CHANNEL_ID = "chat_messages_channel"
+    const val BACKGROUND_CHANNEL_ID = "background_connection_channel"
     const val INCOMING_NOTIFICATION_ID = 1001
     const val ONGOING_NOTIFICATION_ID = 1002
     const val MISSED_NOTIFICATION_ID = 1003
+    const val BACKGROUND_NOTIFICATION_ID = 1004
 
     fun createChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -65,9 +68,30 @@ object CallNotificationManager {
             description = "إشعارات المكالمات التي لم يتم الرد عليها"
         }
 
+        val messagesChannel = NotificationChannel(
+            MESSAGES_CHANNEL_ID,
+            "الرسائل والمحادثات",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "إشعارات الرسائل الجديدة الواردة"
+            enableVibration(true)
+        }
+
+        val backgroundChannel = NotificationChannel(
+            BACKGROUND_CHANNEL_ID,
+            "الخدمة في الخلفية",
+            NotificationManager.IMPORTANCE_MIN
+        ).apply {
+            description = "إبقاء الاتصال نشطًا لاستقبال المكالمات والرسائل عند إغلاق التطبيق"
+            setSound(null, null)
+            setShowBadge(false)
+        }
+
         manager.createNotificationChannel(incomingChannel)
         manager.createNotificationChannel(ongoingChannel)
         manager.createNotificationChannel(missedChannel)
+        manager.createNotificationChannel(messagesChannel)
+        manager.createNotificationChannel(backgroundChannel)
     }
 
     fun showIncomingCallNotification(
@@ -231,6 +255,63 @@ object CallNotificationManager {
         manager.notify(MISSED_NOTIFICATION_ID, notification)
     }
 
+    fun buildBackgroundServiceNotification(context: Context): Notification {
+        createChannels(context)
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            500,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(context, BACKGROUND_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_call_notification)
+            .setContentTitle("متصل بأمان")
+            .setContentText("جاهز لاستقبال المكالمات والرسائل في الخلفية")
+            .setContentIntent(pendingIntent)
+            .setOngoing(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .build()
+    }
+
+    fun showChatMessageNotification(
+        context: Context,
+        peerPhone: String,
+        peerName: String,
+        messageText: String
+    ) {
+        createChannels(context)
+        val openChatIntent = Intent(context, MainActivity::class.java).apply {
+            action = ACTION_OPEN_CHAT
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_CALLER_ID, peerPhone)
+            putExtra(EXTRA_CALLER_NAME, peerName)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            peerPhone.hashCode(),
+            openChatIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(context, MESSAGES_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_call_notification)
+            .setContentTitle(peerName.ifBlank { peerPhone })
+            .setContentText(messageText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(messageText))
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(2000 + (peerPhone.hashCode() and 0x0FFF), notification)
+    }
+
     fun cancelIncomingNotification(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.cancel(INCOMING_NOTIFICATION_ID)
@@ -240,6 +321,7 @@ object CallNotificationManager {
     const val ACTION_REJECT_CALL = "com.example.webrtccall.ACTION_REJECT_CALL"
     const val ACTION_END_CALL = "com.example.webrtccall.ACTION_END_CALL"
     const val ACTION_CALL_BACK = "com.example.webrtccall.ACTION_CALL_BACK"
+    const val ACTION_OPEN_CHAT = "com.example.webrtccall.ACTION_OPEN_CHAT"
 
     const val EXTRA_CALL_ID = "extra_call_id"
     const val EXTRA_CALLER_ID = "extra_caller_id"
