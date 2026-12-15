@@ -24,9 +24,14 @@ class CallStorage(context: Context) {
 
     fun getUserName(): String = prefs.getString(KEY_USER_NAME, "").orEmpty()
 
-    fun getServerUrl(): String = prefs.getString(KEY_SERVER_URL, BuildConfig.SIGNALING_URL)
-        .orEmpty()
-        .ifBlank { BuildConfig.SIGNALING_URL }
+    fun getServerUrl(): String {
+        val saved = prefs.getString(KEY_SERVER_URL, null).orEmpty()
+        return if (saved.isBlank() || saved == "http://10.0.2.2:3000") {
+            BuildConfig.SIGNALING_URL
+        } else {
+            saved
+        }
+    }
 
     fun saveFcmToken(token: String) {
         prefs.edit().putString(KEY_FCM_TOKEN, token).apply()

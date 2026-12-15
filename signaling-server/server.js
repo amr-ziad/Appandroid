@@ -10,7 +10,16 @@ const { Server } = require("socket.io");
 const app = express();
 app.set("trust proxy", 1);
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: "64kb" }));
+
+// Security headers for HTTPS production deployments
+app.use((_req, res, next) => {
+  res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  next();
+});
 
 const JWT_SECRET = process.env.JWT_SECRET || "";
 const DATA_DIR = path.join(__dirname, "data");
@@ -313,6 +322,7 @@ io.on("connection", (socket) => {
   });
 
   socket.on("call-user", async ({ callId, callerId, callerName, calleeId, callType }) => {
+    if (!socket.data.userId || socket.data.userId !== callerId) return;
     const id = callId || `${callerId}-${calleeId}-${Date.now()}`;
     const callee = connectedUsers.get(calleeId);
 
@@ -399,6 +409,7 @@ io.on("connection", (socket) => {
 
   // WebRTC SDP Offer / Answer / ICE Candidate relays (supports initial handshake, ICE restart, and Audio->Video upgrade)
   socket.on("offer", ({ targetUserId, sdp, callId, renegotiate }) => {
+    if (!socket.data.userId) return;
     const target = connectedUsers.get(targetUserId);
     if (target) {
       io.to(target.socketId).emit("offer", {
@@ -411,6 +422,7 @@ io.on("connection", (socket) => {
   });
 
   socket.on("answer", ({ targetUserId, sdp, callId }) => {
+    if (!socket.data.userId) return;
     const target = connectedUsers.get(targetUserId);
     if (target) {
       io.to(target.socketId).emit("answer", {
@@ -422,6 +434,7 @@ io.on("connection", (socket) => {
   });
 
   socket.on("ice-candidate", ({ targetUserId, candidate, callId }) => {
+    if (!socket.data.userId) return;
     const target = connectedUsers.get(targetUserId);
     if (target) {
       io.to(target.socketId).emit("ice-candidate", {

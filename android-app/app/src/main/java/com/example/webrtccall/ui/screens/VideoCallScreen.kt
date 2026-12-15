@@ -158,6 +158,15 @@ fun VideoCallScreen(
                             fontSize = 13.sp,
                             fontFamily = FontFamily.Monospace
                         )
+                        state.securityCode?.let { code ->
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = "مشفّرة E2E • $code",
+                                color = Color(0xFF86EFAC),
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
                         if (state.isRemoteMuted) {
                             Spacer(Modifier.height(8.dp))
                             Surface(

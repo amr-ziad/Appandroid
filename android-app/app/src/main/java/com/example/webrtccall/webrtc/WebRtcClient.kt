@@ -8,6 +8,8 @@ import android.util.Log
 import com.example.webrtccall.model.AudioOutputRoute
 import com.example.webrtccall.model.CallType
 import com.example.webrtccall.model.NetworkQuality
+import com.example.webrtccall.security.CallSecurity
+import javax.crypto.SecretKey
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
 import org.webrtc.Camera2Enumerator
@@ -42,6 +44,7 @@ class WebRtcClient(
         fun onRemoteVideoTrack(videoTrack: VideoTrack)
         fun onIceConnectionStateChanged(state: PeerConnection.IceConnectionState)
         fun onChatMessageReceived(message: String)
+        fun onSecurityCodeVerified(code: String)
     }
 
     val eglBase: EglBase = EglBase.create()
@@ -50,6 +53,13 @@ class WebRtcClient(
     private var peerConnectionFactory: PeerConnectionFactory? = null
     private var peerConnection: PeerConnection? = null
     private var chatDataChannel: DataChannel? = null
+
+    @Volatile
+    private var localDtlsFingerprint: String? = null
+    @Volatile
+    private var remoteDtlsFingerprint: String? = null
+    @Volatile
+    private var chatSecretKey: SecretKey? = null
 
     private var audioSource: AudioSource? = null
     private var localAudioTrack: AudioTrack? = null
@@ -238,9 +248,10 @@ class WebRtcClient(
                 val data = buffer.data
                 val bytes = ByteArray(data.remaining())
                 data.get(bytes)
-                val text = String(bytes, StandardCharsets.UTF_8)
-                if (text.isNotBlank()) {
-                    listener.onChatMessageReceived(text)
+                val rawText = String(bytes, StandardCharsets.UTF_8)
+                val plainText = CallSecurity.decryptChatMessage(rawText, chatSecretKey)
+                if (plainText.isNotBlank()) {
+                    listener.onChatMessageReceived(plainText)
                 }
             }
         })
@@ -249,8 +260,18 @@ class WebRtcClient(
     fun sendChatMessage(text: String): Boolean {
         val channel = chatDataChannel ?: return false
         if (channel.state() != DataChannel.State.OPEN) return false
-        val buffer = ByteBuffer.wrap(text.toByteArray(StandardCharsets.UTF_8))
+        val key = chatSecretKey
+        val payload = if (key != null) CallSecurity.encryptChatMessage(text, key) else text
+        val buffer = ByteBuffer.wrap(payload.toByteArray(StandardCharsets.UTF_8))
         return channel.send(DataChannel.Buffer(buffer, false))
+    }
+
+    private fun updateSecurityVerification() {
+        val localFp = localDtlsFingerprint ?: return
+        val remoteFp = remoteDtlsFingerprint ?: return
+        chatSecretKey = CallSecurity.deriveChatKey(localFp, remoteFp)
+        val sasCode = CallSecurity.computeVerificationCode(localFp, remoteFp)
+        listener.onSecurityCodeVerified(sasCode)
     }
 
     private fun setupLocalAudio() {
@@ -324,6 +345,10 @@ class WebRtcClient(
         peerConnection?.createOffer(object : SimpleSdpObserver() {
             override fun onCreateSuccess(sdp: SessionDescription) {
                 peerConnection?.setLocalDescription(SimpleSdpObserver(), sdp)
+                CallSecurity.extractDtlsFingerprint(sdp.description)?.let {
+                    localDtlsFingerprint = it
+                    updateSecurityVerification()
+                }
                 onOfferCreated(sdp)
             }
         }, constraints)
@@ -337,12 +362,20 @@ class WebRtcClient(
         peerConnection?.createAnswer(object : SimpleSdpObserver() {
             override fun onCreateSuccess(sdp: SessionDescription) {
                 peerConnection?.setLocalDescription(SimpleSdpObserver(), sdp)
+                CallSecurity.extractDtlsFingerprint(sdp.description)?.let {
+                    localDtlsFingerprint = it
+                    updateSecurityVerification()
+                }
                 onAnswerCreated(sdp)
             }
         }, constraints)
     }
 
     fun setRemoteDescription(sdp: SessionDescription, onSuccess: () -> Unit = {}) {
+        CallSecurity.extractDtlsFingerprint(sdp.description)?.let {
+            remoteDtlsFingerprint = it
+            updateSecurityVerification()
+        }
         peerConnection?.setRemoteDescription(object : SimpleSdpObserver() {
             override fun onSetSuccess() {
                 onSuccess()
@@ -413,6 +446,9 @@ class WebRtcClient(
             Log.w(TAG, "Error closing data channel", e)
         }
         chatDataChannel = null
+        localDtlsFingerprint = null
+        remoteDtlsFingerprint = null
+        chatSecretKey = null
 
         try {
             videoCapturer?.stopCapture()

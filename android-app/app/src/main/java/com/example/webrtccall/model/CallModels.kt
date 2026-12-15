@@ -98,6 +98,7 @@ data class CallUiState(
     val networkQuality: NetworkQuality = NetworkQuality.EXCELLENT,
     val rttMs: Int? = null,
     val connectionQualityLabel: String = "HD",
+    val securityCode: String? = null,
     val chatMessages: List<CallChatMessage> = emptyList(),
     val unreadChatCount: Int = 0,
     val isChatOpen: Boolean = false,

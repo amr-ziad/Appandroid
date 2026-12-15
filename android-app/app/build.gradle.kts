@@ -20,9 +20,8 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
-        // Change this to your machine's LAN IP when testing on a physical device
-        // 10.0.2.2 points to host localhost from Android Emulator
-        buildConfigField("String", "SIGNALING_URL", "\"http://10.0.2.2:3000\"")
+        // Live Signaling Server URL hosted on Render.com
+        buildConfigField("String", "SIGNALING_URL", "\"https://webrtc-signaling-server-s16f.onrender.com\"")
     }
 
     buildTypes {

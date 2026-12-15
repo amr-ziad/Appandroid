@@ -161,6 +161,10 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }
+
+            override fun onSecurityCodeVerified(code: String) {
+                _uiState.update { it.copy(securityCode = code) }
+            }
         }
     )
 
@@ -682,6 +686,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 rttMs = 24,
                 networkQuality = NetworkQuality.EXCELLENT,
                 connectionQualityLabel = "ممتاز • 24ms",
+                securityCode = "A7F2-9C4E",
                 chatMessages = emptyList(),
                 unreadChatCount = 0,
                 isChatOpen = false
@@ -899,6 +904,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 rttMs = null,
                 networkQuality = NetworkQuality.EXCELLENT,
                 connectionQualityLabel = "HD",
+                securityCode = null,
                 chatMessages = emptyList(),
                 unreadChatCount = 0,
                 isChatOpen = false,
