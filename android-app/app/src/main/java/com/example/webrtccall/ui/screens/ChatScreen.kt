@@ -1,0 +1,783 @@
+package com.example.webrtccall.ui.screens
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Reply
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Done
+import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.webrtccall.media.ImageMediaHelper
+import com.example.webrtccall.model.ChatWallpaper
+import com.example.webrtccall.model.DirectMessage
+import com.example.webrtccall.model.MessageKind
+import com.example.webrtccall.ui.theme.AcceptGreen
+import com.example.webrtccall.ui.theme.AccentCyan
+import com.example.webrtccall.ui.theme.LocalWaslColors
+import com.example.webrtccall.ui.theme.RejectRed
+import com.example.webrtccall.ui.theme.WaslGold
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun ChatScreen(
+    peerPhone: String,
+    peerName: String,
+    isPeerOnline: Boolean,
+    isPeerTyping: Boolean,
+    isPeerBlocked: Boolean,
+    safetyNumber: String?,
+    wallpaper: ChatWallpaper,
+    pinnedMessageId: String?,
+    selfDestructSeconds: Int,
+    isRecordingVoice: Boolean,
+    playingVoiceMsgId: String?,
+    messages: List<DirectMessage>,
+    onBack: () -> Unit,
+    onSendMessage: (text: String, replyToId: String?, replyToPreview: String?) -> Unit,
+    onEditMessage: (messageId: String, newText: String) -> Unit,
+    onDeleteMessage: (messageId: String, forEveryone: Boolean) -> Unit,
+    onReactMessage: (messageId: String, emoji: String) -> Unit,
+    onPinMessage: (messageId: String?) -> Unit,
+    onSetSelfDestructSeconds: (Int) -> Unit,
+    onPickImage: () -> Unit,
+    onToggleVoiceRecord: () -> Unit,
+    onTogglePlayVoice: (messageId: String, base64Audio: String) -> Unit,
+    onTypingChanged: (Boolean) -> Unit,
+    onToggleBlock: () -> Unit,
+    onStartAudioCall: () -> Unit,
+    onStartVideoCall: () -> Unit
+) {
+    val colors = LocalWaslColors.current
+    var draft by remember { mutableStateOf("") }
+    var showSecurityDialog by remember { mutableStateOf(false) }
+    var showSearchBar by remember { mutableStateOf(false) }
+    var inChatQuery by remember { mutableStateOf("") }
+    var replyingTo by remember { mutableStateOf<DirectMessage?>(null) }
+    var editingMsg by remember { mutableStateOf<DirectMessage?>(null) }
+    var actionTargetMsg by remember { mutableStateOf<DirectMessage?>(null) }
+
+    val listState = rememberLazyListState()
+
+    val displayedMessages = remember(messages, inChatQuery) {
+        val q = inChatQuery.trim()
+        if (q.isEmpty()) messages
+        else messages.filter { it.kind == MessageKind.TEXT && it.text.contains(q, ignoreCase = true) }
+    }
+    val pinnedMsg = remember(messages, pinnedMessageId) {
+        messages.firstOrNull { it.id == pinnedMessageId }
+    }
+
+    val bgBrush = when (wallpaper) {
+        ChatWallpaper.DEFAULT -> Brush.verticalGradient(listOf(colors.bg, colors.bg))
+        ChatWallpaper.EMERALD -> Brush.verticalGradient(
+            if (colors.isDark) listOf(Color(0xFF061B1D), Color(0xFF07111A))
+            else listOf(Color(0xFFECFDF5), Color(0xFFF0FDFA))
+        )
+        ChatWallpaper.MIDNIGHT -> Brush.verticalGradient(
+            if (colors.isDark) listOf(Color(0xFF0B1124), Color(0xFF060913))
+            else listOf(Color(0xFFEEF2FF), Color(0xFFF8FAFC))
+        )
+        ChatWallpaper.OCEAN -> Brush.verticalGradient(
+            if (colors.isDark) listOf(Color(0xFF082032), Color(0xFF07111A))
+            else listOf(Color(0xFFE0F2FE), Color(0xFFF0F9FF))
+        )
+    }
+
+    LaunchedEffect(displayedMessages.size) {
+        if (displayedMessages.isNotEmpty() && inChatQuery.isBlank()) {
+            listState.animateScrollToItem(displayedMessages.lastIndex)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(bgBrush)
+            .imePadding()
+    ) {
+        // Wasl Top Bar
+        Surface(color = colors.surface, shadowElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.fillMaxWidth().padding(top = 36.dp, bottom = 8.dp, start = 6.dp, end = 6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "رجوع", tint = colors.textPrimary)
+                    }
+
+                    Box {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(colors.primary),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = peerName.ifBlank { peerPhone }.take(1).uppercase(),
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 17.sp
+                            )
+                        }
+                        if (isPeerOnline) {
+                            Box(
+                                modifier = Modifier
+                                    .size(11.dp)
+                                    .align(Alignment.BottomEnd)
+                                    .clip(CircleShape)
+                                    .background(AcceptGreen)
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.width(10.dp))
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { showSecurityDialog = true }
+                    ) {
+                        Text(
+                            text = peerName.ifBlank { peerPhone },
+                            color = colors.textPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = when {
+                                isPeerBlocked -> "محظور"
+                                isPeerTyping -> "يكتب الآن..."
+                                isPeerOnline -> "متصل الآن • E2EE"
+                                else -> peerPhone
+                            },
+                            color = when {
+                                isPeerBlocked -> RejectRed
+                                isPeerTyping -> colors.accent
+                                isPeerOnline -> AcceptGreen
+                                else -> colors.textSecondary
+                            },
+                            fontSize = 11.sp,
+                            maxLines = 1
+                        )
+                    }
+
+                    IconButton(onClick = {
+                        showSearchBar = !showSearchBar
+                        if (!showSearchBar) inChatQuery = ""
+                    }) {
+                        Icon(
+                            if (showSearchBar) Icons.Rounded.Close else Icons.Rounded.Search,
+                            contentDescription = "بحث",
+                            tint = colors.textPrimary
+                        )
+                    }
+                    IconButton(onClick = { showSecurityDialog = true }) {
+                        Icon(
+                            Icons.Rounded.Shield,
+                            contentDescription = "الأمان",
+                            tint = if (safetyNumber != null) WaslGold else colors.textSecondary
+                        )
+                    }
+                    IconButton(onClick = onStartAudioCall) {
+                        Icon(Icons.Rounded.Call, contentDescription = "صوت", tint = colors.accent)
+                    }
+                    IconButton(onClick = onStartVideoCall) {
+                        Icon(Icons.Rounded.Videocam, contentDescription = "فيديو", tint = colors.accent)
+                    }
+                }
+
+                if (showSearchBar) {
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = inChatQuery,
+                        onValueChange = { inChatQuery = it },
+                        placeholder = { Text("ابحث داخل المحادثة...", color = colors.textSecondary, fontSize = 13.sp) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp)
+                    )
+                }
+            }
+        }
+
+        // Pinned Message Banner
+        if (pinnedMsg != null) {
+            Surface(color = colors.surface.copy(alpha = 0.94f), modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.PushPin, null, tint = WaslGold, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("رسالة مثبّتة", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = when (pinnedMsg.kind) {
+                                MessageKind.VOICE -> "🎤 رسالة صوتية"
+                                MessageKind.IMAGE -> "🖼️ صورة مشفّرة"
+                                MessageKind.TEXT -> pinnedMsg.text
+                            },
+                            color = colors.textPrimary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = { onPinMessage(null) }, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "إلغاء التثبيت", tint = colors.textSecondary, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+        }
+
+        // Messages Area
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            item {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = colors.surface.copy(alpha = 0.9f),
+                        modifier = Modifier.clip(RoundedCornerShape(50)).clickable { showSecurityDialog = true }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.Lock, null, tint = WaslGold, modifier = Modifier.size(13.dp))
+                            Spacer(Modifier.width(6.dp))
+                            val ttlNote = if (selfDestructSeconds > 0) " • مؤقت تدمير ${selfDestructSeconds}ث" else ""
+                            Text(
+                                text = "تشفير وَصل E2EE (ECDH + AES-256-GCM)$ttlNote",
+                                color = colors.textSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+            }
+
+            items(displayedMessages, key = { it.id }) { msg ->
+                WaslMessageBubble(
+                    message = msg,
+                    isPlayingVoice = playingVoiceMsgId == msg.id,
+                    onLongPress = { actionTargetMsg = msg },
+                    onTogglePlayVoice = { onTogglePlayVoice(msg.id, msg.text) }
+                )
+            }
+        }
+
+        // Reply / Edit Preview Strip
+        if (replyingTo != null || editingMsg != null) {
+            Surface(color = colors.surface, modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (editingMsg != null) Icons.Rounded.Edit else Icons.AutoMirrored.Rounded.Reply,
+                        contentDescription = null,
+                        tint = colors.accent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (editingMsg != null) "تعديل الرسالة" else "رد على رسالة",
+                            color = colors.accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        val preview = editingMsg?.text ?: replyingTo?.let {
+                            when (it.kind) {
+                                MessageKind.VOICE -> "🎤 رسالة صوتية"
+                                MessageKind.IMAGE -> "🖼️ صورة"
+                                MessageKind.TEXT -> it.text
+                            }
+                        }.orEmpty()
+                        Text(preview, color = colors.textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    IconButton(
+                        onClick = {
+                            replyingTo = null
+                            editingMsg = null
+                            draft = ""
+                        },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = "إلغاء", tint = colors.textSecondary, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+        }
+
+        // Composer Bar (Image + Input + Voice Note / Send)
+        Surface(color = colors.surface, modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onPickImage) {
+                    Icon(Icons.Rounded.Image, contentDescription = "إرسال صورة مشفّرة", tint = colors.accent)
+                }
+
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = {
+                        draft = it
+                        onTypingChanged(it.isNotBlank())
+                    },
+                    placeholder = {
+                        Text(
+                            text = if (isRecordingVoice) "جارٍ التسجيل الصوتي... اضغط للإرسال" else "رسالة مشفّرة...",
+                            color = if (isRecordingVoice) RejectRed else colors.textSecondary,
+                            fontSize = 13.sp
+                        )
+                    },
+                    shape = RoundedCornerShape(24.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = colors.bg,
+                        unfocusedContainerColor = colors.bg,
+                        focusedBorderColor = colors.primary,
+                        unfocusedBorderColor = Color.Transparent,
+                        focusedTextColor = colors.textPrimary,
+                        unfocusedTextColor = colors.textPrimary
+                    ),
+                    maxLines = 4,
+                    modifier = Modifier.weight(1f)
+                )
+
+                Spacer(Modifier.width(6.dp))
+
+                if (draft.trim().isNotEmpty()) {
+                    IconButton(
+                        onClick = {
+                            val trimmed = draft.trim()
+                            val editTarget = editingMsg
+                            if (editTarget != null) {
+                                onEditMessage(editTarget.id, trimmed)
+                                editingMsg = null
+                            } else {
+                                val r = replyingTo
+                                val rPreview = r?.let {
+                                    when (it.kind) {
+                                        MessageKind.VOICE -> "🎤 رسالة صوتية"
+                                        MessageKind.IMAGE -> "🖼️ صورة"
+                                        MessageKind.TEXT -> it.text.take(60)
+                                    }
+                                }
+                                onSendMessage(trimmed, r?.id, rPreview)
+                                replyingTo = null
+                            }
+                            draft = ""
+                        },
+                        modifier = Modifier.size(44.dp).clip(CircleShape).background(colors.primary)
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "إرسال", tint = Color.White, modifier = Modifier.size(20.dp))
+                    }
+                } else {
+                    IconButton(
+                        onClick = onToggleVoiceRecord,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(if (isRecordingVoice) RejectRed else colors.primary)
+                    ) {
+                        Icon(
+                            imageVector = if (isRecordingVoice) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                            contentDescription = "رسالة صوتية",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // Message Long-Press Actions Dialog (React, Reply, Edit, Pin, Delete)
+    actionTargetMsg?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { actionTargetMsg = null },
+            containerColor = colors.surface,
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    listOf("❤️", "👍", "🔥", "😂", "😮", "🙏").forEach { emoji ->
+                        Text(
+                            text = emoji,
+                            fontSize = 24.sp,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable {
+                                    onReactMessage(msg.id, emoji)
+                                    actionTargetMsg = null
+                                }
+                                .padding(6.dp)
+                        )
+                    }
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    HorizontalDivider(color = colors.divider)
+                    MessageActionItem(Icons.AutoMirrored.Rounded.Reply, "رد على الرسالة", colors.textPrimary) {
+                        editingMsg = null
+                        replyingTo = msg
+                        actionTargetMsg = null
+                    }
+                    if (msg.isFromMe && msg.kind == MessageKind.TEXT) {
+                        MessageActionItem(Icons.Rounded.Edit, "تعديل الرسالة", colors.textPrimary) {
+                            replyingTo = null
+                            editingMsg = msg
+                            draft = msg.text
+                            actionTargetMsg = null
+                        }
+                    }
+                    MessageActionItem(Icons.Rounded.PushPin, "تثبيت في أعلى المحادثة", WaslGold) {
+                        onPinMessage(msg.id)
+                        actionTargetMsg = null
+                    }
+                    MessageActionItem(Icons.Rounded.Delete, "حذف لدي فقط", RejectRed) {
+                        onDeleteMessage(msg.id, false)
+                        actionTargetMsg = null
+                    }
+                    if (msg.isFromMe) {
+                        MessageActionItem(Icons.Rounded.Delete, "حذف لدى الطرفين", RejectRed) {
+                            onDeleteMessage(msg.id, true)
+                            actionTargetMsg = null
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { actionTargetMsg = null }) {
+                    Text("إغلاق", color = colors.textSecondary)
+                }
+            }
+        )
+    }
+
+    // Security Verification + Self-Destruct Timer + Block Dialog
+    if (showSecurityDialog) {
+        AlertDialog(
+            onDismissRequest = { showSecurityDialog = false },
+            containerColor = colors.surface,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Shield, null, tint = WaslGold)
+                    Spacer(Modifier.width(8.dp))
+                    Text("أمان وتشفير وَصل", color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "كل رسالة نصية وصوتية وصورة مشفّرة بين الجهازين (ECDH P-256 + AES-256-GCM).",
+                        color = colors.textSecondary,
+                        fontSize = 12.sp
+                    )
+                    Surface(shape = RoundedCornerShape(14.dp), color = colors.bg, modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("رقم الأمان المتطابق (Safety Number)", color = colors.accent, fontSize = 11.sp)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = safetyNumber ?: "بانتظار تبادل مفتاح الطرف الآخر",
+                                color = colors.textPrimary,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp
+                            )
+                        }
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Timer, null, tint = colors.accent, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("الرسائل ذاتية التدمير:", color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(0 to "إيقاف", 15 to "15ث", 60 to "1د", 3600 to "1س").forEach { (sec, label) ->
+                            FilterChip(
+                                selected = selfDestructSeconds == sec,
+                                onClick = { onSetSelfDestructSeconds(sec) },
+                                label = { Text(label, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSecurityDialog = false }) {
+                    Text("حسنًا", color = colors.accent)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    onToggleBlock()
+                    showSecurityDialog = false
+                }) {
+                    Icon(Icons.Rounded.Block, null, tint = RejectRed, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (isPeerBlocked) "إلغاء الحظر" else "حظر", color = RejectRed)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun MessageActionItem(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 10.dp, horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(12.dp))
+        Text(label, color = tint, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun WaslMessageBubble(
+    message: DirectMessage,
+    isPlayingVoice: Boolean,
+    onLongPress: () -> Unit,
+    onTogglePlayVoice: () -> Unit
+) {
+    val colors = LocalWaslColors.current
+    val timeText = remember(message.timestampMillis) {
+        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(message.timestampMillis))
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (message.isFromMe) Arrangement.End else Arrangement.Start
+    ) {
+        Column(horizontalAlignment = if (message.isFromMe) Alignment.End else Alignment.Start) {
+            Surface(
+                color = if (message.isFromMe) colors.outgoingBubble else colors.incomingBubble,
+                shape = RoundedCornerShape(
+                    topStart = 16.dp,
+                    topEnd = 16.dp,
+                    bottomStart = if (message.isFromMe) 16.dp else 4.dp,
+                    bottomEnd = if (message.isFromMe) 4.dp else 16.dp
+                ),
+                modifier = Modifier
+                    .widthIn(min = 90.dp, max = 290.dp)
+                    .combinedClickable(
+                        onClick = { if (message.kind == MessageKind.VOICE) onTogglePlayVoice() },
+                        onLongClick = onLongPress
+                    )
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    if (!message.replyToPreview.isNullOrBlank()) {
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.18f),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
+                        ) {
+                            Text(
+                                text = message.replyToPreview,
+                                color = colors.accent,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    when (message.kind) {
+                        MessageKind.TEXT -> {
+                            Text(text = message.text, color = colors.textPrimary, fontSize = 15.sp)
+                        }
+                        MessageKind.VOICE -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(vertical = 4.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.primary),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (isPlayingVoice) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = "تشغيل",
+                                        tint = Color.White
+                                    )
+                                }
+                                Icon(Icons.Rounded.GraphicEq, null, tint = colors.accent, modifier = Modifier.size(28.dp))
+                                Text(
+                                    text = "رسالة صوتية • ${message.durationSec}ث",
+                                    color = colors.textPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                        MessageKind.IMAGE -> {
+                            val bmp = remember(message.id, message.text) {
+                                ImageMediaHelper.decodeBase64ToBitmap(message.text)
+                            }
+                            if (bmp != null) {
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = "صورة مشفّرة",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 120.dp, max = 230.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                )
+                            } else {
+                                Text("🖼️ صورة مشفّرة", color = colors.textPrimary, fontSize = 14.sp)
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(3.dp))
+                    Row(
+                        modifier = Modifier.align(Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (message.expiresAtMillis != null) {
+                            Icon(Icons.Rounded.Timer, null, tint = WaslGold, modifier = Modifier.size(11.dp))
+                            Spacer(Modifier.width(3.dp))
+                        }
+                        if (message.isEdited) {
+                            Text("معدّلة • ", color = colors.textSecondary, fontSize = 10.sp)
+                        }
+                        Text(text = timeText, color = colors.textSecondary, fontSize = 10.sp)
+                        if (message.isFromMe) {
+                            Spacer(Modifier.width(4.dp))
+                            Icon(
+                                imageVector = if (message.isRead || message.isDelivered) Icons.Rounded.DoneAll else Icons.Rounded.Done,
+                                contentDescription = null,
+                                tint = if (message.isRead) AccentCyan else colors.textSecondary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (!message.reaction.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = colors.surface,
+                    shadowElevation = 2.dp,
+                    modifier = Modifier.padding(top = 2.dp)
+                ) {
+                    Text(
+                        text = message.reaction,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
+    }
+}

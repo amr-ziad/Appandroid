@@ -4,10 +4,16 @@ import android.content.Context
 import android.util.Log
 import com.example.webrtccall.data.CallStorage
 import com.example.webrtccall.model.CallType
+import com.example.webrtccall.model.ChatRoom
 import com.example.webrtccall.model.DirectMessage
 import com.example.webrtccall.model.IncomingCallInfo
+import com.example.webrtccall.model.MessageKind
 import com.example.webrtccall.model.OnlineUser
+import com.example.webrtccall.model.PollOptionItem
+import com.example.webrtccall.model.RoomMessage
+import com.example.webrtccall.security.DeviceCryptoManager
 import com.example.webrtccall.signaling.SignalingClient
+import java.net.URLEncoder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -47,7 +53,14 @@ object AppConnectionManager {
 
     private var signalingClient: SignalingClient? = null
     private var appContext: Context? = null
+    private var cryptoManager: DeviceCryptoManager? = null
     private var currentPhone: String = ""
+
+    fun getCrypto(context: Context): DeviceCryptoManager {
+        val existing = cryptoManager
+        if (existing != null) return existing
+        return DeviceCryptoManager(context.applicationContext).also { cryptoManager = it }
+    }
 
     @Volatile
     private var callDelegate: CallEventDelegate? = null
@@ -66,6 +79,9 @@ object AppConnectionManager {
 
     private val _messagesVersion = MutableStateFlow(0L)
     val messagesVersion: StateFlow<Long> = _messagesVersion.asStateFlow()
+
+    private val _rooms = MutableStateFlow<List<ChatRoom>>(emptyList())
+    val rooms: StateFlow<List<ChatRoom>> = _rooms.asStateFlow()
 
     fun setCallDelegate(delegate: CallEventDelegate?) {
         callDelegate = delegate
@@ -104,6 +120,7 @@ object AppConnectionManager {
         serverUrl: String,
         authToken: String?
     ) {
+        val crypto = getCrypto(ctx)
         signalingClient?.disconnect()
         signalingClient = SignalingClient(
             serverUrl = serverUrl,
@@ -113,11 +130,16 @@ object AppConnectionManager {
                 }
 
                 override fun onOnlineUsersUpdated(users: List<OnlineUser>) {
+                    users.forEach { u ->
+                        if (!u.publicKey.isNullOrBlank()) {
+                            crypto.savePeerPublicKey(CallStorage.normalizePhone(u.userId), u.publicKey)
+                        }
+                    }
                     _onlineUsers.value = users.filter { it.userId != phone }
                 }
 
                 override fun onIncomingCall(info: IncomingCallInfo) {
-                    // Always fire native full-screen incoming call notification (rings even when app is closed!)
+                    if (storage.isPhoneBlocked(info.callerId)) return
                     CallNotificationManager.showIncomingCallNotification(
                         context = ctx,
                         callId = info.callId,
@@ -173,10 +195,21 @@ object AppConnectionManager {
                     id: String,
                     fromUserId: String,
                     fromName: String,
+                    senderPublicKey: String?,
+                    kind: String,
                     text: String,
+                    replyToId: String?,
+                    replyToPreview: String?,
+                    expiresAt: Long?,
+                    durationSec: Int,
                     timestamp: Long
                 ) {
                     val normFrom = CallStorage.normalizePhone(fromUserId)
+                    if (storage.isPhoneBlocked(normFrom)) return
+
+                    val msgKind = MessageKind.fromRaw(kind)
+                    val decryptedText = crypto.decryptFromPeer(normFrom, text, senderPublicKey)
+                    val decryptedReply = replyToPreview?.let { crypto.decryptFromPeer(normFrom, it, senderPublicKey) }
                     val isViewingChat = activeChatPeerPhone != null &&
                         CallStorage.normalizePhone(activeChatPeerPhone!!) == normFrom
 
@@ -184,8 +217,13 @@ object AppConnectionManager {
                         id = id,
                         peerPhone = normFrom,
                         peerName = fromName.ifBlank { normFrom },
-                        text = text,
+                        text = decryptedText,
                         isFromMe = false,
+                        kind = msgKind,
+                        replyToId = replyToId,
+                        replyToPreview = decryptedReply,
+                        expiresAtMillis = expiresAt,
+                        durationSec = durationSec,
                         timestampMillis = timestamp,
                         isDelivered = true,
                         isRead = isViewingChat
@@ -195,15 +233,65 @@ object AppConnectionManager {
                     if (isViewingChat) {
                         storage.markThreadRead(normFrom)
                         signalingClient?.sendMessageRead(normFrom, id)
-                    } else {
+                    } else if (!storage.isPhoneMuted(normFrom)) {
+                        val notifBody = when (msgKind) {
+                            MessageKind.VOICE -> "🎤 رسالة صوتية (${durationSec} ث)"
+                            MessageKind.IMAGE -> "🖼️ صورة مشفّرة"
+                            MessageKind.TEXT -> decryptedText
+                        }
                         CallNotificationManager.showChatMessageNotification(
                             context = ctx,
                             peerPhone = normFrom,
                             peerName = msg.peerName,
-                            messageText = text
+                            messageText = notifBody
                         )
                     }
                     _messagesVersion.update { it + 1 }
+                }
+
+                override fun onMessageEdited(fromUserId: String, messageId: String, newText: String) {
+                    val normFrom = CallStorage.normalizePhone(fromUserId)
+                    val decrypted = crypto.decryptFromPeer(normFrom, newText)
+                    storage.editDirectMessage(messageId, decrypted)
+                    _messagesVersion.update { it + 1 }
+                }
+
+                override fun onMessageDeleted(fromUserId: String, messageId: String) {
+                    storage.deleteDirectMessage(messageId)
+                    _messagesVersion.update { it + 1 }
+                }
+
+                override fun onMessageReacted(fromUserId: String, messageId: String, emoji: String) {
+                    storage.reactDirectMessage(messageId, emoji)
+                    _messagesVersion.update { it + 1 }
+                }
+
+                override fun onRoomsListUpdated(rooms: List<ChatRoom>) {
+                    _rooms.value = rooms
+                }
+
+                override fun onRoomMessageReceived(message: RoomMessage) {
+                    _rooms.update { list ->
+                        list.map { room ->
+                            if (room.id == message.roomId && room.messages.none { it.id == message.id }) {
+                                room.copy(messages = room.messages + message)
+                            } else room
+                        }
+                    }
+                }
+
+                override fun onRoomPollUpdated(roomId: String, messageId: String, options: List<PollOptionItem>) {
+                    _rooms.update { list ->
+                        list.map { room ->
+                            if (room.id == roomId) {
+                                room.copy(
+                                    messages = room.messages.map { m ->
+                                        if (m.id == messageId) m.copy(pollOptions = options) else m
+                                    }
+                                )
+                            } else room
+                        }
+                    }
                 }
 
                 override fun onMessageDelivered(id: String, toUserId: String) {
@@ -224,7 +312,119 @@ object AppConnectionManager {
                 }
             }
         )
-        signalingClient?.connect(phone, name, storage.getFcmToken(), authToken)
+        signalingClient?.connect(
+            userId = phone,
+            userName = name,
+            fcmToken = storage.getFcmToken(),
+            authToken = authToken,
+            publicKey = crypto.getDevicePublicKeyBase64()
+        )
+    }
+
+    fun fetchAndCachePeerPublicKey(context: Context, peerPhone: String, onReady: (String?) -> Unit = {}) {
+        val ctx = context.applicationContext
+        val norm = CallStorage.normalizePhone(peerPhone)
+        val crypto = getCrypto(ctx)
+        val cached = crypto.getPeerPublicKey(norm)
+        if (!cached.isNullOrBlank()) {
+            onReady(cached)
+            return
+        }
+        scope.launch {
+            val fetched = runCatching {
+                val base = CallStorage(ctx).getServerUrl().trimEnd('/')
+                val encoded = URLEncoder.encode(norm, "UTF-8")
+                val conn = (URL("$base/api/keys/$encoded").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                }
+                val text = conn.inputStream.bufferedReader().use { it.readText() }
+                conn.disconnect()
+                JSONObject(text).optString("publicKey").takeIf { it.isNotBlank() && it != "null" }
+            }.getOrNull()
+            if (!fetched.isNullOrBlank()) {
+                crypto.savePeerPublicKey(norm, fetched)
+            }
+            onReady(fetched)
+        }
+    }
+
+    fun sendEncryptedDirectMessage(
+        context: Context,
+        id: String,
+        toUserId: String,
+        plainText: String,
+        timestamp: Long,
+        kind: MessageKind = MessageKind.TEXT,
+        replyToId: String? = null,
+        replyToPreview: String? = null,
+        expiresAt: Long? = null,
+        durationSec: Int = 0
+    ) {
+        val normTo = CallStorage.normalizePhone(toUserId)
+        val crypto = getCrypto(context)
+        val encrypted = crypto.encryptForPeer(normTo, plainText)
+        val encryptedReply = replyToPreview?.let { crypto.encryptForPeer(normTo, it) ?: it }
+        if (encrypted != null) {
+            signalingClient?.sendDirectMessage(
+                id, normTo, encrypted, timestamp, kind.raw, replyToId, encryptedReply, expiresAt, durationSec
+            )
+        } else {
+            fetchAndCachePeerPublicKey(context, normTo) { pubKey ->
+                val payload = if (!pubKey.isNullOrBlank()) {
+                    crypto.encryptWithPublicKey(pubKey, plainText) ?: plainText
+                } else {
+                    plainText
+                }
+                val encReply = replyToPreview?.let {
+                    if (!pubKey.isNullOrBlank()) crypto.encryptWithPublicKey(pubKey, it) ?: it else it
+                }
+                signalingClient?.sendDirectMessage(
+                    id, normTo, payload, timestamp, kind.raw, replyToId, encReply, expiresAt, durationSec
+                )
+            }
+        }
+    }
+
+    fun sendEncryptedEditMessage(context: Context, toUserId: String, messageId: String, newPlainText: String) {
+        val normTo = CallStorage.normalizePhone(toUserId)
+        val encrypted = getCrypto(context).encryptForPeer(normTo, newPlainText) ?: newPlainText
+        signalingClient?.sendEditMessage(normTo, messageId, encrypted)
+    }
+
+    fun sendDeleteMessage(toUserId: String, messageId: String) {
+        signalingClient?.sendDeleteMessage(CallStorage.normalizePhone(toUserId), messageId)
+    }
+
+    fun sendReactMessage(toUserId: String, messageId: String, emoji: String) {
+        signalingClient?.sendReactMessage(CallStorage.normalizePhone(toUserId), messageId, emoji)
+    }
+
+    fun sendBlockUser(targetUserId: String) {
+        signalingClient?.sendBlockUser(CallStorage.normalizePhone(targetUserId))
+    }
+
+    fun sendUnblockUser(targetUserId: String) {
+        signalingClient?.sendUnblockUser(CallStorage.normalizePhone(targetUserId))
+    }
+
+    fun sendCreateRoom(name: String, isChannel: Boolean, members: List<String>) {
+        signalingClient?.sendCreateRoom(name, isChannel, members)
+    }
+
+    fun sendRoomMessage(
+        roomId: String,
+        id: String,
+        text: String = "",
+        pollQuestion: String? = null,
+        pollOptions: List<String>? = null
+    ) {
+        signalingClient?.sendRoomMessage(roomId, id, text, pollQuestion, pollOptions)
+    }
+
+    fun sendVotePoll(roomId: String, messageId: String, optionIndex: Int) {
+        signalingClient?.sendVotePoll(roomId, messageId, optionIndex)
     }
 
     fun sendCallRequest(callId: String, callerId: String, callerName: String, calleeId: String, callType: CallType) {

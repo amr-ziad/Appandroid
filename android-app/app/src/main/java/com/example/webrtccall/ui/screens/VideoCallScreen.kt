@@ -22,6 +22,8 @@ import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
+import androidx.compose.material.icons.rounded.ScreenShare
+import androidx.compose.material.icons.rounded.StopScreenShare
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material3.Icon
@@ -63,6 +65,7 @@ fun VideoCallScreen(
     onToggleMute: () -> Unit,
     onToggleCamera: () -> Unit,
     onSwitchCamera: () -> Unit,
+    onToggleScreenShare: () -> Unit,
     onToggleChat: () -> Unit,
     onSendChatMessage: (String) -> Unit,
     onEnterPip: () -> Unit,
@@ -288,7 +291,7 @@ fun VideoCallScreen(
                     IconButton(
                         onClick = onSwitchCamera,
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(46.dp)
                             .clip(CircleShape)
                             .background(Color.White.copy(alpha = 0.16f))
                     ) {
@@ -296,6 +299,20 @@ fun VideoCallScreen(
                             imageVector = Icons.Rounded.Cameraswitch,
                             contentDescription = "تبديل الكاميرا",
                             tint = Color.White
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onToggleScreenShare,
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(CircleShape)
+                            .background(if (state.isScreenSharing) AccentCyan else Color.White.copy(alpha = 0.16f))
+                    ) {
+                        Icon(
+                            imageVector = if (state.isScreenSharing) Icons.Rounded.StopScreenShare else Icons.Rounded.ScreenShare,
+                            contentDescription = "مشاركة الشاشة",
+                            tint = if (state.isScreenSharing) MidnightBg else Color.White
                         )
                     }
 

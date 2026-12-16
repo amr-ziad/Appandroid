@@ -1,26 +1,34 @@
 package com.example.webrtccall
 
 import android.Manifest
+import android.app.Activity
 import android.app.PictureInPictureParams
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import com.example.webrtccall.data.CallStorage
 import com.example.webrtccall.model.CallPhase
 import com.example.webrtccall.model.CallType
 import com.example.webrtccall.model.OnlineUser
 import com.example.webrtccall.service.CallNotificationManager
 import com.example.webrtccall.ui.CallViewModel
+import com.example.webrtccall.ui.screens.AppLockScreen
+import com.example.webrtccall.ui.screens.ChatScreen
 import com.example.webrtccall.ui.screens.HomeScreen
+import com.example.webrtccall.ui.screens.RoomScreen
 import com.example.webrtccall.ui.screens.VideoCallScreen
 import com.example.webrtccall.ui.screens.VoiceCallScreen
 import com.example.webrtccall.ui.theme.WebRtcCallTheme
@@ -33,14 +41,39 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestMultiplePermissions()
     ) { /* Permissions handled gracefully */ }
 
+    private val imagePickerLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.sendImageMessage(uri)
+        }
+    }
+
+    private val contactsPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.syncDeviceContacts()
+        }
+    }
+
+    private val screenShareLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            viewModel.startScreenShare(data)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         requestRequiredPermissions()
         handleIncomingIntent(intent)
 
         setContent {
-            WebRtcCallTheme {
-                val state by viewModel.uiState.collectAsState()
+            val state by viewModel.uiState.collectAsState()
+            WebRtcCallTheme(darkTheme = state.isDarkTheme) {
                 val inActiveCall = state.phase != CallPhase.IDLE && state.phase != CallPhase.ENDED
 
                 DisposableEffect(inActiveCall) {
@@ -54,18 +87,179 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                DisposableEffect(state.isScreenshotBlocked) {
+                    if (state.isScreenshotBlocked) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    }
+                    onDispose {}
+                }
+
                 when {
-                    !inActiveCall -> {
+                    state.isAppLocked && !inActiveCall -> {
+                        AppLockScreen(
+                            onVerifyPin = { pin -> viewModel.unlockWithPin(pin) }
+                        )
+                    }
+                    inActiveCall && state.callType == CallType.VIDEO -> {
+                        VideoCallScreen(
+                            state = state,
+                            eglBase = viewModel.webRtcClient.eglBase,
+                            onAttachLocalRenderer = { viewModel.attachLocalRenderer(it) },
+                            onDetachLocalRenderer = { viewModel.detachLocalRenderer(it) },
+                            onAttachRemoteRenderer = { viewModel.attachRemoteRenderer(it) },
+                            onDetachRemoteRenderer = { viewModel.detachRemoteRenderer(it) },
+                            onToggleMute = { viewModel.toggleMute() },
+                            onToggleCamera = { viewModel.toggleCamera() },
+                            onSwitchCamera = { viewModel.switchCamera() },
+                            onToggleScreenShare = {
+                                if (state.isScreenSharing) {
+                                    viewModel.stopScreenShare()
+                                } else {
+                                    val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                                    screenShareLauncher.launch(mpm.createScreenCaptureIntent())
+                                }
+                            },
+                            onToggleChat = { viewModel.toggleChatSheet() },
+                            onSendChatMessage = { viewModel.sendChatMessage(it) },
+                            onEnterPip = { enterVideoPipMode() },
+                            onEndCall = { viewModel.endCall() }
+                        )
+                    }
+                    inActiveCall -> {
+                        VoiceCallScreen(
+                            state = state,
+                            onToggleMute = { viewModel.toggleMute() },
+                            onCycleAudioRoute = { viewModel.cycleAudioRoute() },
+                            onUpgradeToVideo = { viewModel.upgradeToVideo() },
+                            onToggleChat = { viewModel.toggleChatSheet() },
+                            onSendChatMessage = { viewModel.sendChatMessage(it) },
+                            onEndCall = { viewModel.endCall() }
+                        )
+                    }
+                    state.openChatPeerPhone != null -> {
+                        val peerPhone = state.openChatPeerPhone!!
+                        val normPeer = CallStorage.normalizePhone(peerPhone)
+                        val isOnline = state.onlineUsers.any { CallStorage.normalizePhone(it.userId) == normPeer }
+                        val isTyping = normPeer in state.typingPeers
+
+                        val isBlocked = normPeer in state.blockedPhones
+
+                        BackHandler { viewModel.closeChat() }
+
+                        ChatScreen(
+                            peerPhone = peerPhone,
+                            peerName = state.openChatPeerName,
+                            isPeerOnline = isOnline,
+                            isPeerTyping = isTyping,
+                            isPeerBlocked = isBlocked,
+                            safetyNumber = state.activeChatSafetyNumber,
+                            wallpaper = state.chatWallpaper,
+                            pinnedMessageId = state.pinnedMessageId,
+                            selfDestructSeconds = state.selfDestructSeconds,
+                            isRecordingVoice = state.isRecordingVoice,
+                            playingVoiceMsgId = state.playingVoiceMsgId,
+                            messages = state.activeThreadMessages,
+                            onBack = { viewModel.closeChat() },
+                            onSendMessage = { text, replyId, replyPreview ->
+                                viewModel.sendDirectMessage(text, replyId, replyPreview)
+                            },
+                            onEditMessage = { msgId, newText ->
+                                viewModel.editMessage(msgId, newText)
+                            },
+                            onDeleteMessage = { msgId, forAll ->
+                                viewModel.deleteMessage(msgId, forAll)
+                            },
+                            onReactMessage = { msgId, emoji ->
+                                viewModel.reactToMessage(msgId, emoji)
+                            },
+                            onPinMessage = { msgId ->
+                                viewModel.pinMessage(msgId)
+                            },
+                            onSetSelfDestructSeconds = { sec ->
+                                viewModel.setSelfDestructSeconds(sec)
+                            },
+                            onPickImage = {
+                                imagePickerLauncher.launch("image/*")
+                            },
+                            onToggleVoiceRecord = {
+                                viewModel.toggleVoiceRecording()
+                            },
+                            onTogglePlayVoice = { msgId, b64 ->
+                                viewModel.togglePlayVoiceNote(msgId, b64)
+                            },
+                            onTypingChanged = { viewModel.onChatTextTyping(it) },
+                            onToggleBlock = {
+                                if (isBlocked) viewModel.unblockUser(peerPhone)
+                                else viewModel.blockUser(peerPhone)
+                            },
+                            onStartAudioCall = {
+                                viewModel.startOutgoingCall(
+                                    OnlineUser(peerPhone, state.openChatPeerName),
+                                    CallType.AUDIO
+                                )
+                            },
+                            onStartVideoCall = {
+                                viewModel.startOutgoingCall(
+                                    OnlineUser(peerPhone, state.openChatPeerName),
+                                    CallType.VIDEO
+                                )
+                            }
+                        )
+                    }
+                    state.openRoomId != null -> {
+                        val activeRoom = state.rooms.firstOrNull { it.id == state.openRoomId }
+                        BackHandler { viewModel.closeRoom() }
+                        if (activeRoom != null) {
+                            RoomScreen(
+                                room = activeRoom,
+                                myPhone = state.localUserId,
+                                onBack = { viewModel.closeRoom() },
+                                onSendMessage = { viewModel.sendRoomMessage(it) },
+                                onCreatePoll = { q, opts -> viewModel.createRoomPoll(q, opts) },
+                                onVotePoll = { msgId, idx -> viewModel.voteRoomPoll(msgId, idx) }
+                            )
+                        }
+                    }
+                    else -> {
                         HomeScreen(
                             state = state,
-                            onConnect = { id, name, url ->
-                                viewModel.connectAndRegister(id, name, url)
+                            onLoginWithPhone = { phone, name ->
+                                viewModel.loginWithPhone(phone, name)
                             },
                             onDisconnect = {
                                 viewModel.disconnectSession()
                             },
+                            onSelectTab = { tab ->
+                                viewModel.selectTab(tab)
+                            },
+                            onSelectFolder = { folder ->
+                                viewModel.selectFolder(folder)
+                            },
                             onSearchQueryChange = { query ->
                                 viewModel.onSearchQueryChanged(query)
+                            },
+                            onOpenChat = { phone, name ->
+                                viewModel.openChat(phone, name)
+                            },
+                            onOpenRoom = { roomId ->
+                                viewModel.openRoom(roomId)
+                            },
+                            onCreateRoom = { name, isChannel ->
+                                viewModel.createRoom(name, isChannel)
+                            },
+                            onToggleArchiveChat = { phone ->
+                                viewModel.toggleArchiveChat(phone)
+                            },
+                            onToggleMuteChat = { phone ->
+                                viewModel.toggleMuteChat(phone)
+                            },
+                            onOpenSavedMessages = {
+                                viewModel.openSavedMessages()
+                            },
+                            onSyncDeviceContacts = {
+                                contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
                             },
                             onStartCall = { user, type ->
                                 viewModel.startOutgoingCall(user, type)
@@ -79,37 +273,24 @@ class MainActivity : ComponentActivity() {
                             onClearHistory = {
                                 viewModel.clearCallHistory()
                             },
+                            onToggleDarkTheme = {
+                                viewModel.toggleDarkTheme()
+                            },
+                            onSelectWallpaper = { wp ->
+                                viewModel.setChatWallpaper(wp)
+                            },
+                            onToggleScreenshotBlocked = {
+                                viewModel.toggleScreenshotBlocked()
+                            },
+                            onSetAppPin = { pin ->
+                                viewModel.setAppPin(pin)
+                            },
+                            onUnblockUser = { phone ->
+                                viewModel.unblockUser(phone)
+                            },
                             onPreviewVoiceUi = {
                                 viewModel.launchVoiceUiDemo()
                             }
-                        )
-                    }
-                    state.callType == CallType.VIDEO -> {
-                        VideoCallScreen(
-                            state = state,
-                            eglBase = viewModel.webRtcClient.eglBase,
-                            onAttachLocalRenderer = { viewModel.attachLocalRenderer(it) },
-                            onDetachLocalRenderer = { viewModel.detachLocalRenderer(it) },
-                            onAttachRemoteRenderer = { viewModel.attachRemoteRenderer(it) },
-                            onDetachRemoteRenderer = { viewModel.detachRemoteRenderer(it) },
-                            onToggleMute = { viewModel.toggleMute() },
-                            onToggleCamera = { viewModel.toggleCamera() },
-                            onSwitchCamera = { viewModel.switchCamera() },
-                            onToggleChat = { viewModel.toggleChatSheet() },
-                            onSendChatMessage = { viewModel.sendChatMessage(it) },
-                            onEnterPip = { enterVideoPipMode() },
-                            onEndCall = { viewModel.endCall() }
-                        )
-                    }
-                    else -> {
-                        VoiceCallScreen(
-                            state = state,
-                            onToggleMute = { viewModel.toggleMute() },
-                            onCycleAudioRoute = { viewModel.cycleAudioRoute() },
-                            onUpgradeToVideo = { viewModel.upgradeToVideo() },
-                            onToggleChat = { viewModel.toggleChatSheet() },
-                            onSendChatMessage = { viewModel.sendChatMessage(it) },
-                            onEndCall = { viewModel.endCall() }
                         )
                     }
                 }
@@ -166,6 +347,13 @@ class MainActivity : ComponentActivity() {
                 val callType = CallType.fromRaw(intent.getStringExtra(CallNotificationManager.EXTRA_CALL_TYPE))
                 if (callerId.isNotEmpty()) {
                     viewModel.startOutgoingCall(OnlineUser(callerId, callerName), callType)
+                }
+            }
+            CallNotificationManager.ACTION_OPEN_CHAT -> {
+                val peerPhone = intent.getStringExtra(CallNotificationManager.EXTRA_CALLER_ID).orEmpty()
+                val peerName = intent.getStringExtra(CallNotificationManager.EXTRA_CALLER_NAME) ?: peerPhone
+                if (peerPhone.isNotEmpty()) {
+                    viewModel.openChat(peerPhone, peerName)
                 }
             }
         }

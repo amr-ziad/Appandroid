@@ -46,12 +46,74 @@ enum class AppTab {
     SETTINGS
 }
 
+enum class ChatWallpaper(val labelAr: String) {
+    DEFAULT("افتراضي"),
+    EMERALD("زمردي"),
+    MIDNIGHT("ليلي عميق"),
+    OCEAN("سماوي")
+}
+
+enum class ChatFolder(val labelAr: String) {
+    ALL("الكل"),
+    PERSONAL("شخصي"),
+    GROUPS("مجموعات وقنوات"),
+    UNREAD("غير مقروء"),
+    ARCHIVED("الأرشيف")
+}
+
+data class PollOptionItem(
+    val id: Int,
+    val label: String,
+    val votes: List<String> = emptyList()
+)
+
+data class RoomMessage(
+    val id: String,
+    val roomId: String,
+    val senderPhone: String,
+    val senderName: String,
+    val text: String,
+    val pollQuestion: String? = null,
+    val pollOptions: List<PollOptionItem> = emptyList(),
+    val timestampMillis: Long = System.currentTimeMillis()
+)
+
+data class ChatRoom(
+    val id: String,
+    val name: String,
+    val isChannel: Boolean,
+    val ownerPhone: String,
+    val memberCount: Int,
+    val messages: List<RoomMessage> = emptyList()
+)
+
+enum class MessageKind(val raw: String) {
+    TEXT("text"),
+    VOICE("voice"),
+    IMAGE("image");
+
+    companion object {
+        fun fromRaw(value: String?): MessageKind = when (value?.lowercase()) {
+            "voice" -> VOICE
+            "image" -> IMAGE
+            else -> TEXT
+        }
+    }
+}
+
 data class DirectMessage(
     val id: String,
     val peerPhone: String,
     val peerName: String,
     val text: String,
     val isFromMe: Boolean,
+    val kind: MessageKind = MessageKind.TEXT,
+    val replyToId: String? = null,
+    val replyToPreview: String? = null,
+    val isEdited: Boolean = false,
+    val reaction: String? = null,
+    val expiresAtMillis: Long? = null,
+    val durationSec: Int = 0,
     val timestampMillis: Long = System.currentTimeMillis(),
     val isDelivered: Boolean = false,
     val isRead: Boolean = false
@@ -64,7 +126,9 @@ data class ChatThread(
     val lastTimestampMillis: Long,
     val unreadCount: Int = 0,
     val isOnline: Boolean = false,
-    val isTyping: Boolean = false
+    val isTyping: Boolean = false,
+    val isArchived: Boolean = false,
+    val isMuted: Boolean = false
 )
 
 data class CallChatMessage(
@@ -88,7 +152,8 @@ data class CallHistoryItem(
 data class OnlineUser(
     val userId: String,
     val name: String,
-    val inCall: Boolean = false
+    val inCall: Boolean = false,
+    val publicKey: String? = null
 )
 
 data class IncomingCallInfo(
@@ -106,13 +171,29 @@ data class CallUiState(
     val isBackgroundServiceRunning: Boolean = false,
     val isFcmReady: Boolean = false,
     val isTurnEnabled: Boolean = false,
+    val isDarkTheme: Boolean = true,
+    val chatWallpaper: ChatWallpaper = ChatWallpaper.DEFAULT,
+    val isAppLockEnabled: Boolean = false,
+    val isAppLocked: Boolean = false,
+    val isScreenshotBlocked: Boolean = false,
+    val blockedPhones: Set<String> = emptySet(),
+    val activeChatSafetyNumber: String? = null,
+    val isActiveChatE2ee: Boolean = false,
     val activeTab: AppTab = AppTab.CHATS,
+    val activeFolder: ChatFolder = ChatFolder.ALL,
     val onlineUsers: List<OnlineUser> = emptyList(),
     val searchQuery: String = "",
     val chatThreads: List<ChatThread> = emptyList(),
+    val rooms: List<ChatRoom> = emptyList(),
+    val openRoomId: String? = null,
     val openChatPeerPhone: String? = null,
     val openChatPeerName: String = "",
     val activeThreadMessages: List<DirectMessage> = emptyList(),
+    val pinnedMessageId: String? = null,
+    val selfDestructSeconds: Int = 0,
+    val isRecordingVoice: Boolean = false,
+    val playingVoiceMsgId: String? = null,
+    val deviceContacts: List<OnlineUser> = emptyList(),
     val typingPeers: Set<String> = emptySet(),
     val callHistory: List<CallHistoryItem> = emptyList(),
     val phase: CallPhase = CallPhase.IDLE,
@@ -126,6 +207,7 @@ data class CallUiState(
     val isBluetoothAvailable: Boolean = false,
     val isCameraOn: Boolean = true,
     val isFrontCamera: Boolean = true,
+    val isScreenSharing: Boolean = false,
     val isRemoteMuted: Boolean = false,
     val isRemoteCameraOn: Boolean = true,
     val elapsedSeconds: Long = 0L,

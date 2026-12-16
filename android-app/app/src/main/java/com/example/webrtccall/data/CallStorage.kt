@@ -6,7 +6,9 @@ import com.example.webrtccall.model.CallDirection
 import com.example.webrtccall.model.CallHistoryItem
 import com.example.webrtccall.model.CallType
 import com.example.webrtccall.model.ChatThread
+import com.example.webrtccall.model.ChatWallpaper
 import com.example.webrtccall.model.DirectMessage
+import com.example.webrtccall.model.MessageKind
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -43,16 +45,86 @@ class CallStorage(context: Context) {
 
     fun getFcmToken(): String? = prefs.getString(KEY_FCM_TOKEN, null)?.takeIf { it.isNotBlank() }
 
+    // --- Theme, Privacy & Block Preferences ---
+
+    fun isDarkTheme(): Boolean = prefs.getBoolean(KEY_DARK_THEME, true)
+
+    fun setDarkTheme(dark: Boolean) {
+        prefs.edit().putBoolean(KEY_DARK_THEME, dark).apply()
+    }
+
+    fun getChatWallpaper(): ChatWallpaper {
+        val raw = prefs.getString(KEY_CHAT_WALLPAPER, ChatWallpaper.DEFAULT.name)
+        return runCatching { ChatWallpaper.valueOf(raw ?: ChatWallpaper.DEFAULT.name) }
+            .getOrDefault(ChatWallpaper.DEFAULT)
+    }
+
+    fun setChatWallpaper(wallpaper: ChatWallpaper) {
+        prefs.edit().putString(KEY_CHAT_WALLPAPER, wallpaper.name).apply()
+    }
+
+    fun isScreenshotBlocked(): Boolean = prefs.getBoolean(KEY_BLOCK_SCREENSHOTS, false)
+
+    fun setScreenshotBlocked(blocked: Boolean) {
+        prefs.edit().putBoolean(KEY_BLOCK_SCREENSHOTS, blocked).apply()
+    }
+
+    fun getBlockedPhones(): Set<String> =
+        prefs.getStringSet(KEY_BLOCKED_PHONES, emptySet())?.toSet() ?: emptySet()
+
+    fun blockPhone(phone: String): Set<String> {
+        val norm = normalizePhone(phone)
+        val updated = getBlockedPhones() + norm
+        prefs.edit().putStringSet(KEY_BLOCKED_PHONES, updated).apply()
+        return updated
+    }
+
+    fun unblockPhone(phone: String): Set<String> {
+        val norm = normalizePhone(phone)
+        val updated = getBlockedPhones() - norm
+        prefs.edit().putStringSet(KEY_BLOCKED_PHONES, updated).apply()
+        return updated
+    }
+
+    fun isPhoneBlocked(phone: String): Boolean = normalizePhone(phone) in getBlockedPhones()
+
+    fun getArchivedPhones(): Set<String> =
+        prefs.getStringSet(KEY_ARCHIVED_PHONES, emptySet())?.toSet() ?: emptySet()
+
+    fun toggleArchivePhone(phone: String): Set<String> {
+        val norm = normalizePhone(phone)
+        val cur = getArchivedPhones()
+        val next = if (norm in cur) cur - norm else cur + norm
+        prefs.edit().putStringSet(KEY_ARCHIVED_PHONES, next).apply()
+        return next
+    }
+
+    fun getMutedPhones(): Set<String> =
+        prefs.getStringSet(KEY_MUTED_PHONES, emptySet())?.toSet() ?: emptySet()
+
+    fun toggleMutePhone(phone: String): Set<String> {
+        val norm = normalizePhone(phone)
+        val cur = getMutedPhones()
+        val next = if (norm in cur) cur - norm else cur + norm
+        prefs.edit().putStringSet(KEY_MUTED_PHONES, next).apply()
+        return next
+    }
+
+    fun isPhoneMuted(phone: String): Boolean = normalizePhone(phone) in getMutedPhones()
+
     // --- Direct Chat Messages Persistence ---
 
     @Synchronized
     fun loadAllMessages(): List<DirectMessage> {
         val raw = prefs.getString(KEY_DIRECT_MESSAGES, null) ?: return emptyList()
+        val now = System.currentTimeMillis()
         return runCatching {
             val arr = JSONArray(raw)
             buildList {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
+                    val expiresAt = obj.optLong("expiresAtMillis", 0L).takeIf { it > 0L }
+                    if (expiresAt != null && expiresAt <= now) continue
                     add(
                         DirectMessage(
                             id = obj.optString("id"),
@@ -60,6 +132,13 @@ class CallStorage(context: Context) {
                             peerName = obj.optString("peerName"),
                             text = obj.optString("text"),
                             isFromMe = obj.optBoolean("isFromMe", false),
+                            kind = MessageKind.fromRaw(obj.optString("kind", "text")),
+                            replyToId = obj.optString("replyToId").takeIf { it.isNotBlank() && it != "null" },
+                            replyToPreview = obj.optString("replyToPreview").takeIf { it.isNotBlank() && it != "null" },
+                            isEdited = obj.optBoolean("isEdited", false),
+                            reaction = obj.optString("reaction").takeIf { it.isNotBlank() && it != "null" },
+                            expiresAtMillis = expiresAt,
+                            durationSec = obj.optInt("durationSec", 0),
                             timestampMillis = obj.optLong("timestampMillis", System.currentTimeMillis()),
                             isDelivered = obj.optBoolean("isDelivered", false),
                             isRead = obj.optBoolean("isRead", false)
@@ -68,6 +147,37 @@ class CallStorage(context: Context) {
                 }
             }
         }.getOrDefault(emptyList())
+    }
+
+    @Synchronized
+    fun editDirectMessage(messageId: String, newText: String) {
+        val updated = loadAllMessages().map {
+            if (it.id == messageId) it.copy(text = newText, isEdited = true) else it
+        }
+        saveAllMessages(updated)
+    }
+
+    @Synchronized
+    fun deleteDirectMessage(messageId: String) {
+        val updated = loadAllMessages().filterNot { it.id == messageId }
+        saveAllMessages(updated)
+    }
+
+    @Synchronized
+    fun reactDirectMessage(messageId: String, emoji: String?) {
+        val updated = loadAllMessages().map {
+            if (it.id == messageId) it.copy(reaction = emoji?.takeIf { e -> e.isNotBlank() }) else it
+        }
+        saveAllMessages(updated)
+    }
+
+    fun getPinnedMessageId(peerPhone: String): String? =
+        prefs.getString("$KEY_PIN_PREFIX${normalizePhone(peerPhone)}", null)?.takeIf { it.isNotBlank() }
+
+    fun setPinnedMessageId(peerPhone: String, messageId: String?) {
+        val key = "$KEY_PIN_PREFIX${normalizePhone(peerPhone)}"
+        if (messageId.isNullOrBlank()) prefs.edit().remove(key).apply()
+        else prefs.edit().putString(key, messageId).apply()
     }
 
     @Synchronized
@@ -129,14 +239,23 @@ class CallStorage(context: Context) {
             val displayName = onlineNames[phone]
                 ?: msgs.lastOrNull { it.peerName.isNotBlank() && it.peerName != phone }?.peerName
                 ?: phone
+            val lastPreview = when (last.kind) {
+                MessageKind.VOICE -> "🎤 رسالة صوتية (${last.durationSec} ث)"
+                MessageKind.IMAGE -> "🖼️ صورة مشفّرة"
+                MessageKind.TEXT -> last.text
+            }
+            val archivedSet = getArchivedPhones()
+            val mutedSet = getMutedPhones()
             ChatThread(
                 peerPhone = phone,
                 peerName = displayName,
-                lastMessage = last.text,
+                lastMessage = lastPreview,
                 lastTimestampMillis = last.timestampMillis,
                 unreadCount = unreadMap[phone] ?: 0,
                 isOnline = phone in onlinePhones,
-                isTyping = phone in typingPeers
+                isTyping = phone in typingPeers,
+                isArchived = phone in archivedSet,
+                isMuted = phone in mutedSet
             )
         }.sortedByDescending { it.lastTimestampMillis }
     }
@@ -178,6 +297,13 @@ class CallStorage(context: Context) {
                     put("peerName", msg.peerName)
                     put("text", msg.text)
                     put("isFromMe", msg.isFromMe)
+                    put("kind", msg.kind.raw)
+                    if (!msg.replyToId.isNullOrBlank()) put("replyToId", msg.replyToId)
+                    if (!msg.replyToPreview.isNullOrBlank()) put("replyToPreview", msg.replyToPreview)
+                    put("isEdited", msg.isEdited)
+                    if (!msg.reaction.isNullOrBlank()) put("reaction", msg.reaction)
+                    if (msg.expiresAtMillis != null) put("expiresAtMillis", msg.expiresAtMillis)
+                    put("durationSec", msg.durationSec)
                     put("timestampMillis", msg.timestampMillis)
                     put("isDelivered", msg.isDelivered)
                     put("isRead", msg.isRead)
@@ -252,6 +378,13 @@ class CallStorage(context: Context) {
         private const val KEY_CALL_HISTORY = "call_history"
         private const val KEY_DIRECT_MESSAGES = "direct_messages"
         private const val KEY_UNREAD_MAP = "unread_map"
+        private const val KEY_DARK_THEME = "dark_theme"
+        private const val KEY_CHAT_WALLPAPER = "chat_wallpaper"
+        private const val KEY_BLOCK_SCREENSHOTS = "block_screenshots"
+        private const val KEY_BLOCKED_PHONES = "blocked_phones"
+        private const val KEY_ARCHIVED_PHONES = "archived_phones"
+        private const val KEY_MUTED_PHONES = "muted_phones"
+        private const val KEY_PIN_PREFIX = "pinned_msg_"
         private const val MAX_HISTORY_ITEMS = 50
         private const val MAX_MESSAGES = 500
 

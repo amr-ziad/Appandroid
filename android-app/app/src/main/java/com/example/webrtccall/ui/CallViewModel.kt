@@ -1,11 +1,16 @@
 package com.example.webrtccall.ui
 
 import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import android.provider.ContactsContract
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.webrtccall.BuildConfig
 import com.example.webrtccall.data.CallStorage
+import com.example.webrtccall.media.ImageMediaHelper
+import com.example.webrtccall.media.VoiceNoteManager
+import com.example.webrtccall.model.AppTab
 import com.example.webrtccall.model.AudioOutputRoute
 import com.example.webrtccall.model.CallChatMessage
 import com.example.webrtccall.model.CallDirection
@@ -13,17 +18,23 @@ import com.example.webrtccall.model.CallHistoryItem
 import com.example.webrtccall.model.CallPhase
 import com.example.webrtccall.model.CallType
 import com.example.webrtccall.model.CallUiState
+import com.example.webrtccall.model.ChatFolder
+import com.example.webrtccall.model.ChatRoom
+import com.example.webrtccall.model.ChatWallpaper
+import com.example.webrtccall.model.DirectMessage
 import com.example.webrtccall.model.IncomingCallInfo
+import com.example.webrtccall.model.MessageKind
 import com.example.webrtccall.model.NetworkQuality
 import com.example.webrtccall.model.OnlineUser
+import com.example.webrtccall.service.AppConnectionManager
 import com.example.webrtccall.service.CallActionBus
 import com.example.webrtccall.service.CallActionEvent
+import com.example.webrtccall.service.CallBackgroundService
 import com.example.webrtccall.service.CallForegroundService
 import com.example.webrtccall.service.CallNotificationManager
 import com.example.webrtccall.service.CallProximityManager
 import com.example.webrtccall.service.CallTonePlayer
 import com.example.webrtccall.service.NetworkMonitor
-import com.example.webrtccall.signaling.SignalingClient
 import com.example.webrtccall.webrtc.WebRtcClient
 import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
@@ -33,6 +44,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -51,6 +63,8 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appContext = application.applicationContext
     private val storage = CallStorage(appContext)
+    private val crypto = AppConnectionManager.getCrypto(appContext)
+    private val voiceNoteManager = VoiceNoteManager(appContext)
     private val proximityManager = CallProximityManager(appContext)
     private val tonePlayer = CallTonePlayer()
 
@@ -58,17 +72,24 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         CallUiState(
             localUserId = storage.getUserId(),
             localUserName = storage.getUserName(),
-            serverUrl = storage.getServerUrl(),
+            isRegistered = storage.isLoggedIn(),
+            isBackgroundServiceRunning = CallBackgroundService.isRunning,
+            isDarkTheme = storage.isDarkTheme(),
+            chatWallpaper = storage.getChatWallpaper(),
+            isAppLockEnabled = crypto.isPinEnabled(),
+            isAppLocked = crypto.isPinEnabled() && storage.isLoggedIn(),
+            isScreenshotBlocked = storage.isScreenshotBlocked(),
+            blockedPhones = storage.getBlockedPhones(),
             callHistory = storage.loadCallHistory(),
             isFcmReady = storage.getFcmToken() != null
         )
     )
     val uiState: StateFlow<CallUiState> = _uiState.asStateFlow()
 
-    private var signalingClient: SignalingClient? = null
     private var timerJob: Job? = null
     private var statsJob: Job? = null
     private var ringTimeoutJob: Job? = null
+    private var typingStopJob: Job? = null
     private val pendingIceCandidates = Collections.synchronizedList(mutableListOf<IceCandidate>())
 
     @Volatile
@@ -93,12 +114,10 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 val state = _uiState.value
                 val targetId = state.remoteUserId ?: return
                 val callId = state.callId ?: return
-                signalingClient?.sendIceCandidate(targetId, callId, candidate)
+                AppConnectionManager.sendIceCandidate(targetId, callId, candidate)
             }
 
-            override fun onRemoteVideoTrack(videoTrack: VideoTrack) {
-                // SurfaceViewRenderer sink is attached inside WebRtcClient
-            }
+            override fun onRemoteVideoTrack(videoTrack: VideoTrack) = Unit
 
             override fun onIceConnectionStateChanged(state: PeerConnection.IceConnectionState) {
                 when (state) {
@@ -168,8 +187,126 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         }
     )
 
+    private val callEventDelegate = object : AppConnectionManager.CallEventDelegate {
+        override fun onIncomingCall(info: IncomingCallInfo) {
+            currentCallDirection = CallDirection.INCOMING
+            isCallerSide = false
+            _uiState.update {
+                it.copy(
+                    phase = CallPhase.INCOMING_RINGING,
+                    callId = info.callId,
+                    remoteUserId = info.callerId,
+                    remoteUserName = info.callerName,
+                    callType = info.callType
+                )
+            }
+            startRingingTimeout(isOutgoing = false, info = info)
+        }
+
+        override fun onCallAccepted(callId: String, calleeId: String) {
+            tonePlayer.stop()
+            ringTimeoutJob?.cancel()
+            _uiState.update { it.copy(phase = CallPhase.CONNECTING) }
+            val state = _uiState.value
+            hasRemoteDescription = false
+            pendingIceCandidates.clear()
+            webRtcClient.startSession(state.callType, isCaller = true)
+            refreshAudioRouteState(state.callType)
+            CallForegroundService.start(appContext, state.remoteUserName, state.callType)
+            webRtcClient.createOffer { offer ->
+                AppConnectionManager.sendOffer(calleeId, callId, offer)
+            }
+        }
+
+        override fun onCallRejected(callId: String, reason: String) {
+            recordCallHistory(CallDirection.REJECTED)
+            cleanupCall("تم رفض المكالمة")
+        }
+
+        override fun onCallBusy(callId: String) {
+            recordCallHistory(CallDirection.MISSED)
+            cleanupCall("المستخدم مشغول في مكالمة أخرى")
+        }
+
+        override fun onCallUnavailable(callId: String, reason: String) {
+            recordCallHistory(CallDirection.MISSED)
+            cleanupCall("المستخدم غير متاح حاليًا")
+        }
+
+        override fun onCallEnded(callId: String) {
+            val state = _uiState.value
+            val wasMissedIncoming =
+                state.elapsedSeconds == 0L && currentCallDirection == CallDirection.INCOMING
+            if (wasMissedIncoming && state.remoteUserId != null) {
+                CallNotificationManager.showMissedCallNotification(
+                    context = appContext,
+                    callerId = state.remoteUserId,
+                    callerName = state.remoteUserName.ifBlank { state.remoteUserId },
+                    callType = state.callType
+                )
+            }
+            recordCallHistory(
+                if (wasMissedIncoming) CallDirection.MISSED
+                else currentCallDirection ?: CallDirection.OUTGOING
+            )
+            cleanupCall("انتهت المكالمة")
+        }
+
+        override fun onOfferReceived(fromUserId: String, sdp: SessionDescription) {
+            val callId = _uiState.value.callId ?: return
+            webRtcClient.setRemoteDescription(sdp) {
+                hasRemoteDescription = true
+                flushPendingIceCandidates()
+                webRtcClient.createAnswer { answer ->
+                    AppConnectionManager.sendAnswer(fromUserId, callId, answer)
+                }
+            }
+        }
+
+        override fun onAnswerReceived(fromUserId: String, sdp: SessionDescription) {
+            webRtcClient.setRemoteDescription(sdp) {
+                hasRemoteDescription = true
+                flushPendingIceCandidates()
+            }
+        }
+
+        override fun onIceCandidateReceived(fromUserId: String, candidate: IceCandidate) {
+            if (hasRemoteDescription) {
+                webRtcClient.addIceCandidate(candidate)
+            } else {
+                pendingIceCandidates.add(candidate)
+            }
+        }
+
+        override fun onRemoteMediaStateChanged(isMuted: Boolean, isCameraOn: Boolean) {
+            _uiState.update {
+                it.copy(isRemoteMuted = isMuted, isRemoteCameraOn = isCameraOn)
+            }
+        }
+
+        override fun onUpgradeToVideoReceived(fromUserId: String, callId: String) {
+            webRtcClient.enableVideoMidCall()
+            _uiState.update {
+                it.copy(
+                    callType = CallType.VIDEO,
+                    isCameraOn = true,
+                    isSpeakerOn = true,
+                    audioRoute = if (webRtcClient.isBluetoothAvailable()) {
+                        AudioOutputRoute.BLUETOOTH
+                    } else {
+                        AudioOutputRoute.SPEAKER
+                    }
+                )
+            }
+            updateProximityState()
+        }
+    }
+
     init {
+        AppConnectionManager.setCallDelegate(callEventDelegate)
         fetchFcmTokenIfAvailable()
+        observeConnectionManager()
+
         CallActionBus.setListener { event ->
             when (event) {
                 is CallActionEvent.Reject -> rejectIncomingCall(event.callId, event.callerId)
@@ -178,12 +315,73 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update { it.copy(isFcmReady = true) }
                     val userId = _uiState.value.localUserId
                     if (userId.isNotBlank()) {
-                        signalingClient?.sendFcmTokenUpdate(userId, event.token)
+                        AppConnectionManager.sendFcmTokenUpdate(userId, event.token)
                     }
                 }
             }
         }
+
+        if (storage.isLoggedIn()) {
+            startAlwaysOnSession()
+        }
     }
+
+    private fun observeConnectionManager() {
+        viewModelScope.launch {
+            AppConnectionManager.rooms.collect { roomList ->
+                _uiState.update { it.copy(rooms = roomList) }
+            }
+        }
+        viewModelScope.launch {
+            combine(
+                AppConnectionManager.isConnected,
+                AppConnectionManager.onlineUsers,
+                AppConnectionManager.typingPeers,
+                AppConnectionManager.messagesVersion
+            ) { connected, users, typing, _ ->
+                QuadState(connected, users, typing)
+            }.collect { (connected, users, typing) ->
+                if (connected) {
+                    val pending = pendingAcceptCall
+                    if (pending != null) {
+                        pendingAcceptCall = null
+                        AppConnectionManager.sendAcceptCall(
+                            pending.callId,
+                            pending.callerId,
+                            _uiState.value.localUserId
+                        )
+                    }
+                }
+                val onlinePhones = users.map { CallStorage.normalizePhone(it.userId) }.toSet()
+                val onlineNames = users.associate { CallStorage.normalizePhone(it.userId) to it.name }
+                val threads = storage.buildChatThreads(onlinePhones, onlineNames, typing)
+                val openPeer = _uiState.value.openChatPeerPhone
+                val activeMessages = if (openPeer != null) {
+                    storage.loadMessagesForPeer(openPeer)
+                } else {
+                    emptyList()
+                }
+
+                _uiState.update {
+                    it.copy(
+                        isSocketConnected = connected,
+                        isBackgroundServiceRunning = CallBackgroundService.isRunning,
+                        onlineUsers = users,
+                        typingPeers = typing,
+                        chatThreads = threads,
+                        activeThreadMessages = activeMessages,
+                        statusMessage = if (connected && it.statusMessage == "غير متصل بالسيرفر") null else it.statusMessage
+                    )
+                }
+            }
+        }
+    }
+
+    private data class QuadState(
+        val connected: Boolean,
+        val users: List<OnlineUser>,
+        val typing: Set<String>
+    )
 
     private fun fetchFcmTokenIfAvailable() {
         runCatching {
@@ -195,7 +393,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                             _uiState.update { it.copy(isFcmReady = true) }
                             val userId = _uiState.value.localUserId
                             if (userId.isNotBlank()) {
-                                signalingClient?.sendFcmTokenUpdate(userId, token)
+                                AppConnectionManager.sendFcmTokenUpdate(userId, token)
                             }
                         }
                     }
@@ -206,10 +404,10 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun fetchIceServers(serverUrl: String, userId: String) {
+    private fun fetchIceServers(userId: String) {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                val base = serverUrl.trimEnd('/')
+                val base = storage.getServerUrl().trimEnd('/')
                 val conn = (URL("$base/ice-servers?userId=$userId").openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 5000
@@ -242,220 +440,449 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun fetchAuthTokenIfEnabled(serverUrl: String, userId: String, userName: String): String? {
-        return runCatching {
-            val base = serverUrl.trimEnd('/')
-            val conn = (URL("$base/api/auth/token").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 4000
-                readTimeout = 4000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-            }
-            val body = JSONObject().apply {
-                put("userId", userId)
-                put("name", userName)
-            }.toString()
-            conn.outputStream.use { it.write(body.toByteArray()) }
-            val text = conn.inputStream.bufferedReader().use { it.readText() }
-            conn.disconnect()
-            val json = JSONObject(text)
-            json.optString("token").takeIf { it.isNotBlank() && it != "null" }
-        }.getOrNull()
-    }
+    fun loginWithPhone(rawPhone: String, userName: String) {
+        val cleanPhone = CallStorage.normalizePhone(rawPhone)
+        val cleanName = userName.trim().ifEmpty { cleanPhone }
+        if (cleanPhone.length < 7) {
+            _uiState.update { it.copy(statusMessage = "يرجى إدخال رقم جوال صحيح") }
+            return
+        }
 
-    fun connectAndRegister(
-        userId: String,
-        userName: String,
-        serverUrl: String = BuildConfig.SIGNALING_URL
-    ) {
-        val cleanId = userId.trim()
-        val cleanName = userName.trim().ifEmpty { cleanId }
-        val cleanUrl = serverUrl.trim().ifEmpty { BuildConfig.SIGNALING_URL }
-        if (cleanId.isEmpty()) return
-
-        storage.saveSession(cleanId, cleanName, cleanUrl)
-        fetchIceServers(cleanUrl, cleanId)
-        fetchFcmTokenIfAvailable()
-
+        storage.saveSession(cleanPhone, cleanName)
         _uiState.update {
             it.copy(
-                localUserId = cleanId,
+                localUserId = cleanPhone,
                 localUserName = cleanName,
-                serverUrl = cleanUrl,
                 isRegistered = true,
-                statusMessage = "جارٍ الاتصال بالسيرفر..."
+                statusMessage = null
             )
         }
+        startAlwaysOnSession(forceReconnect = true)
+    }
 
-        viewModelScope.launch(Dispatchers.IO) {
-            val authToken = fetchAuthTokenIfEnabled(cleanUrl, cleanId, cleanName)
-            signalingClient?.disconnect()
-            signalingClient = SignalingClient(
-                serverUrl = cleanUrl,
-                listener = object : SignalingClient.Listener {
-                    override fun onConnectionChanged(connected: Boolean) {
-                        _uiState.update {
-                            it.copy(
-                                isSocketConnected = connected,
-                                statusMessage = if (connected) null else "غير متصل بالسيرفر"
-                            )
-                        }
-                        if (connected) {
-                            val pending = pendingAcceptCall
-                            if (pending != null) {
-                                pendingAcceptCall = null
-                                signalingClient?.sendAcceptCall(
-                                    pending.callId,
-                                    pending.callerId,
-                                    _uiState.value.localUserId
-                                )
-                            }
-                        }
-                    }
-
-                    override fun onOnlineUsersUpdated(users: List<OnlineUser>) {
-                        val myId = _uiState.value.localUserId
-                        _uiState.update { it.copy(onlineUsers = users.filter { u -> u.userId != myId }) }
-                    }
-
-                    override fun onIncomingCall(info: IncomingCallInfo) {
-                        currentCallDirection = CallDirection.INCOMING
-                        isCallerSide = false
-                        _uiState.update {
-                            it.copy(
-                                phase = CallPhase.INCOMING_RINGING,
-                                callId = info.callId,
-                                remoteUserId = info.callerId,
-                                remoteUserName = info.callerName,
-                                callType = info.callType
-                            )
-                        }
-                        CallNotificationManager.showIncomingCallNotification(
-                            context = appContext,
-                            callId = info.callId,
-                            callerId = info.callerId,
-                            callerName = info.callerName,
-                            callType = info.callType
-                        )
-                        startRingingTimeout(isOutgoing = false, info = info)
-                    }
-
-                    override fun onCallAccepted(callId: String, calleeId: String) {
-                        tonePlayer.stop()
-                        ringTimeoutJob?.cancel()
-                        _uiState.update { it.copy(phase = CallPhase.CONNECTING) }
-                        val state = _uiState.value
-                        hasRemoteDescription = false
-                        pendingIceCandidates.clear()
-                        webRtcClient.startSession(state.callType, isCaller = true)
-                        refreshAudioRouteState(state.callType)
-                        CallForegroundService.start(appContext, state.remoteUserName, state.callType)
-                        webRtcClient.createOffer { offer ->
-                            signalingClient?.sendOffer(calleeId, callId, offer)
-                        }
-                    }
-
-                    override fun onCallRejected(callId: String, reason: String) {
-                        recordCallHistory(CallDirection.REJECTED)
-                        cleanupCall("تم رفض المكالمة")
-                    }
-
-                    override fun onCallBusy(callId: String) {
-                        recordCallHistory(CallDirection.MISSED)
-                        cleanupCall("المستخدم مشغول في مكالمة أخرى")
-                    }
-
-                    override fun onCallUnavailable(callId: String, reason: String) {
-                        recordCallHistory(CallDirection.MISSED)
-                        cleanupCall("المستخدم غير متاح حاليًا")
-                    }
-
-                    override fun onCallEnded(callId: String) {
-                        val state = _uiState.value
-                        val wasMissedIncoming =
-                            state.elapsedSeconds == 0L && currentCallDirection == CallDirection.INCOMING
-                        if (wasMissedIncoming && state.remoteUserId != null) {
-                            CallNotificationManager.showMissedCallNotification(
-                                context = appContext,
-                                callerId = state.remoteUserId,
-                                callerName = state.remoteUserName.ifBlank { state.remoteUserId },
-                                callType = state.callType
-                            )
-                        }
-                        recordCallHistory(
-                            if (wasMissedIncoming) CallDirection.MISSED
-                            else currentCallDirection ?: CallDirection.OUTGOING
-                        )
-                        cleanupCall("انتهت المكالمة")
-                    }
-
-                    override fun onOfferReceived(fromUserId: String, sdp: SessionDescription) {
-                        val callId = _uiState.value.callId ?: return
-                        webRtcClient.setRemoteDescription(sdp) {
-                            hasRemoteDescription = true
-                            flushPendingIceCandidates()
-                            webRtcClient.createAnswer { answer ->
-                                signalingClient?.sendAnswer(fromUserId, callId, answer)
-                            }
-                        }
-                    }
-
-                    override fun onAnswerReceived(fromUserId: String, sdp: SessionDescription) {
-                        webRtcClient.setRemoteDescription(sdp) {
-                            hasRemoteDescription = true
-                            flushPendingIceCandidates()
-                        }
-                    }
-
-                    override fun onIceCandidateReceived(fromUserId: String, candidate: IceCandidate) {
-                        if (hasRemoteDescription) {
-                            webRtcClient.addIceCandidate(candidate)
-                        } else {
-                            pendingIceCandidates.add(candidate)
-                        }
-                    }
-
-                    override fun onRemoteMediaStateChanged(isMuted: Boolean, isCameraOn: Boolean) {
-                        _uiState.update {
-                            it.copy(isRemoteMuted = isMuted, isRemoteCameraOn = isCameraOn)
-                        }
-                    }
-
-                    override fun onUpgradeToVideoReceived(fromUserId: String, callId: String) {
-                        webRtcClient.enableVideoMidCall()
-                        _uiState.update {
-                            it.copy(
-                                callType = CallType.VIDEO,
-                                isCameraOn = true,
-                                isSpeakerOn = true,
-                                audioRoute = if (webRtcClient.isBluetoothAvailable()) {
-                                    AudioOutputRoute.BLUETOOTH
-                                } else {
-                                    AudioOutputRoute.SPEAKER
-                                }
-                            )
-                        }
-                        updateProximityState()
-                    }
-                }
-            )
-            signalingClient?.connect(cleanId, cleanName, storage.getFcmToken(), authToken)
-        }
+    private fun startAlwaysOnSession(forceReconnect: Boolean = false) {
+        val phone = storage.getUserId()
+        if (phone.isBlank()) return
+        fetchIceServers(phone)
+        fetchFcmTokenIfAvailable()
+        CallBackgroundService.start(appContext)
+        AppConnectionManager.ensureConnected(appContext, forceReconnect = forceReconnect)
+        _uiState.update { it.copy(isBackgroundServiceRunning = true) }
     }
 
     fun disconnectSession() {
         cleanupCall(null)
-        signalingClient?.disconnect()
-        signalingClient = null
+        closeChat()
+        storage.clearSession()
+        CallBackgroundService.stop(appContext)
+        AppConnectionManager.disconnectAll()
         _uiState.update {
             it.copy(
                 isRegistered = false,
                 isSocketConnected = false,
+                isBackgroundServiceRunning = false,
                 onlineUsers = emptyList(),
                 searchQuery = "",
                 statusMessage = null
             )
+        }
+    }
+
+    // --- Telegram-Style Navigation & Direct Messaging ---
+
+    fun selectTab(tab: AppTab) {
+        _uiState.update { it.copy(activeTab = tab) }
+    }
+
+    fun selectFolder(folder: ChatFolder) {
+        _uiState.update { it.copy(activeFolder = folder) }
+    }
+
+    fun toggleArchiveChat(phone: String) {
+        storage.toggleArchivePhone(phone)
+        AppConnectionManager.notifyMessagesChanged()
+    }
+
+    fun toggleMuteChat(phone: String) {
+        storage.toggleMutePhone(phone)
+        AppConnectionManager.notifyMessagesChanged()
+    }
+
+    fun createRoom(name: String, isChannel: Boolean) {
+        val members = _uiState.value.onlineUsers.map { it.userId }
+        AppConnectionManager.sendCreateRoom(name, isChannel, members)
+    }
+
+    fun openRoom(roomId: String) {
+        _uiState.update { it.copy(openRoomId = roomId) }
+    }
+
+    fun closeRoom() {
+        _uiState.update { it.copy(openRoomId = null) }
+    }
+
+    fun sendRoomMessage(text: String) {
+        val roomId = _uiState.value.openRoomId ?: return
+        AppConnectionManager.sendRoomMessage(roomId, UUID.randomUUID().toString(), text = text)
+    }
+
+    fun createRoomPoll(question: String, options: List<String>) {
+        val roomId = _uiState.value.openRoomId ?: return
+        AppConnectionManager.sendRoomMessage(
+            roomId = roomId,
+            id = UUID.randomUUID().toString(),
+            pollQuestion = question,
+            pollOptions = options
+        )
+    }
+
+    fun voteRoomPoll(messageId: String, optionIndex: Int) {
+        val roomId = _uiState.value.openRoomId ?: return
+        AppConnectionManager.sendVotePoll(roomId, messageId, optionIndex)
+    }
+
+    fun startScreenShare(mediaProjectionData: Intent) {
+        val state = _uiState.value
+        CallForegroundService.start(appContext, state.remoteUserName, CallType.VIDEO, screenShare = true)
+        webRtcClient.startScreenShare(mediaProjectionData) {
+            _uiState.update { it.copy(isScreenSharing = false) }
+        }
+        _uiState.update { it.copy(isScreenSharing = true) }
+    }
+
+    fun stopScreenShare() {
+        webRtcClient.stopScreenShare()
+        _uiState.update { it.copy(isScreenSharing = false) }
+    }
+
+    fun openChat(peerPhone: String, peerName: String) {
+        val norm = CallStorage.normalizePhone(peerPhone)
+        if (norm.isBlank()) return
+        val resolvedName = peerName.trim().ifBlank {
+            _uiState.value.onlineUsers.firstOrNull { CallStorage.normalizePhone(it.userId) == norm }?.name ?: norm
+        }
+        AppConnectionManager.activeChatPeerPhone = norm
+        storage.markThreadRead(norm)
+        AppConnectionManager.sendMessageRead(norm)
+        val msgs = storage.loadMessagesForPeer(norm)
+        val initialSafety = crypto.computeSafetyNumber(norm)
+
+        _uiState.update {
+            it.copy(
+                openChatPeerPhone = norm,
+                openChatPeerName = resolvedName,
+                activeThreadMessages = msgs,
+                pinnedMessageId = storage.getPinnedMessageId(norm),
+                activeChatSafetyNumber = initialSafety,
+                isActiveChatE2ee = initialSafety != null
+            )
+        }
+        AppConnectionManager.fetchAndCachePeerPublicKey(appContext, norm) {
+            val updatedSafety = crypto.computeSafetyNumber(norm)
+            if (updatedSafety != null && _uiState.value.openChatPeerPhone == norm) {
+                _uiState.update {
+                    it.copy(activeChatSafetyNumber = updatedSafety, isActiveChatE2ee = true)
+                }
+            }
+        }
+        AppConnectionManager.notifyMessagesChanged()
+    }
+
+    fun openSavedMessages() {
+        val myPhone = _uiState.value.localUserId
+        if (myPhone.isNotBlank()) {
+            openChat(myPhone, "الرسائل المحفوظة")
+        }
+    }
+
+    fun closeChat() {
+        val peer = _uiState.value.openChatPeerPhone
+        if (peer != null) {
+            AppConnectionManager.sendTyping(peer, false)
+        }
+        voiceNoteManager.cancelRecording()
+        voiceNoteManager.stopPlayback()
+        AppConnectionManager.activeChatPeerPhone = null
+        _uiState.update {
+            it.copy(
+                openChatPeerPhone = null,
+                openChatPeerName = "",
+                activeThreadMessages = emptyList(),
+                pinnedMessageId = null,
+                isRecordingVoice = false,
+                playingVoiceMsgId = null,
+                activeChatSafetyNumber = null,
+                isActiveChatE2ee = false
+            )
+        }
+    }
+
+    fun sendDirectMessage(
+        text: String,
+        replyToId: String? = null,
+        replyToPreview: String? = null
+    ) {
+        val clean = text.trim()
+        val peerPhone = _uiState.value.openChatPeerPhone ?: return
+        val peerName = _uiState.value.openChatPeerName.ifBlank { peerPhone }
+        if (clean.isEmpty()) return
+
+        val msgId = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        val ttl = _uiState.value.selfDestructSeconds
+        val expiresAt = if (ttl > 0) now + ttl * 1000L else null
+        val isSelfChat = CallStorage.normalizePhone(peerPhone) == CallStorage.normalizePhone(_uiState.value.localUserId)
+
+        val message = DirectMessage(
+            id = msgId,
+            peerPhone = peerPhone,
+            peerName = peerName,
+            text = clean,
+            isFromMe = true,
+            kind = MessageKind.TEXT,
+            replyToId = replyToId,
+            replyToPreview = replyToPreview,
+            expiresAtMillis = expiresAt,
+            timestampMillis = now,
+            isDelivered = isSelfChat,
+            isRead = isSelfChat
+        )
+        storage.addDirectMessage(message)
+        if (!isSelfChat) {
+            AppConnectionManager.sendTyping(peerPhone, false)
+            AppConnectionManager.sendEncryptedDirectMessage(
+                context = appContext,
+                id = msgId,
+                toUserId = peerPhone,
+                plainText = clean,
+                timestamp = now,
+                kind = MessageKind.TEXT,
+                replyToId = replyToId,
+                replyToPreview = replyToPreview,
+                expiresAt = expiresAt
+            )
+        }
+        AppConnectionManager.notifyMessagesChanged()
+    }
+
+    fun sendImageMessage(uri: Uri) {
+        val peerPhone = _uiState.value.openChatPeerPhone ?: return
+        val peerName = _uiState.value.openChatPeerName.ifBlank { peerPhone }
+        viewModelScope.launch(Dispatchers.IO) {
+            val base64 = ImageMediaHelper.compressUriToBase64(appContext, uri) ?: return@launch
+            val msgId = UUID.randomUUID().toString()
+            val now = System.currentTimeMillis()
+            val ttl = _uiState.value.selfDestructSeconds
+            val expiresAt = if (ttl > 0) now + ttl * 1000L else null
+            val isSelfChat = CallStorage.normalizePhone(peerPhone) == CallStorage.normalizePhone(_uiState.value.localUserId)
+
+            val msg = DirectMessage(
+                id = msgId,
+                peerPhone = peerPhone,
+                peerName = peerName,
+                text = base64,
+                isFromMe = true,
+                kind = MessageKind.IMAGE,
+                expiresAtMillis = expiresAt,
+                timestampMillis = now,
+                isDelivered = isSelfChat,
+                isRead = isSelfChat
+            )
+            storage.addDirectMessage(msg)
+            if (!isSelfChat) {
+                AppConnectionManager.sendEncryptedDirectMessage(
+                    context = appContext,
+                    id = msgId,
+                    toUserId = peerPhone,
+                    plainText = base64,
+                    timestamp = now,
+                    kind = MessageKind.IMAGE,
+                    expiresAt = expiresAt
+                )
+            }
+            AppConnectionManager.notifyMessagesChanged()
+        }
+    }
+
+    fun toggleVoiceRecording() {
+        val peerPhone = _uiState.value.openChatPeerPhone ?: return
+        val peerName = _uiState.value.openChatPeerName.ifBlank { peerPhone }
+        if (!_uiState.value.isRecordingVoice) {
+            val started = voiceNoteManager.startRecording()
+            _uiState.update { it.copy(isRecordingVoice = started) }
+        } else {
+            _uiState.update { it.copy(isRecordingVoice = false) }
+            val result = voiceNoteManager.stopAndEncode() ?: return
+            val (base64Audio, durationSec) = result
+            val msgId = UUID.randomUUID().toString()
+            val now = System.currentTimeMillis()
+            val ttl = _uiState.value.selfDestructSeconds
+            val expiresAt = if (ttl > 0) now + ttl * 1000L else null
+            val isSelfChat = CallStorage.normalizePhone(peerPhone) == CallStorage.normalizePhone(_uiState.value.localUserId)
+
+            val msg = DirectMessage(
+                id = msgId,
+                peerPhone = peerPhone,
+                peerName = peerName,
+                text = base64Audio,
+                isFromMe = true,
+                kind = MessageKind.VOICE,
+                expiresAtMillis = expiresAt,
+                durationSec = durationSec,
+                timestampMillis = now,
+                isDelivered = isSelfChat,
+                isRead = isSelfChat
+            )
+            storage.addDirectMessage(msg)
+            if (!isSelfChat) {
+                AppConnectionManager.sendEncryptedDirectMessage(
+                    context = appContext,
+                    id = msgId,
+                    toUserId = peerPhone,
+                    plainText = base64Audio,
+                    timestamp = now,
+                    kind = MessageKind.VOICE,
+                    expiresAt = expiresAt,
+                    durationSec = durationSec
+                )
+            }
+            AppConnectionManager.notifyMessagesChanged()
+        }
+    }
+
+    fun togglePlayVoiceNote(messageId: String, base64Audio: String) {
+        if (_uiState.value.playingVoiceMsgId == messageId) {
+            voiceNoteManager.stopPlayback()
+            _uiState.update { it.copy(playingVoiceMsgId = null) }
+        } else {
+            _uiState.update { it.copy(playingVoiceMsgId = messageId) }
+            voiceNoteManager.playBase64Audio(base64Audio) {
+                _uiState.update { it.copy(playingVoiceMsgId = null) }
+            }
+        }
+    }
+
+    fun editMessage(messageId: String, newText: String) {
+        val clean = newText.trim()
+        val peerPhone = _uiState.value.openChatPeerPhone ?: return
+        if (clean.isEmpty()) return
+        storage.editDirectMessage(messageId, clean)
+        AppConnectionManager.sendEncryptedEditMessage(appContext, peerPhone, messageId, clean)
+        AppConnectionManager.notifyMessagesChanged()
+    }
+
+    fun deleteMessage(messageId: String, forEveryone: Boolean) {
+        val peerPhone = _uiState.value.openChatPeerPhone ?: return
+        storage.deleteDirectMessage(messageId)
+        if (forEveryone) {
+            AppConnectionManager.sendDeleteMessage(peerPhone, messageId)
+        }
+        AppConnectionManager.notifyMessagesChanged()
+    }
+
+    fun reactToMessage(messageId: String, emoji: String) {
+        val peerPhone = _uiState.value.openChatPeerPhone ?: return
+        storage.reactDirectMessage(messageId, emoji)
+        AppConnectionManager.sendReactMessage(peerPhone, messageId, emoji)
+        AppConnectionManager.notifyMessagesChanged()
+    }
+
+    fun pinMessage(messageId: String?) {
+        val peerPhone = _uiState.value.openChatPeerPhone ?: return
+        storage.setPinnedMessageId(peerPhone, messageId)
+        _uiState.update { it.copy(pinnedMessageId = messageId) }
+    }
+
+    fun setSelfDestructSeconds(seconds: Int) {
+        _uiState.update { it.copy(selfDestructSeconds = seconds) }
+    }
+
+    fun syncDeviceContacts() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val contacts = runCatching {
+                val list = mutableListOf<OnlineUser>()
+                val seen = mutableSetOf<String>()
+                val cursor = appContext.contentResolver.query(
+                    ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                    arrayOf(
+                        ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                        ContactsContract.CommonDataKinds.Phone.NUMBER
+                    ),
+                    null,
+                    null,
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " ASC"
+                )
+                cursor?.use { c ->
+                    val nameIdx = c.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                    val numIdx = c.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                    while (c.moveToNext() && list.size < 150) {
+                        val name = c.getString(nameIdx).orEmpty().trim()
+                        val phone = CallStorage.normalizePhone(c.getString(numIdx).orEmpty())
+                        if (phone.length >= 7 && seen.add(phone)) {
+                            list.add(OnlineUser(userId = phone, name = name.ifBlank { phone }))
+                        }
+                    }
+                }
+                list
+            }.getOrDefault(emptyList())
+            _uiState.update { it.copy(deviceContacts = contacts) }
+        }
+    }
+
+    // --- Theme, Security, App Lock & Block Controls ---
+
+    fun toggleDarkTheme() {
+        val next = !_uiState.value.isDarkTheme
+        storage.setDarkTheme(next)
+        _uiState.update { it.copy(isDarkTheme = next) }
+    }
+
+    fun setChatWallpaper(wallpaper: ChatWallpaper) {
+        storage.setChatWallpaper(wallpaper)
+        _uiState.update { it.copy(chatWallpaper = wallpaper) }
+    }
+
+    fun toggleScreenshotBlocked() {
+        val next = !_uiState.value.isScreenshotBlocked
+        storage.setScreenshotBlocked(next)
+        _uiState.update { it.copy(isScreenshotBlocked = next) }
+    }
+
+    fun setAppPin(pin: String?) {
+        crypto.setAppPin(pin)
+        val enabled = crypto.isPinEnabled()
+        _uiState.update { it.copy(isAppLockEnabled = enabled, isAppLocked = false) }
+    }
+
+    fun unlockWithPin(candidate: String): Boolean {
+        val ok = crypto.verifyPin(candidate)
+        if (ok) {
+            _uiState.update { it.copy(isAppLocked = false) }
+        }
+        return ok
+    }
+
+    fun blockUser(phone: String) {
+        val updated = storage.blockPhone(phone)
+        AppConnectionManager.sendBlockUser(phone)
+        _uiState.update { it.copy(blockedPhones = updated) }
+    }
+
+    fun unblockUser(phone: String) {
+        val updated = storage.unblockPhone(phone)
+        AppConnectionManager.sendUnblockUser(phone)
+        _uiState.update { it.copy(blockedPhones = updated) }
+    }
+
+    fun onChatTextTyping(hasText: Boolean) {
+        val peerPhone = _uiState.value.openChatPeerPhone ?: return
+        AppConnectionManager.sendTyping(peerPhone, hasText)
+        typingStopJob?.cancel()
+        if (hasText) {
+            typingStopJob = viewModelScope.launch {
+                delay(2500L)
+                AppConnectionManager.sendTyping(peerPhone, false)
+            }
         }
     }
 
@@ -468,9 +895,12 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(callHistory = emptyList()) }
     }
 
+    // --- Voice & Video Calling ---
+
     fun startOutgoingCall(target: OnlineUser, callType: CallType) {
         val state = _uiState.value
         val callId = UUID.randomUUID().toString()
+        val targetPhone = CallStorage.normalizePhone(target.userId)
         isDemoCall = false
         isCallerSide = true
         currentCallDirection = CallDirection.OUTGOING
@@ -486,8 +916,8 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 phase = CallPhase.OUTGOING_RINGING,
                 callId = callId,
-                remoteUserId = target.userId,
-                remoteUserName = target.name,
+                remoteUserId = targetPhone,
+                remoteUserName = target.name.ifBlank { targetPhone },
                 callType = callType,
                 isMuted = false,
                 isSpeakerOn = initialRoute == AudioOutputRoute.SPEAKER,
@@ -501,6 +931,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 rttMs = null,
                 networkQuality = NetworkQuality.EXCELLENT,
                 connectionQualityLabel = "جارٍ الرنين...",
+                securityCode = null,
                 chatMessages = emptyList(),
                 unreadChatCount = 0,
                 isChatOpen = false,
@@ -511,11 +942,11 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         tonePlayer.startRingback(viewModelScope)
         startRingingTimeout(isOutgoing = true, info = null)
 
-        signalingClient?.sendCallRequest(
+        AppConnectionManager.sendCallRequest(
             callId = callId,
             callerId = state.localUserId,
             callerName = state.localUserName,
-            calleeId = target.userId,
+            calleeId = targetPhone,
             callType = callType
         )
     }
@@ -567,14 +998,11 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         webRtcClient.startSession(callType, isCaller = false)
         CallForegroundService.start(appContext, callerName, callType)
 
-        if (signalingClient?.isConnected() == true) {
-            signalingClient?.sendAcceptCall(callId, callerId, _uiState.value.localUserId)
+        if (AppConnectionManager.isSocketConnected()) {
+            AppConnectionManager.sendAcceptCall(callId, callerId, _uiState.value.localUserId)
         } else {
             pendingAcceptCall = IncomingCallInfo(callId, callerId, callerName, callType)
-            val savedId = storage.getUserId().ifBlank { "user_${System.currentTimeMillis() % 1000}" }
-            val savedName = storage.getUserName().ifBlank { savedId }
-            val savedUrl = storage.getServerUrl()
-            connectAndRegister(savedId, savedName, savedUrl)
+            startAlwaysOnSession(forceReconnect = true)
         }
     }
 
@@ -584,7 +1012,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.remoteUserId != null) {
             recordCallHistory(CallDirection.REJECTED)
         }
-        signalingClient?.sendRejectCall(callId, callerId, _uiState.value.localUserId)
+        AppConnectionManager.sendRejectCall(callId, callerId, _uiState.value.localUserId)
         cleanupCall(null)
     }
 
@@ -592,7 +1020,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         if (!isDemoCall && state.callId != null && state.remoteUserId != null) {
             recordCallHistory(currentCallDirection ?: CallDirection.OUTGOING)
-            signalingClient?.sendEndCall(state.callId, state.remoteUserId)
+            AppConnectionManager.sendEndCall(state.callId, state.remoteUserId)
         }
         cleanupCall(if (isDemoCall) null else "تم إنهاء المكالمة")
     }
@@ -610,9 +1038,9 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         val callId = state.callId ?: return
 
         webRtcClient.enableVideoMidCall()
-        signalingClient?.sendUpgradeToVideo(targetId, callId)
+        AppConnectionManager.sendUpgradeToVideo(targetId, callId)
         webRtcClient.createOffer(iceRestart = false) { offer ->
-            signalingClient?.sendOffer(targetId, callId, offer, renegotiate = true)
+            AppConnectionManager.sendOffer(targetId, callId, offer, renegotiate = true)
         }
 
         _uiState.update {
@@ -634,9 +1062,8 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         val targetId = state.remoteUserId ?: return
         val callId = state.callId ?: return
-        Log.d(TAG, "Triggering ICE Restart offer for $callId")
         webRtcClient.createOffer(iceRestart = true) { offer ->
-            signalingClient?.sendOffer(targetId, callId, offer, renegotiate = true)
+            AppConnectionManager.sendOffer(targetId, callId, offer, renegotiate = true)
         }
     }
 
@@ -721,10 +1148,6 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         updateProximityState()
     }
 
-    fun toggleSpeaker() {
-        cycleAudioRoute()
-    }
-
     fun toggleCamera() {
         val next = !_uiState.value.isCameraOn
         webRtcClient.setCameraEnabled(next)
@@ -786,7 +1209,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             val state = _uiState.value
             if (state.phase == CallPhase.OUTGOING_RINGING || state.phase == CallPhase.INCOMING_RINGING) {
                 if (isOutgoing && state.callId != null && state.remoteUserId != null) {
-                    signalingClient?.sendEndCall(state.callId, state.remoteUserId)
+                    AppConnectionManager.sendEndCall(state.callId, state.remoteUserId)
                     recordCallHistory(CallDirection.MISSED)
                     cleanupCall("لا يوجد رد")
                 } else if (!isOutgoing && info != null) {
@@ -848,7 +1271,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         if (isDemoCall) return
         val state = _uiState.value
         val targetId = state.remoteUserId ?: return
-        signalingClient?.sendMediaState(targetId, state.isMuted, state.isCameraOn)
+        AppConnectionManager.sendMediaState(targetId, state.isMuted, state.isCameraOn)
     }
 
     private fun flushPendingIceCandidates() {
@@ -876,6 +1299,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         ringTimeoutJob?.cancel()
         ringTimeoutJob = null
         tonePlayer.stop()
+        voiceNoteManager.release()
         proximityManager.release()
         networkMonitor.stop()
         hasRemoteDescription = false
@@ -898,6 +1322,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 audioRoute = AudioOutputRoute.EARPIECE,
                 isCameraOn = true,
                 isFrontCamera = true,
+                isScreenSharing = false,
                 isRemoteMuted = false,
                 isRemoteCameraOn = true,
                 elapsedSeconds = 0L,
@@ -916,11 +1341,15 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        // NOTE: Do NOT disconnect AppConnectionManager or stop CallBackgroundService here!
+        // The background service keeps Socket.IO alive so calls ring even after MainActivity closes.
+        AppConnectionManager.setCallDelegate(null)
+        AppConnectionManager.activeChatPeerPhone = null
         CallActionBus.setListener(null)
         tonePlayer.stop()
+        voiceNoteManager.release()
         proximityManager.release()
         networkMonitor.stop()
-        signalingClient?.disconnect()
         webRtcClient.release()
     }
 

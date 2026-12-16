@@ -2,8 +2,11 @@ package com.example.webrtccall.signaling
 
 import android.util.Log
 import com.example.webrtccall.model.CallType
+import com.example.webrtccall.model.ChatRoom
 import com.example.webrtccall.model.IncomingCallInfo
 import com.example.webrtccall.model.OnlineUser
+import com.example.webrtccall.model.PollOptionItem
+import com.example.webrtccall.model.RoomMessage
 import io.socket.client.IO
 import io.socket.client.Socket
 import org.json.JSONArray
@@ -33,12 +36,24 @@ class SignalingClient(
             id: String,
             fromUserId: String,
             fromName: String,
+            senderPublicKey: String?,
+            kind: String,
             text: String,
+            replyToId: String?,
+            replyToPreview: String?,
+            expiresAt: Long?,
+            durationSec: Int,
             timestamp: Long
         )
         fun onMessageDelivered(id: String, toUserId: String)
         fun onPeerTyping(fromUserId: String, isTyping: Boolean)
         fun onPeerMessageRead(fromUserId: String)
+        fun onMessageEdited(fromUserId: String, messageId: String, newText: String)
+        fun onMessageDeleted(fromUserId: String, messageId: String)
+        fun onMessageReacted(fromUserId: String, messageId: String, emoji: String)
+        fun onRoomsListUpdated(rooms: List<ChatRoom>)
+        fun onRoomMessageReceived(message: RoomMessage)
+        fun onRoomPollUpdated(roomId: String, messageId: String, options: List<PollOptionItem>)
     }
 
     private var socket: Socket? = null
@@ -47,7 +62,8 @@ class SignalingClient(
         userId: String,
         userName: String,
         fcmToken: String? = null,
-        authToken: String? = null
+        authToken: String? = null,
+        publicKey: String? = null
     ) {
         disconnect()
         try {
@@ -68,6 +84,7 @@ class SignalingClient(
                         put("userId", userId)
                         put("name", userName)
                         if (!fcmToken.isNullOrBlank()) put("fcmToken", fcmToken)
+                        if (!publicKey.isNullOrBlank()) put("publicKey", publicKey)
                     }
                     emit("register", payload)
                 }
@@ -86,7 +103,8 @@ class SignalingClient(
                                 OnlineUser(
                                     userId = obj.optString("userId"),
                                     name = obj.optString("name"),
-                                    inCall = obj.optBoolean("inCall", false)
+                                    inCall = obj.optBoolean("inCall", false),
+                                    publicKey = obj.optString("publicKey").takeIf { it.isNotBlank() && it != "null" }
                                 )
                             )
                         }
@@ -194,8 +212,83 @@ class SignalingClient(
                         id = obj.optString("id"),
                         fromUserId = obj.optString("fromUserId"),
                         fromName = obj.optString("fromName"),
+                        senderPublicKey = obj.optString("senderPublicKey").takeIf { it.isNotBlank() && it != "null" },
+                        kind = obj.optString("kind", "text"),
                         text = obj.optString("text"),
+                        replyToId = obj.optString("replyToId").takeIf { it.isNotBlank() && it != "null" },
+                        replyToPreview = obj.optString("replyToPreview").takeIf { it.isNotBlank() && it != "null" },
+                        expiresAt = obj.optLong("expiresAt", 0L).takeIf { it > 0L },
+                        durationSec = obj.optInt("durationSec", 0),
                         timestamp = obj.optLong("timestamp", System.currentTimeMillis())
+                    )
+                }
+
+                on("message-edited") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    listener.onMessageEdited(
+                        fromUserId = obj.optString("fromUserId"),
+                        messageId = obj.optString("messageId"),
+                        newText = obj.optString("newText")
+                    )
+                }
+
+                on("message-deleted") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    listener.onMessageDeleted(
+                        fromUserId = obj.optString("fromUserId"),
+                        messageId = obj.optString("messageId")
+                    )
+                }
+
+                on("message-reacted") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    listener.onMessageReacted(
+                        fromUserId = obj.optString("fromUserId"),
+                        messageId = obj.optString("messageId"),
+                        emoji = obj.optString("emoji")
+                    )
+                }
+
+                on("rooms-list") { args ->
+                    val arr = args.firstOrNull() as? JSONArray ?: return@on
+                    val parsed = buildList {
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            val msgsArr = obj.optJSONArray("messages")
+                            val msgs = buildList {
+                                if (msgsArr != null) {
+                                    for (j in 0 until msgsArr.length()) {
+                                        msgsArr.optJSONObject(j)?.let { add(parseRoomMessage(it)) }
+                                    }
+                                }
+                            }
+                            add(
+                                ChatRoom(
+                                    id = obj.optString("id"),
+                                    name = obj.optString("name"),
+                                    isChannel = obj.optBoolean("isChannel", false),
+                                    ownerPhone = obj.optString("ownerPhone"),
+                                    memberCount = obj.optInt("memberCount", 1),
+                                    messages = msgs
+                                )
+                            )
+                        }
+                    }
+                    listener.onRoomsListUpdated(parsed)
+                }
+
+                on("room-message") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    listener.onRoomMessageReceived(parseRoomMessage(obj))
+                }
+
+                on("room-poll-updated") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    val opts = parsePollOptions(obj.optJSONArray("pollOptions"))
+                    listener.onRoomPollUpdated(
+                        roomId = obj.optString("roomId"),
+                        messageId = obj.optString("messageId"),
+                        options = opts
                     )
                 }
 
@@ -324,12 +417,50 @@ class SignalingClient(
         })
     }
 
-    fun sendDirectMessage(id: String, toUserId: String, text: String, timestamp: Long) {
+    fun sendDirectMessage(
+        id: String,
+        toUserId: String,
+        text: String,
+        timestamp: Long,
+        kind: String = "text",
+        replyToId: String? = null,
+        replyToPreview: String? = null,
+        expiresAt: Long? = null,
+        durationSec: Int = 0
+    ) {
         socket?.emit("send-message", JSONObject().apply {
             put("id", id)
             put("toUserId", toUserId)
+            put("kind", kind)
             put("text", text)
+            if (!replyToId.isNullOrBlank()) put("replyToId", replyToId)
+            if (!replyToPreview.isNullOrBlank()) put("replyToPreview", replyToPreview)
+            if (expiresAt != null) put("expiresAt", expiresAt)
+            put("durationSec", durationSec)
             put("timestamp", timestamp)
+        })
+    }
+
+    fun sendEditMessage(toUserId: String, messageId: String, newText: String) {
+        socket?.emit("edit-message", JSONObject().apply {
+            put("toUserId", toUserId)
+            put("messageId", messageId)
+            put("newText", newText)
+        })
+    }
+
+    fun sendDeleteMessage(toUserId: String, messageId: String) {
+        socket?.emit("delete-message", JSONObject().apply {
+            put("toUserId", toUserId)
+            put("messageId", messageId)
+        })
+    }
+
+    fun sendReactMessage(toUserId: String, messageId: String, emoji: String) {
+        socket?.emit("react-message", JSONObject().apply {
+            put("toUserId", toUserId)
+            put("messageId", messageId)
+            put("emoji", emoji)
         })
     }
 
@@ -345,6 +476,73 @@ class SignalingClient(
             put("toUserId", toUserId)
             put("lastMessageId", lastMessageId)
         })
+    }
+
+    fun sendBlockUser(targetUserId: String) {
+        socket?.emit("block-user", JSONObject().apply { put("targetUserId", targetUserId) })
+    }
+
+    fun sendUnblockUser(targetUserId: String) {
+        socket?.emit("unblock-user", JSONObject().apply { put("targetUserId", targetUserId) })
+    }
+
+    fun sendCreateRoom(name: String, isChannel: Boolean, members: List<String>) {
+        socket?.emit("create-room", JSONObject().apply {
+            put("name", name)
+            put("isChannel", isChannel)
+            put("members", JSONArray(members))
+        })
+    }
+
+    fun sendRoomMessage(
+        roomId: String,
+        id: String,
+        text: String = "",
+        pollQuestion: String? = null,
+        pollOptions: List<String>? = null
+    ) {
+        socket?.emit("send-room-message", JSONObject().apply {
+            put("roomId", roomId)
+            put("id", id)
+            put("text", text)
+            if (!pollQuestion.isNullOrBlank()) put("pollQuestion", pollQuestion)
+            if (!pollOptions.isNullOrEmpty()) put("pollOptions", JSONArray(pollOptions))
+        })
+    }
+
+    fun sendVotePoll(roomId: String, messageId: String, optionIndex: Int) {
+        socket?.emit("vote-poll", JSONObject().apply {
+            put("roomId", roomId)
+            put("messageId", messageId)
+            put("optionIndex", optionIndex)
+        })
+    }
+
+    private fun parseRoomMessage(obj: JSONObject): RoomMessage = RoomMessage(
+        id = obj.optString("id"),
+        roomId = obj.optString("roomId"),
+        senderPhone = obj.optString("senderPhone"),
+        senderName = obj.optString("senderName"),
+        text = obj.optString("text"),
+        pollQuestion = obj.optString("pollQuestion").takeIf { it.isNotBlank() && it != "null" },
+        pollOptions = parsePollOptions(obj.optJSONArray("pollOptions")),
+        timestampMillis = obj.optLong("timestamp", System.currentTimeMillis())
+    )
+
+    private fun parsePollOptions(arr: JSONArray?): List<PollOptionItem> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val votesArr = o.optJSONArray("votes")
+                val votes = buildList {
+                    if (votesArr != null) {
+                        for (j in 0 until votesArr.length()) add(votesArr.optString(j))
+                    }
+                }
+                add(PollOptionItem(id = o.optInt("id", i), label = o.optString("label"), votes = votes))
+            }
+        }
     }
 
     fun isConnected(): Boolean = socket?.connected() == true

@@ -23,10 +23,11 @@ class CallForegroundService : Service() {
         )
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val serviceType = if (callType == CallType.VIDEO) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
-            } else {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            val isScreenShare = intent?.getBooleanExtra(EXTRA_SCREEN_SHARE, false) == true
+            val serviceType = when {
+                isScreenShare -> ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                callType == CallType.VIDEO -> ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+                else -> ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             }
             startForeground(CallNotificationManager.ONGOING_NOTIFICATION_ID, notification, serviceType)
         } else {
@@ -37,10 +38,13 @@ class CallForegroundService : Service() {
     }
 
     companion object {
-        fun start(context: Context, remoteName: String, callType: CallType) {
+        const val EXTRA_SCREEN_SHARE = "extra_screen_share"
+
+        fun start(context: Context, remoteName: String, callType: CallType, screenShare: Boolean = false) {
             val intent = Intent(context, CallForegroundService::class.java).apply {
                 putExtra(CallNotificationManager.EXTRA_CALLER_NAME, remoteName)
                 putExtra(CallNotificationManager.EXTRA_CALL_TYPE, callType.raw)
+                putExtra(EXTRA_SCREEN_SHARE, screenShare)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)

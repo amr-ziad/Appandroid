@@ -5,7 +5,7 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Deep Midnight to Indigo Gradient Background -->
+    <!-- Wasl Signature Deep Obsidian-Emerald Gradient -->
     <path android:pathData="M0,0h108v108h-108z">
         <aapt:attr name="android:fillColor">
             <gradient
@@ -14,22 +14,22 @@
                 android:startX="0"
                 android:startY="0"
                 android:type="linear">
-                <item android:color="#FF0B1020" android:offset="0.0" />
-                <item android:color="#FF172554" android:offset="0.55" />
-                <item android:color="#FF312E81" android:offset="1.0" />
+                <item android:color="#FF07111A" android:offset="0.0" />
+                <item android:color="#FF0B222E" android:offset="0.52" />
+                <item android:color="#FF0F3443" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Subtle Concentric Acoustic Rings -->
+    <!-- Subtle Geometric Security Rings -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M54,18 A36,36 0 1,0 54,90 A36,36 0 1,0 54,18 Z"
-        android:strokeWidth="1.5"
-        android:strokeColor="#2238BDF8" />
+        android:pathData="M54,16 A38,38 0 1,0 54,92 A38,38 0 1,0 54,16 Z"
+        android:strokeWidth="1.2"
+        android:strokeColor="#2214B8A6" />
     <path
         android:fillColor="#00000000"
-        android:pathData="M54,28 A26,26 0 1,0 54,80 A26,26 0 1,0 54,28 Z"
-        android:strokeWidth="1.5"
-        android:strokeColor="#336366F1" />
+        android:pathData="M54,24 A30,30 0 1,0 54,84 A30,30 0 1,0 54,24 Z"
+        android:strokeWidth="1.2"
+        android:strokeColor="#2A34D399" />
 </vector>

@@ -1,8 +1,10 @@
 package com.example.webrtccall.webrtc
 
 import android.content.Context
+import android.content.Intent
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.projection.MediaProjection
 import android.os.Build
 import android.util.Log
 import com.example.webrtccall.model.AudioOutputRoute
@@ -25,10 +27,12 @@ import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpReceiver
 import org.webrtc.RtpTransceiver
+import org.webrtc.ScreenCapturerAndroid
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.SurfaceTextureHelper
 import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoCapturer
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import java.nio.ByteBuffer
@@ -65,6 +69,8 @@ class WebRtcClient(
     private var localAudioTrack: AudioTrack? = null
 
     private var videoCapturer: CameraVideoCapturer? = null
+    private var screenCapturer: VideoCapturer? = null
+    private var screenTextureHelper: SurfaceTextureHelper? = null
     private var surfaceTextureHelper: SurfaceTextureHelper? = null
     private var videoSource: VideoSource? = null
     private var localVideoTrack: VideoTrack? = null
@@ -314,6 +320,51 @@ class WebRtcClient(
         setAudioRoute(if (isBluetoothAvailable()) AudioOutputRoute.BLUETOOTH else AudioOutputRoute.SPEAKER)
     }
 
+    fun startScreenShare(mediaProjectionPermissionData: Intent, onStopped: () -> Unit = {}) {
+        stopScreenShareInternal()
+        try {
+            videoCapturer?.stopCapture()
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not pause camera for screen share", e)
+        }
+        val source = videoSource ?: peerConnectionFactory?.createVideoSource(true).also { videoSource = it } ?: return
+        screenTextureHelper = SurfaceTextureHelper.create("ScreenCaptureThread", eglBase.eglBaseContext)
+        screenCapturer = ScreenCapturerAndroid(
+            mediaProjectionPermissionData,
+            object : MediaProjection.Callback() {
+                override fun onStop() {
+                    stopScreenShareInternal()
+                    onStopped()
+                }
+            }
+        ).apply {
+            initialize(screenTextureHelper, context, source.capturerObserver)
+            startCapture(720, 1280, 24)
+        }
+        localVideoTrack?.setEnabled(true)
+    }
+
+    fun stopScreenShare() {
+        stopScreenShareInternal()
+        try {
+            videoCapturer?.startCapture(1280, 720, 30)
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not resume camera after screen share", e)
+        }
+    }
+
+    private fun stopScreenShareInternal() {
+        try {
+            screenCapturer?.stopCapture()
+            screenCapturer?.dispose()
+        } catch (e: Exception) {
+            Log.w(TAG, "Error stopping screen capturer", e)
+        }
+        screenCapturer = null
+        screenTextureHelper?.dispose()
+        screenTextureHelper = null
+    }
+
     fun attachLocalRenderer(renderer: SurfaceViewRenderer) {
         localRenderer = renderer
         localVideoTrack?.addSink(renderer)
@@ -450,6 +501,7 @@ class WebRtcClient(
         remoteDtlsFingerprint = null
         chatSecretKey = null
 
+        stopScreenShareInternal()
         try {
             videoCapturer?.stopCapture()
             videoCapturer?.dispose()

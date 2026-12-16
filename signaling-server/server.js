@@ -10,7 +10,7 @@ const { Server } = require("socket.io");
 const app = express();
 app.set("trust proxy", 1);
 app.use(cors());
-app.use(express.json({ limit: "64kb" }));
+app.use(express.json({ limit: "2mb" }));
 
 // Security headers for HTTPS production deployments
 app.use((_req, res, next) => {
@@ -94,7 +94,7 @@ function loadStore() {
   } catch (e) {
     console.warn("[Store] Could not load store.json:", e.message);
   }
-  return { fcmTokens: {}, callLogs: [], offlineMessages: {}, userProfiles: {} };
+  return { fcmTokens: {}, callLogs: [], offlineMessages: {}, userProfiles: {}, publicKeys: {}, blockedUsers: {}, rooms: {} };
 }
 
 function saveStore() {
@@ -105,6 +105,11 @@ function saveStore() {
       callLogs: callLogs.slice(0, 200),
       offlineMessages: Object.fromEntries(offlineMessages.entries()),
       userProfiles: Object.fromEntries(userProfiles.entries()),
+      publicKeys: Object.fromEntries(publicKeys.entries()),
+      blockedUsers: Object.fromEntries(
+        Array.from(blockedUsers.entries()).map(([k, set]) => [k, Array.from(set)])
+      ),
+      rooms: Object.fromEntries(rooms.entries()),
     };
     fs.writeFileSync(STORE_PATH, JSON.stringify(payload, null, 2));
   } catch (e) {
@@ -145,6 +150,32 @@ const activeCalls = new Map(); // callId -> { callerId, calleeId, callType, star
 const callLogs = Array.isArray(persisted.callLogs) ? persisted.callLogs : [];
 const offlineMessages = new Map(Object.entries(persisted.offlineMessages || {})); // phone -> [messages]
 const userProfiles = new Map(Object.entries(persisted.userProfiles || {})); // phone -> { name, lastSeen }
+const publicKeys = new Map(Object.entries(persisted.publicKeys || {})); // phone -> ecdhPublicKeyBase64
+const blockedUsers = new Map(
+  Object.entries(persisted.blockedUsers || {}).map(([k, arr]) => [k, new Set(Array.isArray(arr) ? arr : [])])
+);
+const rooms = new Map(Object.entries(persisted.rooms || {})); // roomId -> { id, name, isChannel, ownerPhone, members, messages }
+
+function emitUserRooms(userId, targetSocket) {
+  const userRooms = Array.from(rooms.values())
+    .filter((r) => r.members.includes(userId) || r.isChannel)
+    .map((r) => ({
+      id: r.id,
+      name: r.name,
+      isChannel: Boolean(r.isChannel),
+      ownerPhone: r.ownerPhone,
+      memberCount: r.members.length,
+      messages: (r.messages || []).slice(-50),
+    }));
+  if (targetSocket) {
+    targetSocket.emit("rooms-list", userRooms);
+  }
+}
+
+function isBlockedBy(targetId, senderId) {
+  const set = blockedUsers.get(targetId);
+  return Boolean(set && set.has(senderId));
+}
 
 function logCall(entry) {
   callLogs.unshift({ ...entry, loggedAt: Date.now() });
@@ -172,6 +203,13 @@ app.post("/api/auth/token", (req, res) => {
   }
   const token = signJwt({ userId, name: name || userId });
   res.json({ token, authRequired: true });
+});
+
+app.get("/api/keys/:phone", (req, res) => {
+  const phone = decodeURIComponent(req.params.phone || "");
+  const pubKey = publicKeys.get(phone) || null;
+  if (!pubKey) return res.status(404).json({ ok: false, publicKey: null });
+  res.json({ ok: true, phone, publicKey: pubKey });
 });
 
 app.get("/ice-servers", (req, res) => {
@@ -249,6 +287,7 @@ app.post("/api/fcm/test", async (req, res) => {
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: { origin: "*" },
+  maxHttpBufferSize: 2 * 1024 * 1024, // 2MB for E2EE voice notes & compressed images
   pingTimeout: 20000,
   pingInterval: 10000,
 });
@@ -269,6 +308,7 @@ function broadcastOnlineUsers() {
     name: info.name,
     inCall: info.inCall,
     online: true,
+    publicKey: publicKeys.get(userId) || null,
   }));
   io.emit("online-users", users);
 }
@@ -326,7 +366,7 @@ async function sendIncomingCallPush(calleeId, payload) {
 io.on("connection", (socket) => {
   console.log(`[Socket] Connected: ${socket.id}`);
 
-  socket.on("register", ({ userId, name, fcmToken }) => {
+  socket.on("register", ({ userId, name, fcmToken, publicKey }) => {
     if (!userId) return;
     socket.data.userId = userId;
     const displayName = name || userProfiles.get(userId)?.name || userId;
@@ -339,9 +379,13 @@ io.on("connection", (socket) => {
     if (fcmToken) {
       fcmTokens.set(userId, fcmToken);
     }
+    if (publicKey) {
+      publicKeys.set(userId, String(publicKey));
+    }
     saveStore();
-    console.log(`[Register] ${userId} (${displayName})`);
+    console.log(`[Register] ${userId} (${displayName}) [E2EE:${Boolean(publicKeys.get(userId))}]`);
     broadcastOnlineUsers();
+    emitUserRooms(userId, socket);
 
     // Deliver any queued offline messages immediately
     const queued = offlineMessages.get(userId);
@@ -354,17 +398,44 @@ io.on("connection", (socket) => {
     }
   });
 
-  // Real-time 1-to-1 encrypted/private chat messaging
-  socket.on("send-message", async ({ id, toUserId, text, timestamp }) => {
+  socket.on("block-user", ({ targetUserId }) => {
+    const me = socket.data.userId;
+    if (!me || !targetUserId) return;
+    const set = blockedUsers.get(me) || new Set();
+    set.add(targetUserId);
+    blockedUsers.set(me, set);
+    saveStore();
+  });
+
+  socket.on("unblock-user", ({ targetUserId }) => {
+    const me = socket.data.userId;
+    if (!me || !targetUserId) return;
+    const set = blockedUsers.get(me);
+    if (set) {
+      set.delete(targetUserId);
+      saveStore();
+    }
+  });
+
+  // Real-time 1-to-1 E2EE chat relay (server only relays opaque ciphertext)
+  socket.on("send-message", async ({ id, toUserId, text, timestamp, kind, replyToId, replyToPreview, expiresAt, durationSec }) => {
     const fromUserId = socket.data.userId;
     if (!fromUserId || !toUserId || !text) return;
+    if (isBlockedBy(toUserId, fromUserId)) return;
+
     const fromName = connectedUsers.get(fromUserId)?.name || fromUserId;
     const msg = {
       id: id || `${fromUserId}-${Date.now()}`,
       fromUserId,
       fromName,
+      senderPublicKey: publicKeys.get(fromUserId) || null,
       toUserId,
-      text: String(text).slice(0, 4000),
+      kind: kind || "text",
+      text: String(text).slice(0, 1500000),
+      replyToId: replyToId || null,
+      replyToPreview: replyToPreview || null,
+      expiresAt: expiresAt || null,
+      durationSec: durationSec || 0,
       timestamp: timestamp || Date.now(),
     };
 
@@ -378,7 +449,127 @@ io.on("connection", (socket) => {
       if (queue.length > 100) queue.shift();
       offlineMessages.set(toUserId, queue);
       saveStore();
-      await sendChatMessagePush(toUserId, msg);
+      await sendChatMessagePush(toUserId, {
+        ...msg,
+        text: msg.text.startsWith("WASL_E2EE_V1:") ? "رسالة مشفّرة جديدة" : msg.text,
+      });
+    }
+  });
+
+  socket.on("edit-message", ({ toUserId, messageId, newText }) => {
+    const fromUserId = socket.data.userId;
+    if (!fromUserId || !toUserId || !messageId || !newText) return;
+    const recipient = connectedUsers.get(toUserId);
+    if (recipient) {
+      io.to(recipient.socketId).emit("message-edited", {
+        fromUserId,
+        messageId,
+        newText: String(newText).slice(0, 8000),
+      });
+    }
+  });
+
+  socket.on("delete-message", ({ toUserId, messageId }) => {
+    const fromUserId = socket.data.userId;
+    if (!fromUserId || !toUserId || !messageId) return;
+    const recipient = connectedUsers.get(toUserId);
+    if (recipient) {
+      io.to(recipient.socketId).emit("message-deleted", { fromUserId, messageId });
+    }
+  });
+
+  socket.on("react-message", ({ toUserId, messageId, emoji }) => {
+    const fromUserId = socket.data.userId;
+    if (!fromUserId || !toUserId || !messageId) return;
+    const recipient = connectedUsers.get(toUserId);
+    if (recipient) {
+      io.to(recipient.socketId).emit("message-reacted", {
+        fromUserId,
+        messageId,
+        emoji: emoji || "",
+      });
+    }
+  });
+
+  // --- Groups, Broadcast Channels & Polls ---
+  socket.on("create-room", ({ name, isChannel, members }) => {
+    const owner = socket.data.userId;
+    if (!owner || !name) return;
+    const id = `room_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+    const memberSet = new Set([owner, ...(Array.isArray(members) ? members : [])].filter(Boolean));
+    const room = {
+      id,
+      name: String(name).trim().slice(0, 60),
+      isChannel: Boolean(isChannel),
+      ownerPhone: owner,
+      members: Array.from(memberSet),
+      messages: [],
+    };
+    rooms.set(id, room);
+    saveStore();
+
+    for (const [uid, info] of connectedUsers.entries()) {
+      if (room.isChannel || room.members.includes(uid)) {
+        const s = io.sockets.sockets.get(info.socketId);
+        if (s) emitUserRooms(uid, s);
+      }
+    }
+  });
+
+  socket.on("send-room-message", ({ roomId, id, text, pollQuestion, pollOptions }) => {
+    const sender = socket.data.userId;
+    const room = rooms.get(roomId);
+    if (!sender || !room) return;
+    if (room.isChannel && room.ownerPhone !== sender) return;
+    if (!room.members.includes(sender)) {
+      room.members.push(sender);
+    }
+    const senderName = connectedUsers.get(sender)?.name || sender;
+    const msg = {
+      id: id || `rm_${Date.now()}`,
+      roomId,
+      senderPhone: sender,
+      senderName,
+      text: text ? String(text).slice(0, 4000) : "",
+      pollQuestion: pollQuestion ? String(pollQuestion).slice(0, 200) : null,
+      pollOptions: Array.isArray(pollOptions)
+        ? pollOptions.slice(0, 6).map((opt, idx) => ({ id: idx, label: String(opt), votes: [] }))
+        : null,
+      timestamp: Date.now(),
+    };
+    room.messages.push(msg);
+    if (room.messages.length > 100) room.messages.shift();
+    saveStore();
+
+    for (const [uid, info] of connectedUsers.entries()) {
+      if (room.isChannel || room.members.includes(uid)) {
+        io.to(info.socketId).emit("room-message", msg);
+      }
+    }
+  });
+
+  socket.on("vote-poll", ({ roomId, messageId, optionIndex }) => {
+    const voter = socket.data.userId;
+    const room = rooms.get(roomId);
+    if (!voter || !room) return;
+    const msg = (room.messages || []).find((m) => m.id === messageId);
+    if (!msg || !Array.isArray(msg.pollOptions)) return;
+    msg.pollOptions.forEach((opt) => {
+      opt.votes = (opt.votes || []).filter((v) => v !== voter);
+    });
+    const chosen = msg.pollOptions[optionIndex];
+    if (chosen) {
+      chosen.votes.push(voter);
+      saveStore();
+      for (const [uid, info] of connectedUsers.entries()) {
+        if (room.isChannel || room.members.includes(uid)) {
+          io.to(info.socketId).emit("room-poll-updated", {
+            roomId,
+            messageId,
+            pollOptions: msg.pollOptions,
+          });
+        }
+      }
     }
   });
 
@@ -415,6 +606,10 @@ io.on("connection", (socket) => {
 
   socket.on("call-user", async ({ callId, callerId, callerName, calleeId, callType }) => {
     if (!socket.data.userId || socket.data.userId !== callerId) return;
+    if (isBlockedBy(calleeId, callerId)) {
+      socket.emit("call-unavailable", { callId: callId || "", calleeId, reason: "Unavailable" });
+      return;
+    }
     const id = callId || `${callerId}-${calleeId}-${Date.now()}`;
     const callee = connectedUsers.get(calleeId);
 
@@ -563,6 +758,9 @@ io.on("connection", (socket) => {
   socket.on("disconnect", () => {
     const userId = socket.data.userId;
     if (userId) {
+      const prev = userProfiles.get(userId) || { name: userId };
+      userProfiles.set(userId, { ...prev, lastSeen: Date.now() });
+      saveStore();
       connectedUsers.delete(userId);
       for (const [callId, call] of activeCalls.entries()) {
         if (call.callerId === userId || call.calleeId === userId) {
