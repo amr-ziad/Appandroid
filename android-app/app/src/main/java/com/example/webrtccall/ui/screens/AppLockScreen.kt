@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Backspace
+import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Icon
@@ -61,12 +62,22 @@ import kotlin.math.roundToInt
 @Composable
 fun AppLockScreen(
     onVerifyPin: (String) -> Boolean,
-    getLockoutRemainingSeconds: () -> Long = { 0L }
+    getLockoutRemainingSeconds: () -> Long = { 0L },
+    isBiometricAvailable: Boolean = false,
+    onBiometricUnlockRequest: (onError: (String) -> Unit) -> Unit = {}
 ) {
     var entered by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf<String?>(null) }
     var shakeTrigger by remember { mutableIntStateOf(0) }
     val shakeOffset = remember { Animatable(0f) }
+
+    LaunchedEffect(isBiometricAvailable) {
+        if (isBiometricAvailable) {
+            onBiometricUnlockRequest { msg ->
+                errorText = msg
+            }
+        }
+    }
 
     LaunchedEffect(shakeTrigger) {
         if (shakeTrigger > 0) {
@@ -254,7 +265,7 @@ fun AppLockScreen(
                     listOf("1" to "", "2" to "ABC", "3" to "DEF"),
                     listOf("4" to "GHI", "5" to "JKL", "6" to "MNO"),
                     listOf("7" to "PQRS", "8" to "TUV", "9" to "WXYZ"),
-                    listOf("" to "", "0" to "+", "DEL" to "")
+                    listOf(if (isBiometricAvailable) "BIO" to "" else "" to "", "0" to "+", "DEL" to "")
                 )
 
                 keypadRows.forEach { row ->
@@ -262,6 +273,25 @@ fun AppLockScreen(
                         row.forEach { (digit, letters) ->
                             when (digit) {
                                 "" -> Spacer(Modifier.size(76.dp))
+                                "BIO" -> Box(
+                                    modifier = Modifier
+                                        .size(76.dp)
+                                        .clip(CircleShape)
+                                        .background(AccentCyan.copy(alpha = 0.15f))
+                                        .border(1.dp, AccentCyan.copy(alpha = 0.4f), CircleShape)
+                                        .clickable {
+                                            errorText = null
+                                            onBiometricUnlockRequest { msg -> errorText = msg }
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Fingerprint,
+                                        contentDescription = "فتح بالبصمة",
+                                        tint = AccentCyan,
+                                        modifier = Modifier.size(32.dp)
+                                    )
+                                }
                                 "DEL" -> Box(
                                     modifier = Modifier
                                         .size(76.dp)

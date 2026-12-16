@@ -11,6 +11,7 @@ import android.media.RingtoneManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
+import androidx.core.app.RemoteInput
 import com.example.webrtccall.MainActivity
 import com.example.webrtccall.R
 import com.example.webrtccall.model.CallType
@@ -297,6 +298,33 @@ object CallNotificationManager {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val notifId = 2000 + (peerPhone.hashCode() and 0x0FFF)
+        val remoteInput = RemoteInput.Builder(KEY_TEXT_REPLY)
+            .setLabel("اكتب ردًا سريعًا...")
+            .build()
+        val replyIntent = Intent(context, DirectReplyReceiver::class.java).apply {
+            action = ACTION_DIRECT_REPLY
+            putExtra(EXTRA_CALLER_ID, peerPhone)
+            putExtra(EXTRA_CALLER_NAME, peerName)
+            putExtra(EXTRA_NOTIFICATION_ID, notifId)
+        }
+        val replyFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        val replyPendingIntent = PendingIntent.getBroadcast(
+            context,
+            notifId + 10000,
+            replyIntent,
+            replyFlags
+        )
+        val replyAction = NotificationCompat.Action.Builder(
+            R.drawable.ic_call_notification,
+            "رد سريع",
+            replyPendingIntent
+        ).addRemoteInput(remoteInput).setAllowGeneratedReplies(true).build()
+
         val notification = NotificationCompat.Builder(context, MESSAGES_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_call_notification)
             .setContentTitle(peerName.ifBlank { peerPhone })
@@ -306,10 +334,11 @@ object CallNotificationManager {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
+            .addAction(replyAction)
             .build()
 
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(2000 + (peerPhone.hashCode() and 0x0FFF), notification)
+        manager.notify(notifId, notification)
     }
 
     fun cancelIncomingNotification(context: Context) {
@@ -322,7 +351,10 @@ object CallNotificationManager {
     const val ACTION_END_CALL = "com.example.webrtccall.ACTION_END_CALL"
     const val ACTION_CALL_BACK = "com.example.webrtccall.ACTION_CALL_BACK"
     const val ACTION_OPEN_CHAT = "com.example.webrtccall.ACTION_OPEN_CHAT"
+    const val ACTION_DIRECT_REPLY = "com.example.webrtccall.ACTION_DIRECT_REPLY"
 
+    const val KEY_TEXT_REPLY = "key_text_reply"
+    const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
     const val EXTRA_CALL_ID = "extra_call_id"
     const val EXTRA_CALLER_ID = "extra_caller_id"
     const val EXTRA_CALLER_NAME = "extra_caller_name"

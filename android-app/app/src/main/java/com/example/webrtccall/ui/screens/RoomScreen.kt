@@ -1,5 +1,8 @@
 package com.example.webrtccall.ui.screens
 
+import android.graphics.BitmapFactory
+import android.util.Base64
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -11,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,12 +27,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Campaign
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.Poll
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -46,13 +59,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.webrtccall.model.CallType
 import com.example.webrtccall.model.ChatRoom
+import com.example.webrtccall.model.MessageKind
 import com.example.webrtccall.model.RoomMessage
 import com.example.webrtccall.ui.theme.AcceptGreen
 import com.example.webrtccall.ui.theme.LocalWaslColors
+import com.example.webrtccall.ui.theme.RejectRed
 import com.example.webrtccall.ui.theme.WaslGold
 
 @Composable
@@ -61,13 +80,25 @@ fun RoomScreen(
     myPhone: String,
     onBack: () -> Unit,
     onSendMessage: (String) -> Unit,
+    onPickRoomImage: () -> Unit = {},
+    onPickRoomFile: () -> Unit = {},
     onCreatePoll: (question: String, options: List<String>) -> Unit,
-    onVotePoll: (messageId: String, optionIndex: Int) -> Unit
+    onVotePoll: (messageId: String, optionIndex: Int) -> Unit,
+    onAddMember: (phone: String) -> Unit = {},
+    onRemoveMember: (phone: String) -> Unit = {},
+    onToggleAdmin: (phone: String) -> Unit = {},
+    onUpdateRoomInfo: (name: String, description: String) -> Unit = { _, _ -> },
+    onStartGroupCall: (CallType) -> Unit = {}
 ) {
     val colors = LocalWaslColors.current
     var draft by remember { mutableStateOf("") }
     var showPollDialog by remember { mutableStateOf(false) }
-    val canPost = !room.isChannel || room.ownerPhone == myPhone
+    var showManageDialog by remember { mutableStateOf(false) }
+    var showAttachDialog by remember { mutableStateOf(false) }
+
+    val isOwner = room.ownerPhone == myPhone
+    val isAdmin = isOwner || myPhone in room.admins
+    val canPost = !room.isChannel || isAdmin
 
     Column(
         modifier = Modifier
@@ -79,7 +110,7 @@ fun RoomScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 36.dp, bottom = 10.dp, start = 8.dp, end = 12.dp),
+                    .padding(top = 36.dp, bottom = 10.dp, start = 6.dp, end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onBack) {
@@ -87,9 +118,10 @@ fun RoomScreen(
                 }
                 Box(
                     modifier = Modifier
-                        .size(42.dp)
+                        .size(40.dp)
                         .clip(CircleShape)
-                        .background(if (room.isChannel) WaslGold else colors.primary),
+                        .background(if (room.isChannel) WaslGold else colors.primary)
+                        .clickable { showManageDialog = true },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -98,19 +130,38 @@ fun RoomScreen(
                         tint = Color.White
                     )
                 }
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(room.name, color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Spacer(Modifier.width(10.dp))
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { showManageDialog = true }
+                ) {
+                    Text(room.name, color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        text = if (room.isChannel) "قناة بث • ${room.memberCount} مشترك" else "مجموعة • ${room.memberCount} عضو",
+                        text = if (room.description.isNotBlank()) room.description
+                        else if (room.isChannel) "قناة بث • ${room.memberCount} مشترك"
+                        else "مجموعة • ${room.memberCount} عضو",
                         color = colors.textSecondary,
-                        fontSize = 12.sp
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
+                }
+                if (!room.isChannel) {
+                    IconButton(onClick = { onStartGroupCall(CallType.AUDIO) }) {
+                        Icon(Icons.Rounded.Call, contentDescription = "مكالمة جماعية صوتية", tint = AcceptGreen)
+                    }
+                    IconButton(onClick = { onStartGroupCall(CallType.VIDEO) }) {
+                        Icon(Icons.Rounded.Videocam, contentDescription = "مكالمة جماعية فيديو", tint = colors.accent)
+                    }
                 }
                 if (canPost) {
                     IconButton(onClick = { showPollDialog = true }) {
-                        Icon(Icons.Rounded.Poll, contentDescription = "استطلاع رأي", tint = colors.accent)
+                        Icon(Icons.Rounded.Poll, contentDescription = "استطلاع رأي", tint = WaslGold)
                     }
+                }
+                IconButton(onClick = { showManageDialog = true }) {
+                    Icon(Icons.Rounded.GroupAdd, contentDescription = "إدارة المجموعة", tint = colors.textPrimary)
                 }
             }
         }
@@ -135,9 +186,12 @@ fun RoomScreen(
         if (canPost) {
             Surface(color = colors.surface, modifier = Modifier.fillMaxWidth()) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    IconButton(onClick = { showAttachDialog = true }) {
+                        Icon(Icons.Rounded.AttachFile, contentDescription = "إرفاق صورة أو ملف", tint = colors.accent)
+                    }
                     OutlinedTextField(
                         value = draft,
                         onValueChange = { draft = it },
@@ -177,10 +231,178 @@ fun RoomScreen(
         } else {
             Surface(color = colors.surface, modifier = Modifier.fillMaxWidth()) {
                 Box(modifier = Modifier.fillMaxWidth().padding(14.dp), contentAlignment = Alignment.Center) {
-                    Text("النشر في هذه القناة مخصص للمشرف فقط", color = colors.textSecondary, fontSize = 12.sp)
+                    Text("النشر في هذه القناة مخصص للمشرفين فقط", color = colors.textSecondary, fontSize = 12.sp)
                 }
             }
         }
+    }
+
+    // Room Attachment Dialog
+    if (showAttachDialog) {
+        AlertDialog(
+            onDismissRequest = { showAttachDialog = false },
+            containerColor = colors.surface,
+            title = { Text("إرسال مرفق للمجموعة", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                showAttachDialog = false
+                                onPickRoomImage()
+                            }
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Image, null, tint = colors.accent)
+                        Spacer(Modifier.width(12.dp))
+                        Text("إرسال صورة من المعرض", color = colors.textPrimary, fontSize = 14.sp)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                showAttachDialog = false
+                                onPickRoomFile()
+                            }
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Description, null, tint = WaslGold)
+                        Spacer(Modifier.width(12.dp))
+                        Text("إرسال ملف أو مستند", color = colors.textPrimary, fontSize = 14.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAttachDialog = false }) {
+                    Text("إغلاق", color = colors.textSecondary)
+                }
+            }
+        )
+    }
+
+    // Room Members, Admins & Info Management Dialog
+    if (showManageDialog) {
+        var nameDraft by remember(room.name) { mutableStateOf(room.name) }
+        var descDraft by remember(room.description) { mutableStateOf(room.description) }
+        var newMemberPhone by remember { mutableStateOf("") }
+
+        AlertDialog(
+            onDismissRequest = { showManageDialog = false },
+            containerColor = colors.surface,
+            title = { Text("إدارة ${if (room.isChannel) "القناة" else "المجموعة"}", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (isAdmin) {
+                        OutlinedTextField(
+                            value = nameDraft,
+                            onValueChange = { nameDraft = it },
+                            label = { Text("الاسم") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = descDraft,
+                            onValueChange = { descDraft = it },
+                            label = { Text("الوصف") },
+                            maxLines = 2,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = {
+                                if (nameDraft.trim().isNotEmpty()) {
+                                    onUpdateRoomInfo(nameDraft.trim(), descDraft.trim())
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                        ) {
+                            Text("حفظ الاسم والوصف", color = Color.White, fontSize = 12.sp)
+                        }
+                        HorizontalDivider(color = colors.divider)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = newMemberPhone,
+                                onValueChange = { newMemberPhone = it },
+                                label = { Text("إضافة عضو برقم الجوال") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = {
+                                    if (newMemberPhone.filter { it.isDigit() }.length >= 7) {
+                                        onAddMember(newMemberPhone.trim())
+                                        newMemberPhone = ""
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = AcceptGreen)
+                            ) {
+                                Text("إضافة", color = Color.White, fontSize = 12.sp)
+                            }
+                        }
+                    }
+
+                    Text("الأعضاء (${room.members.size})", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    LazyColumn(modifier = Modifier.heightIn(max = 180.dp)) {
+                        items(room.members, key = { it }) { member ->
+                            val memberIsOwner = member == room.ownerPhone
+                            val memberIsAdmin = memberIsOwner || member in room.admins
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(member, color = colors.textPrimary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        text = when {
+                                            memberIsOwner -> "المالك"
+                                            memberIsAdmin -> "مشرف"
+                                            else -> "عضو"
+                                        },
+                                        color = if (memberIsAdmin) WaslGold else colors.textSecondary,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                if (isOwner && !memberIsOwner) {
+                                    IconButton(onClick = { onToggleAdmin(member) }, modifier = Modifier.size(32.dp)) {
+                                        Icon(
+                                            Icons.Rounded.AdminPanelSettings,
+                                            contentDescription = "ترقية/إزالة مشرف",
+                                            tint = if (memberIsAdmin) WaslGold else colors.textSecondary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                if (isAdmin && !memberIsOwner) {
+                                    IconButton(onClick = { onRemoveMember(member) }, modifier = Modifier.size(32.dp)) {
+                                        Icon(
+                                            Icons.Rounded.PersonRemove,
+                                            contentDescription = "إزالة العضو",
+                                            tint = RejectRed,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showManageDialog = false }) {
+                    Text("إغلاق", color = colors.accent)
+                }
+            }
+        )
     }
 
     if (showPollDialog) {
@@ -290,6 +512,31 @@ private fun RoomMessageBubble(
                                 )
                             }
                         }
+                    }
+                } else if (message.kind == MessageKind.IMAGE && !message.mediaData.isNullOrBlank()) {
+                    val bmp = remember(message.id) {
+                        runCatching {
+                            val bytes = Base64.decode(message.mediaData, Base64.DEFAULT)
+                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        }.getOrNull()
+                    }
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = "صورة في المجموعة",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 120.dp, max = 220.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                        )
+                    } else {
+                        Text("🖼️ صورة", color = colors.textPrimary, fontSize = 14.sp)
+                    }
+                } else if (message.kind == MessageKind.FILE) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.Description, null, tint = WaslGold, modifier = Modifier.size(22.dp))
+                        Text(message.fileName ?: message.text.ifBlank { "ملف مرفق" }, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     }
                 } else {
                     Text(message.text, color = colors.textPrimary, fontSize = 15.sp)

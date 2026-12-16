@@ -23,10 +23,12 @@ import com.example.webrtccall.data.CallStorage
 import com.example.webrtccall.model.CallPhase
 import com.example.webrtccall.model.CallType
 import com.example.webrtccall.model.OnlineUser
+import com.example.webrtccall.security.BiometricHelper
 import com.example.webrtccall.service.CallNotificationManager
 import com.example.webrtccall.ui.CallViewModel
 import com.example.webrtccall.ui.screens.AppLockScreen
 import com.example.webrtccall.ui.screens.ChatScreen
+import com.example.webrtccall.ui.screens.GroupCallScreen
 import com.example.webrtccall.ui.screens.HomeScreen
 import com.example.webrtccall.ui.screens.RoomScreen
 import com.example.webrtccall.ui.screens.VideoCallScreen
@@ -36,6 +38,7 @@ import com.example.webrtccall.ui.theme.WebRtcCallTheme
 class MainActivity : ComponentActivity() {
 
     private val viewModel: CallViewModel by viewModels()
+    private var pendingBackupPassphrase: String = ""
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -45,7 +48,67 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.GetContent()
     ) { uri ->
         if (uri != null) {
-            viewModel.sendImageMessage(uri)
+            viewModel.stageImageForConfirm(uri)
+        }
+    }
+
+    private val cameraCaptureLauncher = registerForActivityResult(
+        ActivityResultContracts.TakePicturePreview()
+    ) { bitmap ->
+        if (bitmap != null) {
+            viewModel.stageCameraBitmapForConfirm(bitmap)
+        }
+    }
+
+    private val videoPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.stageVideoForConfirm(uri)
+        }
+    }
+
+    private val filePickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.stageFileForConfirm(uri)
+        }
+    }
+
+    private val roomImagePickerLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.sendRoomImage(uri)
+        }
+    }
+
+    private val roomFilePickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.sendRoomFile(uri)
+        }
+    }
+
+    private val backupExportLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        val pass = pendingBackupPassphrase
+        pendingBackupPassphrase = ""
+        if (uri != null && pass.isNotBlank()) {
+            viewModel.exportEncryptedBackup(uri, pass)
+        }
+    }
+
+    private val backupImportLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val pass = pendingBackupPassphrase
+        pendingBackupPassphrase = ""
+        if (uri != null && pass.isNotBlank()) {
+            viewModel.importEncryptedBackup(uri, pass)
         }
     }
 
@@ -108,7 +171,27 @@ class MainActivity : ComponentActivity() {
                     state.isAppLocked && !inActiveCall -> {
                         AppLockScreen(
                             onVerifyPin = { pin -> viewModel.unlockWithPin(pin) },
-                            getLockoutRemainingSeconds = { viewModel.getPinLockoutRemainingSeconds() }
+                            getLockoutRemainingSeconds = { viewModel.getPinLockoutRemainingSeconds() },
+                            isBiometricAvailable = BiometricHelper.isAvailable(this@MainActivity),
+                            onBiometricUnlockRequest = { onErr ->
+                                BiometricHelper.authenticate(
+                                    context = this@MainActivity,
+                                    onSuccess = { viewModel.unlockWithBiometric() },
+                                    onError = onErr
+                                )
+                            }
+                        )
+                    }
+                    state.groupCall != null -> {
+                        val gc = state.groupCall!!
+                        GroupCallScreen(
+                            groupCall = gc,
+                            localUserName = state.localUserName.ifBlank { state.localUserId },
+                            localUserId = state.localUserId,
+                            onToggleMute = { viewModel.toggleGroupCallMute() },
+                            onToggleCamera = { viewModel.toggleGroupCallCamera() },
+                            onToggleSpeaker = { viewModel.toggleGroupCallSpeaker() },
+                            onLeaveCall = { viewModel.leaveGroupCall() }
                         )
                     }
                     inActiveCall && state.callType == CallType.VIDEO -> {
@@ -133,6 +216,22 @@ class MainActivity : ComponentActivity() {
                             onToggleChat = { viewModel.toggleChatSheet() },
                             onSendChatMessage = { viewModel.sendChatMessage(it) },
                             onEnterPip = { enterVideoPipMode() },
+                            onAcceptCall = {
+                                val cid = state.callId
+                                val rid = state.remoteUserId
+                                if (!cid.isNullOrBlank() && !rid.isNullOrBlank()) {
+                                    viewModel.acceptIncomingCall(cid, rid, state.remoteUserName, state.callType)
+                                }
+                            },
+                            onRejectCall = {
+                                val cid = state.callId
+                                val rid = state.remoteUserId
+                                if (!cid.isNullOrBlank() && !rid.isNullOrBlank()) {
+                                    viewModel.rejectIncomingCall(cid, rid)
+                                } else {
+                                    viewModel.endCall()
+                                }
+                            },
                             onEndCall = { viewModel.endCall() }
                         )
                     }
@@ -144,6 +243,22 @@ class MainActivity : ComponentActivity() {
                             onUpgradeToVideo = { viewModel.upgradeToVideo() },
                             onToggleChat = { viewModel.toggleChatSheet() },
                             onSendChatMessage = { viewModel.sendChatMessage(it) },
+                            onAcceptCall = {
+                                val cid = state.callId
+                                val rid = state.remoteUserId
+                                if (!cid.isNullOrBlank() && !rid.isNullOrBlank()) {
+                                    viewModel.acceptIncomingCall(cid, rid, state.remoteUserName, state.callType)
+                                }
+                            },
+                            onRejectCall = {
+                                val cid = state.callId
+                                val rid = state.remoteUserId
+                                if (!cid.isNullOrBlank() && !rid.isNullOrBlank()) {
+                                    viewModel.rejectIncomingCall(cid, rid)
+                                } else {
+                                    viewModel.endCall()
+                                }
+                            },
                             onEndCall = { viewModel.endCall() }
                         )
                     }
@@ -151,17 +266,35 @@ class MainActivity : ComponentActivity() {
                         val peerPhone = state.openChatPeerPhone!!
                         val normPeer = CallStorage.normalizePhone(peerPhone)
                         val matchedPeer = state.onlineUsers.firstOrNull {
-                            CallStorage.normalizePhone(it.userId) == normPeer
+                            CallStorage.phonesMatch(it.userId, normPeer)
                         }
                         val isOnline = matchedPeer?.isOnline == true
                         val isTyping = normPeer in state.typingPeers
-                        val isBlocked = normPeer in state.blockedPhones
+                        val isBlocked = state.blockedPhones.any { CallStorage.phonesMatch(it, normPeer) }
+                        val isMuted = state.chatThreads.firstOrNull { CallStorage.phonesMatch(it.peerPhone, normPeer) }?.isMuted == true
+                        val forwardTargets = buildList {
+                            if (state.localUserId.isNotBlank()) {
+                                add(state.localUserId to "الرسائل المحفوظة")
+                            }
+                            state.chatThreads.forEach { t ->
+                                if (!CallStorage.phonesMatch(t.peerPhone, normPeer) && none { it.first == t.peerPhone }) {
+                                    add(t.peerPhone to t.peerName)
+                                }
+                            }
+                            state.onlineUsers.forEach { u ->
+                                if (!CallStorage.phonesMatch(u.userId, normPeer) && none { CallStorage.phonesMatch(it.first, u.userId) }) {
+                                    add(u.userId to u.name)
+                                }
+                            }
+                        }
 
                         BackHandler { viewModel.closeChat() }
 
                         ChatScreen(
                             peerPhone = peerPhone,
                             peerName = state.openChatPeerName,
+                            peerUsername = matchedPeer?.username.orEmpty(),
+                            peerBio = matchedPeer?.bio.orEmpty(),
                             peerAvatarBase64 = matchedPeer?.avatarBase64,
                             peerLastSeenMillis = matchedPeer?.lastSeenMillis ?: 0L,
                             internetStatus = state.internetStatus,
@@ -170,16 +303,26 @@ class MainActivity : ComponentActivity() {
                             isPeerOnline = isOnline,
                             isPeerTyping = isTyping,
                             isPeerBlocked = isBlocked,
+                            isPeerMuted = isMuted,
                             safetyNumber = state.activeChatSafetyNumber,
                             wallpaper = state.chatWallpaper,
                             pinnedMessageId = state.pinnedMessageId,
                             selfDestructSeconds = state.selfDestructSeconds,
                             isRecordingVoice = state.isRecordingVoice,
                             playingVoiceMsgId = state.playingVoiceMsgId,
+                            voicePlaybackSpeed = state.voicePlaybackSpeed,
+                            voicePlaybackProgress = state.voicePlaybackProgress,
+                            pendingAttachment = state.pendingAttachment,
+                            uploadingMessageIds = state.uploadingMessageIds,
+                            uploadProgressMap = state.uploadProgressMap,
                             messages = state.activeThreadMessages,
+                            forwardTargets = forwardTargets,
                             onBack = { viewModel.closeChat() },
                             onSendMessage = { text, replyId, replyPreview ->
                                 viewModel.sendDirectMessage(text, replyId, replyPreview)
+                            },
+                            onScheduleMessage = { text, mins ->
+                                viewModel.scheduleDirectMessage(text, mins)
                             },
                             onEditMessage = { msgId, newText ->
                                 viewModel.editMessage(msgId, newText)
@@ -190,6 +333,12 @@ class MainActivity : ComponentActivity() {
                             onReactMessage = { msgId, emoji ->
                                 viewModel.reactToMessage(msgId, emoji)
                             },
+                            onToggleStarMessage = { msgId ->
+                                viewModel.toggleStarMessage(msgId)
+                            },
+                            onForwardMessage = { msg, tPhone, tName ->
+                                viewModel.forwardMessage(msg, tPhone, tName)
+                            },
                             onPinMessage = { msgId ->
                                 viewModel.pinMessage(msgId)
                             },
@@ -199,13 +348,35 @@ class MainActivity : ComponentActivity() {
                             onPickImage = {
                                 imagePickerLauncher.launch("image/*")
                             },
+                            onTakePhoto = {
+                                cameraCaptureLauncher.launch(null)
+                            },
+                            onPickVideo = {
+                                videoPickerLauncher.launch("video/*")
+                            },
+                            onPickFile = {
+                                filePickerLauncher.launch(arrayOf("*/*"))
+                            },
+                            onConfirmPendingAttachment = {
+                                viewModel.confirmSendPendingAttachment()
+                            },
+                            onCancelPendingAttachment = {
+                                viewModel.cancelPendingAttachment()
+                            },
+                            onPreviewPendingVoice = {
+                                viewModel.previewPendingVoice()
+                            },
                             onToggleVoiceRecord = {
                                 viewModel.toggleVoiceRecording()
                             },
                             onTogglePlayVoice = { msgId, b64 ->
                                 viewModel.togglePlayVoiceNote(msgId, b64)
                             },
+                            onCycleVoiceSpeed = {
+                                viewModel.cycleVoicePlaybackSpeed()
+                            },
                             onTypingChanged = { viewModel.onChatTextTyping(it) },
+                            onToggleMute = { viewModel.toggleMuteChat(peerPhone) },
                             onToggleBlock = {
                                 if (isBlocked) viewModel.unblockUser(peerPhone)
                                 else viewModel.blockUser(peerPhone)
@@ -233,8 +404,17 @@ class MainActivity : ComponentActivity() {
                                 myPhone = state.localUserId,
                                 onBack = { viewModel.closeRoom() },
                                 onSendMessage = { viewModel.sendRoomMessage(it) },
+                                onPickRoomImage = { roomImagePickerLauncher.launch("image/*") },
+                                onPickRoomFile = { roomFilePickerLauncher.launch(arrayOf("*/*")) },
                                 onCreatePoll = { q, opts -> viewModel.createRoomPoll(q, opts) },
-                                onVotePoll = { msgId, idx -> viewModel.voteRoomPoll(msgId, idx) }
+                                onVotePoll = { msgId, idx -> viewModel.voteRoomPoll(msgId, idx) },
+                                onAddMember = { phone -> viewModel.addRoomMember(phone) },
+                                onRemoveMember = { phone -> viewModel.removeRoomMember(phone) },
+                                onToggleAdmin = { phone -> viewModel.toggleRoomAdmin(phone) },
+                                onUpdateRoomInfo = { n, d -> viewModel.updateRoomInfo(n, d) },
+                                onStartGroupCall = { callType ->
+                                    viewModel.startGroupCall(activeRoom.id, activeRoom.name, callType)
+                                }
                             )
                         }
                     }
@@ -249,6 +429,15 @@ class MainActivity : ComponentActivity() {
                             },
                             onSelectTab = { tab ->
                                 viewModel.selectTab(tab)
+                                if (tab == com.example.webrtccall.model.AppTab.CONTACTS &&
+                                    androidx.core.content.ContextCompat.checkSelfPermission(
+                                        this@MainActivity,
+                                        Manifest.permission.READ_CONTACTS
+                                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED &&
+                                    state.syncedPhonebookCount == 0
+                                ) {
+                                    viewModel.syncDeviceContacts()
+                                }
                             },
                             onSelectFolder = { folder ->
                                 viewModel.selectFolder(folder)
@@ -279,6 +468,16 @@ class MainActivity : ComponentActivity() {
                             },
                             onAddContact = { phone, name ->
                                 viewModel.addContactByPhone(phone, name)
+                            },
+                            onInviteContact = { phone, name ->
+                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(
+                                        Intent.EXTRA_TEXT,
+                                        "مرحباً $name، أنضمّ إلينا على تطبيق «وَصل» للمحادثات والمكالمات المشفّرة من جهاز لجهاز (E2EE)!"
+                                    )
+                                }
+                                startActivity(Intent.createChooser(shareIntent, "دعوة $name إلى وَصل"))
                             },
                             onStartCall = { user, type ->
                                 viewModel.startOutgoingCall(user, type)
@@ -354,6 +553,14 @@ class MainActivity : ComponentActivity() {
                             },
                             onDismissStatus = {
                                 viewModel.clearStatusMessage()
+                            },
+                            onRequestExportBackup = { pass ->
+                                pendingBackupPassphrase = pass
+                                backupExportLauncher.launch("wasl_backup_${System.currentTimeMillis()}.waslenc")
+                            },
+                            onRequestImportBackup = { pass ->
+                                pendingBackupPassphrase = pass
+                                backupImportLauncher.launch(arrayOf("*/*"))
                             },
                             onPreviewVoiceUi = {
                                 viewModel.launchVoiceUiDemo()

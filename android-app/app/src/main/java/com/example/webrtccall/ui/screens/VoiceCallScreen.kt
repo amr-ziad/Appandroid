@@ -24,7 +24,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.BluetoothAudio
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -73,9 +76,12 @@ fun VoiceCallScreen(
     onUpgradeToVideo: () -> Unit,
     onToggleChat: () -> Unit,
     onSendChatMessage: (String) -> Unit,
+    onAcceptCall: () -> Unit = {},
+    onRejectCall: () -> Unit = {},
     onEndCall: () -> Unit
 ) {
     val isConnected = state.phase == CallPhase.CONNECTED
+    val isIncomingRinging = state.phase == CallPhase.INCOMING_RINGING
     val qualityColor = when (state.networkQuality) {
         NetworkQuality.EXCELLENT -> AcceptGreen
         NetworkQuality.GOOD -> AccentCyan
@@ -85,8 +91,8 @@ fun VoiceCallScreen(
 
     val (audioIcon, audioLabel, audioActive) = when (state.audioRoute) {
         AudioOutputRoute.BLUETOOTH -> Triple(Icons.Rounded.BluetoothAudio, "بلوتوث", true)
-        AudioOutputRoute.SPEAKER -> Triple(Icons.Rounded.VolumeUp, "المكبر", true)
-        AudioOutputRoute.EARPIECE -> Triple(Icons.Rounded.VolumeOff, "السماعة", false)
+        AudioOutputRoute.SPEAKER -> Triple(Icons.AutoMirrored.Rounded.VolumeUp, "المكبر", true)
+        AudioOutputRoute.EARPIECE -> Triple(Icons.AutoMirrored.Rounded.VolumeOff, "السماعة", false)
     }
 
     Box(
@@ -262,45 +268,93 @@ fun VoiceCallScreen(
                             shape = RoundedCornerShape(32.dp)
                         )
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 18.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        VoiceControlButton(
-                            icon = if (state.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                            label = if (state.isMuted) "مكتوم" else "الميكروفون",
-                            isActive = state.isMuted,
-                            onClick = onToggleMute
-                        )
-
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            IconButton(
-                                onClick = onEndCall,
-                                modifier = Modifier
-                                    .size(68.dp)
-                                    .clip(CircleShape)
-                                    .background(RejectRed)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.CallEnd,
-                                    contentDescription = "إنهاء المكالمة",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(30.dp)
-                                )
+                    if (isIncomingRinging) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 28.dp, vertical = 20.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                IconButton(
+                                    onClick = onRejectCall,
+                                    modifier = Modifier
+                                        .size(72.dp)
+                                        .clip(CircleShape)
+                                        .background(RejectRed)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CallEnd,
+                                        contentDescription = "رفض المكالمة",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(32.dp)
+                                    )
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Text("رفض", color = RejectRed, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                             }
-                            Spacer(Modifier.height(6.dp))
-                            Text("إنهاء", color = TextSecondary, fontSize = 12.sp)
-                        }
 
-                        VoiceControlButton(
-                            icon = audioIcon,
-                            label = audioLabel,
-                            isActive = audioActive,
-                            onClick = onCycleAudioRoute
-                        )
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                IconButton(
+                                    onClick = onAcceptCall,
+                                    modifier = Modifier
+                                        .size(72.dp)
+                                        .clip(CircleShape)
+                                        .background(AcceptGreen)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Call,
+                                        contentDescription = "رد على المكالمة",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(32.dp)
+                                    )
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Text("رد", color = AcceptGreen, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 18.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            VoiceControlButton(
+                                icon = if (state.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                                label = if (state.isMuted) "مكتوم" else "الميكروفون",
+                                isActive = state.isMuted,
+                                onClick = onToggleMute
+                            )
+
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                IconButton(
+                                    onClick = onEndCall,
+                                    modifier = Modifier
+                                        .size(68.dp)
+                                        .clip(CircleShape)
+                                        .background(RejectRed)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CallEnd,
+                                        contentDescription = "إنهاء المكالمة",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(30.dp)
+                                    )
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Text("إنهاء", color = TextSecondary, fontSize = 12.sp)
+                            }
+
+                            VoiceControlButton(
+                                icon = audioIcon,
+                                label = audioLabel,
+                                isActive = audioActive,
+                                onClick = onCycleAudioRoute
+                            )
+                        }
                     }
                 }
             }

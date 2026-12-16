@@ -3,7 +3,9 @@ package com.example.webrtccall.signaling
 import android.util.Log
 import com.example.webrtccall.model.CallType
 import com.example.webrtccall.model.ChatRoom
+import com.example.webrtccall.model.GroupCallPeer
 import com.example.webrtccall.model.IncomingCallInfo
+import com.example.webrtccall.model.MessageKind
 import com.example.webrtccall.model.OnlineUser
 import com.example.webrtccall.model.PollOptionItem
 import com.example.webrtccall.model.RoomMessage
@@ -56,6 +58,13 @@ class SignalingClient(
         fun onRoomsListUpdated(rooms: List<ChatRoom>)
         fun onRoomMessageReceived(message: RoomMessage)
         fun onRoomPollUpdated(roomId: String, messageId: String, options: List<PollOptionItem>)
+        fun onGroupCallPeers(roomId: String, peers: List<GroupCallPeer>) {}
+        fun onGroupCallPeerJoined(roomId: String, peer: GroupCallPeer) {}
+        fun onGroupCallPeerLeft(roomId: String, userId: String) {}
+        fun onGroupCallOffer(roomId: String, fromUserId: String, sdp: SessionDescription) {}
+        fun onGroupCallAnswer(roomId: String, fromUserId: String, sdp: SessionDescription) {}
+        fun onGroupCallIce(roomId: String, fromUserId: String, candidate: IceCandidate) {}
+        fun onGroupCallMediaState(roomId: String, userId: String, isMuted: Boolean, isCameraOn: Boolean) {}
     }
 
     private var socket: Socket? = null
@@ -282,13 +291,28 @@ class SignalingClient(
                                     }
                                 }
                             }
+                            val adminsArr = obj.optJSONArray("admins")
+                            val admins = buildList {
+                                if (adminsArr != null) {
+                                    for (j in 0 until adminsArr.length()) add(adminsArr.optString(j))
+                                }
+                            }
+                            val membersArr = obj.optJSONArray("members")
+                            val members = buildList {
+                                if (membersArr != null) {
+                                    for (j in 0 until membersArr.length()) add(membersArr.optString(j))
+                                }
+                            }
                             add(
                                 ChatRoom(
                                     id = obj.optString("id"),
                                     name = obj.optString("name"),
+                                    description = obj.optString("description"),
                                     isChannel = obj.optBoolean("isChannel", false),
                                     ownerPhone = obj.optString("ownerPhone"),
-                                    memberCount = obj.optInt("memberCount", 1),
+                                    admins = admins,
+                                    members = members,
+                                    memberCount = obj.optInt("memberCount", members.size.coerceAtLeast(1)),
                                     messages = msgs
                                 )
                             )
@@ -331,6 +355,91 @@ class SignalingClient(
                 on("message-read") { args ->
                     val obj = args.firstOrNull() as? JSONObject ?: return@on
                     listener.onPeerMessageRead(obj.optString("fromUserId"))
+                }
+
+                on("group-call-peers") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    val roomId = obj.optString("roomId")
+                    val arr = obj.optJSONArray("peers")
+                    val peers = buildList {
+                        if (arr != null) {
+                            for (i in 0 until arr.length()) {
+                                val p = arr.optJSONObject(i) ?: continue
+                                add(
+                                    GroupCallPeer(
+                                        userId = p.optString("userId"),
+                                        name = p.optString("name"),
+                                        isMuted = p.optBoolean("isMuted", false),
+                                        isCameraOn = p.optBoolean("isCameraOn", false)
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    listener.onGroupCallPeers(roomId, peers)
+                }
+
+                on("group-call-peer-joined") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    listener.onGroupCallPeerJoined(
+                        roomId = obj.optString("roomId"),
+                        peer = GroupCallPeer(
+                            userId = obj.optString("userId"),
+                            name = obj.optString("name"),
+                            isMuted = obj.optBoolean("isMuted", false),
+                            isCameraOn = obj.optBoolean("isCameraOn", false)
+                        )
+                    )
+                }
+
+                on("group-call-peer-left") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    listener.onGroupCallPeerLeft(
+                        roomId = obj.optString("roomId"),
+                        userId = obj.optString("userId")
+                    )
+                }
+
+                on("group-call-offer") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    listener.onGroupCallOffer(
+                        roomId = obj.optString("roomId"),
+                        fromUserId = obj.optString("fromUserId"),
+                        sdp = SessionDescription(SessionDescription.Type.OFFER, obj.optString("sdp"))
+                    )
+                }
+
+                on("group-call-answer") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    listener.onGroupCallAnswer(
+                        roomId = obj.optString("roomId"),
+                        fromUserId = obj.optString("fromUserId"),
+                        sdp = SessionDescription(SessionDescription.Type.ANSWER, obj.optString("sdp"))
+                    )
+                }
+
+                on("group-call-ice") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    val c = obj.optJSONObject("candidate") ?: return@on
+                    listener.onGroupCallIce(
+                        roomId = obj.optString("roomId"),
+                        fromUserId = obj.optString("fromUserId"),
+                        candidate = IceCandidate(
+                            c.optString("sdpMid"),
+                            c.optInt("sdpMLineIndex"),
+                            c.optString("sdp")
+                        )
+                    )
+                }
+
+                on("group-call-media-state") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    listener.onGroupCallMediaState(
+                        roomId = obj.optString("roomId"),
+                        userId = obj.optString("userId"),
+                        isMuted = obj.optBoolean("isMuted", false),
+                        isCameraOn = obj.optBoolean("isCameraOn", false)
+                    )
                 }
 
                 connect()
@@ -553,10 +662,42 @@ class SignalingClient(
         })
     }
 
+    fun sendAddRoomMember(roomId: String, memberPhone: String) {
+        socket?.emit("add-room-member", JSONObject().apply {
+            put("roomId", roomId)
+            put("memberPhone", memberPhone)
+        })
+    }
+
+    fun sendRemoveRoomMember(roomId: String, memberPhone: String) {
+        socket?.emit("remove-room-member", JSONObject().apply {
+            put("roomId", roomId)
+            put("memberPhone", memberPhone)
+        })
+    }
+
+    fun sendToggleRoomAdmin(roomId: String, memberPhone: String) {
+        socket?.emit("toggle-room-admin", JSONObject().apply {
+            put("roomId", roomId)
+            put("memberPhone", memberPhone)
+        })
+    }
+
+    fun sendUpdateRoomInfo(roomId: String, name: String, description: String) {
+        socket?.emit("update-room-info", JSONObject().apply {
+            put("roomId", roomId)
+            put("name", name)
+            put("description", description)
+        })
+    }
+
     fun sendRoomMessage(
         roomId: String,
         id: String,
         text: String = "",
+        kind: String = "text",
+        mediaData: String? = null,
+        fileName: String? = null,
         pollQuestion: String? = null,
         pollOptions: List<String>? = null
     ) {
@@ -564,8 +705,58 @@ class SignalingClient(
             put("roomId", roomId)
             put("id", id)
             put("text", text)
+            put("kind", kind)
+            if (!mediaData.isNullOrBlank()) put("mediaData", mediaData)
+            if (!fileName.isNullOrBlank()) put("fileName", fileName)
             if (!pollQuestion.isNullOrBlank()) put("pollQuestion", pollQuestion)
             if (!pollOptions.isNullOrEmpty()) put("pollOptions", JSONArray(pollOptions))
+        })
+    }
+
+    fun sendJoinGroupCall(roomId: String, callType: CallType) {
+        socket?.emit("join-group-call", JSONObject().apply {
+            put("roomId", roomId)
+            put("callType", callType.raw)
+        })
+    }
+
+    fun sendLeaveGroupCall(roomId: String) {
+        socket?.emit("leave-group-call", JSONObject().apply { put("roomId", roomId) })
+    }
+
+    fun sendGroupCallOffer(roomId: String, targetUserId: String, sdp: SessionDescription) {
+        socket?.emit("group-call-offer", JSONObject().apply {
+            put("roomId", roomId)
+            put("targetUserId", targetUserId)
+            put("sdp", sdp.description)
+        })
+    }
+
+    fun sendGroupCallAnswer(roomId: String, targetUserId: String, sdp: SessionDescription) {
+        socket?.emit("group-call-answer", JSONObject().apply {
+            put("roomId", roomId)
+            put("targetUserId", targetUserId)
+            put("sdp", sdp.description)
+        })
+    }
+
+    fun sendGroupCallIce(roomId: String, targetUserId: String, candidate: IceCandidate) {
+        socket?.emit("group-call-ice", JSONObject().apply {
+            put("roomId", roomId)
+            put("targetUserId", targetUserId)
+            put("candidate", JSONObject().apply {
+                put("sdpMid", candidate.sdpMid)
+                put("sdpMLineIndex", candidate.sdpMLineIndex)
+                put("sdp", candidate.sdp)
+            })
+        })
+    }
+
+    fun sendGroupCallMediaState(roomId: String, isMuted: Boolean, isCameraOn: Boolean) {
+        socket?.emit("group-call-media-state", JSONObject().apply {
+            put("roomId", roomId)
+            put("isMuted", isMuted)
+            put("isCameraOn", isCameraOn)
         })
     }
 
@@ -583,6 +774,9 @@ class SignalingClient(
         senderPhone = obj.optString("senderPhone"),
         senderName = obj.optString("senderName"),
         text = obj.optString("text"),
+        kind = MessageKind.fromRaw(obj.optString("kind", "text")),
+        mediaData = obj.optString("mediaData").takeIf { it.isNotBlank() && it != "null" },
+        fileName = obj.optString("fileName").takeIf { it.isNotBlank() && it != "null" },
         pollQuestion = obj.optString("pollQuestion").takeIf { it.isNotBlank() && it != "null" },
         pollOptions = parsePollOptions(obj.optJSONArray("pollOptions")),
         timestampMillis = obj.optLong("timestamp", System.currentTimeMillis())

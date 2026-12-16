@@ -17,6 +17,45 @@ import org.json.JSONObject
 class CallStorage(context: Context) {
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val db = WaslLocalDatabase.getInstance(context)
+
+    init {
+        migrateLegacyMessagesIfNeeded()
+    }
+
+    private fun migrateLegacyMessagesIfNeeded() {
+        if (prefs.getBoolean(KEY_SQLITE_MIGRATED, false)) return
+        val raw = prefs.getString(KEY_DIRECT_MESSAGES, null)
+        if (!raw.isNullOrBlank()) {
+            runCatching {
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val expiresAt = obj.optLong("expiresAtMillis", 0L).takeIf { it > 0L }
+                    db.upsertMessage(
+                        DirectMessage(
+                            id = obj.optString("id"),
+                            peerPhone = obj.optString("peerPhone"),
+                            peerName = obj.optString("peerName"),
+                            text = obj.optString("text"),
+                            isFromMe = obj.optBoolean("isFromMe", false),
+                            kind = MessageKind.fromRaw(obj.optString("kind", "text")),
+                            replyToId = obj.optString("replyToId").takeIf { it.isNotBlank() && it != "null" },
+                            replyToPreview = obj.optString("replyToPreview").takeIf { it.isNotBlank() && it != "null" },
+                            isEdited = obj.optBoolean("isEdited", false),
+                            reaction = obj.optString("reaction").takeIf { it.isNotBlank() && it != "null" },
+                            expiresAtMillis = expiresAt,
+                            durationSec = obj.optInt("durationSec", 0),
+                            timestampMillis = obj.optLong("timestampMillis", System.currentTimeMillis()),
+                            isDelivered = obj.optBoolean("isDelivered", false),
+                            isRead = obj.optBoolean("isRead", false)
+                        )
+                    )
+                }
+            }
+        }
+        prefs.edit().putBoolean(KEY_SQLITE_MIGRATED, true).remove(KEY_DIRECT_MESSAGES).apply()
+    }
 
     fun saveSession(phone: String, userName: String) {
         prefs.edit()
@@ -260,76 +299,36 @@ class CallStorage(context: Context) {
             .distinct()
     }
 
-    // --- Direct Chat Messages Persistence (Write-Through In-Memory Cache) ---
+    // --- Direct Chat Messages Persistence (Indexed SQLite WaslLocalDatabase) ---
 
     @Synchronized
-    fun loadAllMessages(): List<DirectMessage> {
-        val now = System.currentTimeMillis()
-        val cached = cachedMessages
-        if (cached != null) {
-            return if (cached.any { it.expiresAtMillis != null && it.expiresAtMillis <= now }) {
-                val filtered = cached.filter { it.expiresAtMillis == null || it.expiresAtMillis > now }
-                saveAllMessages(filtered)
-                filtered
-            } else {
-                cached
-            }
-        }
-        val raw = prefs.getString(KEY_DIRECT_MESSAGES, null) ?: return emptyList<DirectMessage>().also {
-            cachedMessages = it
-        }
-        return runCatching {
-            val arr = JSONArray(raw)
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val expiresAt = obj.optLong("expiresAtMillis", 0L).takeIf { it > 0L }
-                    if (expiresAt != null && expiresAt <= now) continue
-                    add(
-                        DirectMessage(
-                            id = obj.optString("id"),
-                            peerPhone = obj.optString("peerPhone"),
-                            peerName = obj.optString("peerName"),
-                            text = obj.optString("text"),
-                            isFromMe = obj.optBoolean("isFromMe", false),
-                            kind = MessageKind.fromRaw(obj.optString("kind", "text")),
-                            replyToId = obj.optString("replyToId").takeIf { it.isNotBlank() && it != "null" },
-                            replyToPreview = obj.optString("replyToPreview").takeIf { it.isNotBlank() && it != "null" },
-                            isEdited = obj.optBoolean("isEdited", false),
-                            reaction = obj.optString("reaction").takeIf { it.isNotBlank() && it != "null" },
-                            expiresAtMillis = expiresAt,
-                            durationSec = obj.optInt("durationSec", 0),
-                            timestampMillis = obj.optLong("timestampMillis", System.currentTimeMillis()),
-                            isDelivered = obj.optBoolean("isDelivered", false),
-                            isRead = obj.optBoolean("isRead", false)
-                        )
-                    )
-                }
-            }
-        }.getOrDefault(emptyList()).also { cachedMessages = it }
-    }
+    fun loadAllMessages(): List<DirectMessage> = db.loadAllMessages()
 
     @Synchronized
     fun editDirectMessage(messageId: String, newText: String) {
-        val updated = loadAllMessages().map {
-            if (it.id == messageId) it.copy(text = newText, isEdited = true) else it
-        }
-        saveAllMessages(updated)
+        db.editMessage(messageId, newText)
     }
 
     @Synchronized
     fun deleteDirectMessage(messageId: String) {
-        val updated = loadAllMessages().filterNot { it.id == messageId }
-        saveAllMessages(updated)
+        db.deleteMessage(messageId)
     }
 
     @Synchronized
     fun reactDirectMessage(messageId: String, emoji: String?) {
-        val updated = loadAllMessages().map {
-            if (it.id == messageId) it.copy(reaction = emoji?.takeIf { e -> e.isNotBlank() }) else it
-        }
-        saveAllMessages(updated)
+        db.reactMessage(messageId, emoji.orEmpty())
     }
+
+    @Synchronized
+    fun toggleStarDirectMessage(messageId: String) {
+        db.toggleStarMessage(messageId)
+    }
+
+    @Synchronized
+    fun loadStarredMessages(): List<DirectMessage> = db.loadStarredMessages()
+
+    @Synchronized
+    fun searchAllMessages(query: String): List<DirectMessage> = db.searchMessages(query)
 
     fun getPinnedMessageId(peerPhone: String): String? =
         prefs.getString("$KEY_PIN_PREFIX${normalizePhone(peerPhone)}", null)?.takeIf { it.isNotBlank() }
@@ -342,40 +341,24 @@ class CallStorage(context: Context) {
 
     @Synchronized
     fun addDirectMessage(msg: DirectMessage): List<DirectMessage> {
-        val current = loadAllMessages().toMutableList()
-        if (current.any { it.id == msg.id }) return current
-        current.add(msg)
-        val trimmed = if (current.size > MAX_MESSAGES) current.takeLast(MAX_MESSAGES) else current
-        saveAllMessages(trimmed)
+        db.upsertMessage(msg)
         if (!msg.isFromMe) {
             incrementUnread(msg.peerPhone)
         }
-        return trimmed
+        return db.loadMessagesForPeer(msg.peerPhone)
     }
 
     @Synchronized
-    fun loadMessagesForPeer(peerPhone: String): List<DirectMessage> {
-        val norm = normalizePhone(peerPhone)
-        return loadAllMessages().filter { normalizePhone(it.peerPhone) == norm }
-    }
+    fun loadMessagesForPeer(peerPhone: String): List<DirectMessage> = db.loadMessagesForPeer(peerPhone)
 
     @Synchronized
     fun markMessageDelivered(messageId: String) {
-        val updated = loadAllMessages().map {
-            if (it.id == messageId) it.copy(isDelivered = true) else it
-        }
-        saveAllMessages(updated)
+        db.markMessageDelivered(messageId)
     }
 
     @Synchronized
     fun markOutgoingReadByPeer(peerPhone: String) {
-        val norm = normalizePhone(peerPhone)
-        val updated = loadAllMessages().map {
-            if (it.isFromMe && normalizePhone(it.peerPhone) == norm) {
-                it.copy(isDelivered = true, isRead = true)
-            } else it
-        }
-        saveAllMessages(updated)
+        db.markPeerMessagesRead(peerPhone)
     }
 
     @Synchronized
@@ -403,6 +386,8 @@ class CallStorage(context: Context) {
             val lastPreview = when (last.kind) {
                 MessageKind.VOICE -> "🎤 رسالة صوتية (${last.durationSec} ث)"
                 MessageKind.IMAGE -> "🖼️ صورة مشفّرة"
+                MessageKind.VIDEO -> "🎬 فيديو مشفّر"
+                MessageKind.FILE -> "📎 ملف مشفّر"
                 MessageKind.TEXT -> last.text
             }
             val archivedSet = getArchivedPhones()
@@ -549,6 +534,7 @@ class CallStorage(context: Context) {
         private const val KEY_FCM_TOKEN = "fcm_token"
         private const val KEY_CALL_HISTORY = "call_history"
         private const val KEY_DIRECT_MESSAGES = "direct_messages"
+        private const val KEY_SQLITE_MIGRATED = "sqlite_messages_migrated_v2"
         private const val KEY_UNREAD_MAP = "unread_map"
         private const val KEY_DARK_THEME = "dark_theme"
         private const val KEY_CHAT_WALLPAPER = "chat_wallpaper"

@@ -3,6 +3,7 @@ package com.example.webrtccall.media
 import android.content.Context
 import android.media.MediaPlayer
 import android.media.MediaRecorder
+import android.media.PlaybackParams
 import android.os.Build
 import android.util.Base64
 import android.util.Log
@@ -19,6 +20,7 @@ class VoiceNoteManager(private val context: Context) {
     private var recordStartMs: Long = 0L
 
     private var mediaPlayer: MediaPlayer? = null
+    private var currentSpeed: Float = 1.0f
 
     fun startRecording(): Boolean {
         stopRecordingInternal(discard = true)
@@ -82,8 +84,49 @@ class VoiceNoteManager(private val context: Context) {
         recordingFile = null
     }
 
-    fun playStoredAudio(storedRef: String, onFinished: () -> Unit) {
+    fun playBase64Audio(base64Audio: String, onFinished: () -> Unit) {
         stopPlayback()
+        runCatching {
+            val bytes = Base64.decode(base64Audio, Base64.DEFAULT)
+            val tmp = File(context.cacheDir, "wasl_preview_${System.currentTimeMillis()}.m4a")
+            tmp.writeBytes(bytes)
+            mediaPlayer = MediaPlayer().apply {
+                setDataSource(tmp.absolutePath)
+                setOnCompletionListener {
+                    tmp.delete()
+                    stopPlayback()
+                    onFinished()
+                }
+                prepare()
+                start()
+            }
+        }.onFailure {
+            Log.e(TAG, "Failed to preview voice note", it)
+            onFinished()
+        }
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        currentSpeed = speed
+        runCatching {
+            val mp = mediaPlayer ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && mp.isPlaying) {
+                mp.playbackParams = PlaybackParams().setSpeed(speed)
+            }
+        }
+    }
+
+    fun getPlaybackProgress(): Float {
+        return runCatching {
+            val mp = mediaPlayer ?: return 0f
+            val dur = mp.duration.coerceAtLeast(1)
+            (mp.currentPosition.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+        }.getOrDefault(0f)
+    }
+
+    fun playStoredAudio(storedRef: String, speed: Float = currentSpeed, onFinished: () -> Unit) {
+        stopPlayback()
+        currentSpeed = speed
         runCatching {
             val bytes = EncryptedMediaStore.readDecryptedBytes(context, storedRef) ?: run {
                 onFinished()
@@ -99,6 +142,9 @@ class VoiceNoteManager(private val context: Context) {
                     onFinished()
                 }
                 prepare()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && speed != 1.0f) {
+                    runCatching { playbackParams = PlaybackParams().setSpeed(speed) }
+                }
                 start()
             }
         }.onFailure {

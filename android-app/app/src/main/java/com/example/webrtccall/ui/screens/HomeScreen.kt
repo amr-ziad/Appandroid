@@ -53,6 +53,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
@@ -131,6 +132,7 @@ fun HomeScreen(
     onOpenSavedMessages: () -> Unit,
     onSyncDeviceContacts: () -> Unit,
     onAddContact: (phone: String, name: String) -> Unit,
+    onInviteContact: (phone: String, name: String) -> Unit = { _, _ -> },
     onStartCall: (OnlineUser, CallType) -> Unit,
     onCallFromHistory: (CallHistoryItem, CallType) -> Unit,
     onClearHistory: () -> Unit,
@@ -155,6 +157,8 @@ fun HomeScreen(
     onClearLocalMedia: () -> Unit,
     onForceReconnectSync: () -> Unit,
     onDismissStatus: () -> Unit,
+    onRequestExportBackup: (String) -> Unit = {},
+    onRequestImportBackup: (String) -> Unit = {},
     onPreviewVoiceUi: () -> Unit
 ) {
     val colors = LocalWaslColors.current
@@ -490,6 +494,13 @@ fun HomeScreen(
                 AppTab.CONTACTS -> {
                     val onlineContacts = remember(filteredUsers) { filteredUsers.filter { it.isOnline } }
                     val offlineContacts = remember(filteredUsers) { filteredUsers.filter { !it.isOnline } }
+                    val filteredUnjoined = remember(state.savedUnjoinedContacts, state.searchQuery) {
+                        val q = state.searchQuery.trim()
+                        if (q.isEmpty()) state.savedUnjoinedContacts
+                        else state.savedUnjoinedContacts.filter {
+                            it.name.contains(q, ignoreCase = true) || it.userId.contains(q, ignoreCase = true)
+                        }
+                    }
 
                     LazyColumn(
                         modifier = Modifier
@@ -504,12 +515,23 @@ fun HomeScreen(
                             ) {
                                 OutlinedButton(
                                     onClick = onSyncDeviceContacts,
+                                    enabled = !state.isSyncingContacts,
                                     modifier = Modifier.weight(1f).height(44.dp),
                                     shape = RoundedCornerShape(14.dp)
                                 ) {
-                                    Icon(Icons.Rounded.Contacts, contentDescription = null, tint = colors.accent, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("مزامنة المنضمين", color = colors.accent, fontSize = 12.sp, maxLines = 1)
+                                    if (state.isSyncingContacts) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = colors.accent
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("جارٍ المزامنة...", color = colors.accent, fontSize = 12.sp, maxLines = 1)
+                                    } else {
+                                        Icon(Icons.Rounded.Contacts, contentDescription = null, tint = colors.accent, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("مزامنة المنضمين", color = colors.accent, fontSize = 12.sp, maxLines = 1)
+                                    }
                                 }
                                 Button(
                                     onClick = { showAddContactDialog = true },
@@ -522,10 +544,36 @@ fun HomeScreen(
                             }
                         }
 
-                        if (state.syncedPhonebookCount > 0) {
+                        if (!state.statusMessage.isNullOrBlank()) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = colors.primary.copy(alpha = 0.14f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = state.statusMessage,
+                                            color = colors.accent,
+                                            fontSize = 12.sp,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        IconButton(onClick = onDismissStatus, modifier = Modifier.size(24.dp)) {
+                                            Icon(Icons.Rounded.Close, contentDescription = "إغلاق", tint = colors.textSecondary, modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (state.syncedPhonebookCount > 0 || filteredUnjoined.isNotEmpty()) {
                             item {
                                 Text(
-                                    text = "تم فحص ${state.syncedPhonebookCount} رقم — يظهر أدناه المنضمون إلى وَصل فقط (${filteredUsers.size})",
+                                    text = "المنضمون إلى وَصل: ${filteredUsers.size} • غير منضمين بعد: ${filteredUnjoined.size}",
                                     color = colors.textSecondary,
                                     fontSize = 11.sp
                                 )
@@ -561,7 +609,55 @@ fun HomeScreen(
                             }
                         }
 
-                        if (!state.isSocketConnected && filteredUsers.isEmpty()) {
+                        if (filteredUnjoined.isNotEmpty()) {
+                            item {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "جهات اتصال محفوظة غير منضمة بعد (${filteredUnjoined.size})",
+                                    color = WaslGold,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            items(filteredUnjoined.take(40), key = { "unjoined_${it.userId}" }) { contact ->
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = colors.card.copy(alpha = 0.72f)),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                            WaslAvatar(
+                                                seed = contact.userId,
+                                                name = contact.name,
+                                                size = 42.dp,
+                                                borderBg = colors.card
+                                            )
+                                            Spacer(Modifier.width(12.dp))
+                                            Column {
+                                                Text(contact.name, color = colors.textPrimary, fontWeight = FontWeight.Medium, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text("${contact.userId} • غير مسجّل بعد", color = colors.textSecondary, fontSize = 11.sp)
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onInviteContact(contact.userId, contact.name) },
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.height(34.dp)
+                                        ) {
+                                            Text("دعوة", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!state.isSocketConnected && filteredUsers.isEmpty() && filteredUnjoined.isEmpty()) {
                             items(4, key = { "skeleton_$it" }) {
                                 Box(
                                     modifier = Modifier
@@ -571,12 +667,12 @@ fun HomeScreen(
                                         .background(colors.surface.copy(alpha = 0.65f))
                                 )
                             }
-                        } else if (filteredUsers.isEmpty()) {
+                        } else if (filteredUsers.isEmpty() && filteredUnjoined.isEmpty()) {
                             item {
                                 EmptyStateBox(
                                     icon = Icons.Rounded.People,
-                                    title = "لا توجد جهات اتصال منضمة بعد",
-                                    subtitle = "خصوصيتك محمية: لا يظهر الغرباء أبدًا. زامن دفتر هاتفك أو أضف رقمًا لإظهار معارفك المسجلين في وَصل فقط.",
+                                    title = "لا توجد جهات اتصال مزامنة بعد",
+                                    subtitle = "خصوصيتك محمية: لا يظهر الغرباء أبدًا. اضغط «مزامنة المنضمين الآن» لقراءة دفتر هاتفك وفحص معارفك المسجلين في وَصل.",
                                     actionLabel = "مزامنة المنضمين الآن",
                                     onAction = onSyncDeviceContacts
                                 )
@@ -610,6 +706,8 @@ fun HomeScreen(
                         onClearCallHistory = onClearHistory,
                         onForceReconnectSync = onForceReconnectSync,
                         onDismissStatus = onDismissStatus,
+                        onRequestExportBackup = onRequestExportBackup,
+                        onRequestImportBackup = onRequestImportBackup,
                         onPreviewVoiceUi = onPreviewVoiceUi,
                         onLogout = onDisconnect
                     )
@@ -883,16 +981,6 @@ private fun TelegramPhoneLoginScreen(
                             fontSize = 11.sp
                         )
                     }
-                }
-                Spacer(Modifier.height(12.dp))
-                OutlinedButton(
-                    onClick = onPreviewVoiceUi,
-                    modifier = Modifier.fillMaxWidth().height(46.dp),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = AccentCyan)
-                    Spacer(Modifier.width(8.dp))
-                    Text("معاينة شاشة المكالمة الصوتية", color = AccentCyan, fontSize = 13.sp)
                 }
             }
         }

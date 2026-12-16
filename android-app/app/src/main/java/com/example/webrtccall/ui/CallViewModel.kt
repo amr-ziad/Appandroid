@@ -2,15 +2,19 @@ package com.example.webrtccall.ui
 
 import android.app.Application
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.ContactsContract
+import android.util.Base64
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.webrtccall.data.CallStorage
 import com.example.webrtccall.data.EncryptedMediaStore
+import com.example.webrtccall.media.FileMediaHelper
 import com.example.webrtccall.media.ImageMediaHelper
 import com.example.webrtccall.media.VoiceNoteManager
+import com.example.webrtccall.security.EncryptedBackupManager
 import com.example.webrtccall.model.AppTab
 import com.example.webrtccall.model.AudioOutputRoute
 import com.example.webrtccall.model.CallChatMessage
@@ -23,10 +27,13 @@ import com.example.webrtccall.model.ChatFolder
 import com.example.webrtccall.model.ChatRoom
 import com.example.webrtccall.model.ChatWallpaper
 import com.example.webrtccall.model.DirectMessage
+import com.example.webrtccall.model.GroupCallPeer
+import com.example.webrtccall.model.GroupCallState
 import com.example.webrtccall.model.IncomingCallInfo
 import com.example.webrtccall.model.MessageKind
 import com.example.webrtccall.model.NetworkQuality
 import com.example.webrtccall.model.OnlineUser
+import com.example.webrtccall.model.PendingAttachment
 import com.example.webrtccall.model.PrivacyVisibility
 import com.example.webrtccall.model.ProfilePhotoItem
 import com.example.webrtccall.model.StorageUsageStats
@@ -41,6 +48,7 @@ import com.example.webrtccall.service.CallNotificationManager
 import com.example.webrtccall.service.CallProximityManager
 import com.example.webrtccall.service.CallTonePlayer
 import com.example.webrtccall.service.NetworkMonitor
+import com.example.webrtccall.webrtc.GroupWebRtcManager
 import com.example.webrtccall.webrtc.WebRtcClient
 import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
@@ -320,8 +328,89 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var groupCallTimerJob: Job? = null
+    private var voiceProgressJob: Job? = null
+
+    private val groupWebRtcManager by lazy {
+        GroupWebRtcManager(
+            context = appContext,
+            eglBase = webRtcClient.eglBase,
+            listener = object : GroupWebRtcManager.Listener {
+                override fun onOfferCreated(targetUserId: String, sdp: SessionDescription) {
+                    val roomId = _uiState.value.groupCall?.roomId ?: return
+                    AppConnectionManager.sendGroupCallOffer(roomId, targetUserId, sdp)
+                }
+
+                override fun onAnswerCreated(targetUserId: String, sdp: SessionDescription) {
+                    val roomId = _uiState.value.groupCall?.roomId ?: return
+                    AppConnectionManager.sendGroupCallAnswer(roomId, targetUserId, sdp)
+                }
+
+                override fun onIceCandidateGenerated(targetUserId: String, candidate: IceCandidate) {
+                    val roomId = _uiState.value.groupCall?.roomId ?: return
+                    AppConnectionManager.sendGroupCallIce(roomId, targetUserId, candidate)
+                }
+            }
+        )
+    }
+
+    private val groupCallEventDelegate = object : AppConnectionManager.GroupCallEventDelegate {
+        override fun onGroupCallPeers(roomId: String, peers: List<GroupCallPeer>) {
+            if (_uiState.value.groupCall?.roomId != roomId) return
+            _uiState.update { st ->
+                st.copy(groupCall = st.groupCall?.copy(peers = peers))
+            }
+            peers.forEach { p -> groupWebRtcManager.connectToPeer(p.userId, createOffer = true) }
+        }
+
+        override fun onGroupCallPeerJoined(roomId: String, peer: GroupCallPeer) {
+            if (_uiState.value.groupCall?.roomId != roomId) return
+            _uiState.update { st ->
+                val cur = st.groupCall ?: return@update st
+                val updated = cur.peers.filterNot { it.userId == peer.userId } + peer
+                st.copy(groupCall = cur.copy(peers = updated))
+            }
+        }
+
+        override fun onGroupCallPeerLeft(roomId: String, userId: String) {
+            if (_uiState.value.groupCall?.roomId != roomId) return
+            groupWebRtcManager.removePeer(userId)
+            _uiState.update { st ->
+                val cur = st.groupCall ?: return@update st
+                st.copy(groupCall = cur.copy(peers = cur.peers.filterNot { it.userId == userId }))
+            }
+        }
+
+        override fun onGroupCallOffer(roomId: String, fromUserId: String, sdp: SessionDescription) {
+            if (_uiState.value.groupCall?.roomId != roomId) return
+            groupWebRtcManager.handleRemoteOffer(fromUserId, sdp)
+        }
+
+        override fun onGroupCallAnswer(roomId: String, fromUserId: String, sdp: SessionDescription) {
+            if (_uiState.value.groupCall?.roomId != roomId) return
+            groupWebRtcManager.handleRemoteAnswer(fromUserId, sdp)
+        }
+
+        override fun onGroupCallIce(roomId: String, fromUserId: String, candidate: IceCandidate) {
+            if (_uiState.value.groupCall?.roomId != roomId) return
+            groupWebRtcManager.addIceCandidate(fromUserId, candidate)
+        }
+
+        override fun onGroupCallMediaState(roomId: String, userId: String, isMuted: Boolean, isCameraOn: Boolean) {
+            if (_uiState.value.groupCall?.roomId != roomId) return
+            _uiState.update { st ->
+                val cur = st.groupCall ?: return@update st
+                val updated = cur.peers.map { p ->
+                    if (p.userId == userId) p.copy(isMuted = isMuted, isCameraOn = isCameraOn) else p
+                }
+                st.copy(groupCall = cur.copy(peers = updated))
+            }
+        }
+    }
+
     init {
         AppConnectionManager.setCallDelegate(callEventDelegate)
+        AppConnectionManager.setGroupCallDelegate(groupCallEventDelegate)
         fetchFcmTokenIfAvailable()
         observeConnectionManager()
 
@@ -388,12 +477,23 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     emptyList()
                 }
+                val myPhone = storage.getUserId()
+                val unjoined = storage.getSavedContactsMap()
+                    .entries
+                    .filter { (p, _) ->
+                        !CallStorage.phonesMatch(p, myPhone) &&
+                            users.none { u -> CallStorage.phonesMatch(u.userId, p) }
+                    }
+                    .map { (p, n) -> OnlineUser(userId = p, name = n.ifBlank { p }, isOnline = false) }
+                    .sortedBy { it.name }
 
                 _uiState.update {
                     it.copy(
                         isSocketConnected = connected,
                         isBackgroundServiceRunning = CallBackgroundService.isRunning,
                         onlineUsers = users,
+                        savedUnjoinedContacts = unjoined,
+                        isSyncingContacts = false,
                         typingPeers = typing,
                         chatThreads = threads,
                         activeThreadMessages = activeMessages,
@@ -568,6 +668,165 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         AppConnectionManager.sendVotePoll(roomId, messageId, optionIndex)
     }
 
+    fun addRoomMember(memberPhone: String) {
+        val roomId = _uiState.value.openRoomId ?: return
+        AppConnectionManager.sendAddRoomMember(roomId, memberPhone)
+    }
+
+    fun removeRoomMember(memberPhone: String) {
+        val roomId = _uiState.value.openRoomId ?: return
+        AppConnectionManager.sendRemoveRoomMember(roomId, memberPhone)
+    }
+
+    fun toggleRoomAdmin(memberPhone: String) {
+        val roomId = _uiState.value.openRoomId ?: return
+        AppConnectionManager.sendToggleRoomAdmin(roomId, memberPhone)
+    }
+
+    fun updateRoomInfo(name: String, description: String) {
+        val roomId = _uiState.value.openRoomId ?: return
+        AppConnectionManager.sendUpdateRoomInfo(roomId, name, description)
+    }
+
+    fun sendRoomImage(uri: Uri) {
+        val roomId = _uiState.value.openRoomId ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val base64 = ImageMediaHelper.compressUriToBase64(appContext, uri, maxDim = 640) ?: return@launch
+            AppConnectionManager.sendRoomMessage(
+                roomId = roomId,
+                id = UUID.randomUUID().toString(),
+                text = "🖼️ صورة",
+                kind = MessageKind.IMAGE.raw,
+                mediaData = base64
+            )
+        }
+    }
+
+    fun sendRoomFile(uri: Uri) {
+        val roomId = _uiState.value.openRoomId ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val pair = FileMediaHelper.readUriAsWirePayload(appContext, uri) ?: return@launch
+            val (wireJson, meta) = pair
+            AppConnectionManager.sendRoomMessage(
+                roomId = roomId,
+                id = UUID.randomUUID().toString(),
+                text = "📎 ${meta.name}",
+                kind = MessageKind.FILE.raw,
+                mediaData = wireJson,
+                fileName = meta.name
+            )
+        }
+    }
+
+    fun startGroupCall(roomId: String, roomName: String, callType: CallType) {
+        groupWebRtcManager.startGroupSession(callType)
+        _uiState.update {
+            it.copy(
+                groupCall = GroupCallState(
+                    roomId = roomId,
+                    roomName = roomName,
+                    callType = callType,
+                    isMuted = false,
+                    isCameraOn = callType == CallType.VIDEO,
+                    isSpeakerOn = true,
+                    elapsedSeconds = 0L
+                )
+            )
+        }
+        AppConnectionManager.joinGroupCall(roomId, callType)
+        groupCallTimerJob?.cancel()
+        groupCallTimerJob = viewModelScope.launch {
+            while (isActive && _uiState.value.groupCall != null) {
+                delay(1000L)
+                _uiState.update { st ->
+                    st.copy(groupCall = st.groupCall?.copy(elapsedSeconds = (st.groupCall.elapsedSeconds + 1L)))
+                }
+            }
+        }
+    }
+
+    fun toggleGroupCallMute() {
+        val cur = _uiState.value.groupCall ?: return
+        val next = !cur.isMuted
+        groupWebRtcManager.setMuted(next)
+        AppConnectionManager.sendGroupCallMediaState(cur.roomId, next, cur.isCameraOn)
+        _uiState.update { it.copy(groupCall = cur.copy(isMuted = next)) }
+    }
+
+    fun toggleGroupCallCamera() {
+        val cur = _uiState.value.groupCall ?: return
+        val next = !cur.isCameraOn
+        AppConnectionManager.sendGroupCallMediaState(cur.roomId, cur.isMuted, next)
+        _uiState.update { it.copy(groupCall = cur.copy(isCameraOn = next)) }
+    }
+
+    fun toggleGroupCallSpeaker() {
+        val cur = _uiState.value.groupCall ?: return
+        val next = !cur.isSpeakerOn
+        groupWebRtcManager.setSpeakerOn(next)
+        _uiState.update { it.copy(groupCall = cur.copy(isSpeakerOn = next)) }
+    }
+
+    fun leaveGroupCall() {
+        val cur = _uiState.value.groupCall ?: return
+        groupCallTimerJob?.cancel()
+        AppConnectionManager.leaveGroupCall(cur.roomId)
+        groupWebRtcManager.endGroupSession()
+        _uiState.update { it.copy(groupCall = null) }
+    }
+
+    fun scheduleDirectMessage(text: String, delayMinutes: Int) {
+        val clean = text.trim()
+        val peerPhone = _uiState.value.openChatPeerPhone ?: return
+        val peerName = _uiState.value.openChatPeerName.ifBlank { peerPhone }
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            delay(delayMinutes * 60_000L)
+            val msgId = UUID.randomUUID().toString()
+            val now = System.currentTimeMillis()
+            val isSelf = CallStorage.phonesMatch(peerPhone, _uiState.value.localUserId)
+            storage.addDirectMessage(
+                DirectMessage(
+                    id = msgId,
+                    peerPhone = peerPhone,
+                    peerName = peerName,
+                    text = clean,
+                    isFromMe = true,
+                    kind = MessageKind.TEXT,
+                    timestampMillis = now,
+                    isDelivered = isSelf,
+                    isRead = isSelf
+                )
+            )
+            if (!isSelf) {
+                AppConnectionManager.sendEncryptedDirectMessage(
+                    context = appContext,
+                    id = msgId,
+                    toUserId = peerPhone,
+                    plainText = clean,
+                    timestamp = now,
+                    kind = MessageKind.TEXT
+                )
+            }
+            AppConnectionManager.notifyMessagesChanged()
+        }
+    }
+
+    fun toggleStarMessage(messageId: String) {
+        storage.toggleStarDirectMessage(messageId)
+        AppConnectionManager.notifyMessagesChanged()
+    }
+
+    fun cycleVoicePlaybackSpeed() {
+        val next = when (_uiState.value.voicePlaybackSpeed) {
+            1.0f -> 1.5f
+            1.5f -> 2.0f
+            else -> 1.0f
+        }
+        voiceNoteManager.setPlaybackSpeed(next)
+        _uiState.update { it.copy(voicePlaybackSpeed = next) }
+    }
+
     fun startScreenShare(mediaProjectionData: Intent) {
         val state = _uiState.value
         CallForegroundService.start(appContext, state.remoteUserName, CallType.VIDEO, screenShare = true)
@@ -699,49 +958,433 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         AppConnectionManager.notifyMessagesChanged()
     }
 
+    fun stageImageForConfirm(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val (name, size) = FileMediaHelper.inspectUriMeta(appContext, uri, "صورة من المعرض")
+            val preview = runCatching {
+                appContext.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it) }
+            }.getOrNull()
+            _uiState.update {
+                it.copy(
+                    pendingAttachment = PendingAttachment(
+                        kind = MessageKind.IMAGE,
+                        displayName = name,
+                        sizeLabel = FileMediaHelper.formatSize(size),
+                        previewBitmap = preview,
+                        uri = uri
+                    )
+                )
+            }
+        }
+    }
+
+    fun stageCameraBitmapForConfirm(bitmap: Bitmap) {
+        _uiState.update {
+            it.copy(
+                pendingAttachment = PendingAttachment(
+                    kind = MessageKind.IMAGE,
+                    displayName = "صورة ملتقطة بالكاميرا",
+                    sizeLabel = "جاهزة للتشفير",
+                    previewBitmap = bitmap,
+                    cameraBitmap = bitmap
+                )
+            )
+        }
+    }
+
+    fun stageVideoForConfirm(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val (name, size) = FileMediaHelper.inspectUriMeta(appContext, uri, "مقطع فيديو")
+            val thumb = FileMediaHelper.extractVideoThumbnail(appContext, uri)
+            _uiState.update {
+                it.copy(
+                    pendingAttachment = PendingAttachment(
+                        kind = MessageKind.VIDEO,
+                        displayName = name,
+                        sizeLabel = FileMediaHelper.formatSize(size),
+                        previewBitmap = thumb,
+                        uri = uri
+                    )
+                )
+            }
+        }
+    }
+
+    fun stageFileForConfirm(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val (name, size) = FileMediaHelper.inspectUriMeta(appContext, uri, "مستند")
+            _uiState.update {
+                it.copy(
+                    pendingAttachment = PendingAttachment(
+                        kind = MessageKind.FILE,
+                        displayName = name,
+                        sizeLabel = FileMediaHelper.formatSize(size),
+                        uri = uri
+                    )
+                )
+            }
+        }
+    }
+
+    fun cancelPendingAttachment() {
+        voiceNoteManager.stopPlayback()
+        _uiState.update { it.copy(pendingAttachment = null, playingVoiceMsgId = null) }
+    }
+
+    fun previewPendingVoice() {
+        val pending = _uiState.value.pendingAttachment ?: return
+        val b64 = pending.voiceBase64 ?: return
+        val previewId = "__pending_voice__"
+        if (_uiState.value.playingVoiceMsgId == previewId) {
+            voiceNoteManager.stopPlayback()
+            _uiState.update { it.copy(playingVoiceMsgId = null) }
+        } else {
+            _uiState.update { it.copy(playingVoiceMsgId = previewId) }
+            voiceNoteManager.playBase64Audio(b64) {
+                _uiState.update { it.copy(playingVoiceMsgId = null) }
+            }
+        }
+    }
+
+    fun confirmSendPendingAttachment() {
+        val pending = _uiState.value.pendingAttachment ?: return
+        voiceNoteManager.stopPlayback()
+        _uiState.update { it.copy(pendingAttachment = null, playingVoiceMsgId = null) }
+        when (pending.kind) {
+            MessageKind.IMAGE -> {
+                if (pending.cameraBitmap != null) sendCameraBitmap(pending.cameraBitmap)
+                else if (pending.uri != null) sendImageMessage(pending.uri)
+            }
+            MessageKind.VIDEO -> pending.uri?.let { sendVideoMessage(it) }
+            MessageKind.FILE -> pending.uri?.let { sendFileMessage(it) }
+            MessageKind.VOICE -> {
+                val b64 = pending.voiceBase64 ?: return
+                sendConfirmedVoiceNote(b64, pending.voiceDurationSec)
+            }
+            MessageKind.TEXT -> {}
+        }
+    }
+
     fun sendImageMessage(uri: Uri) {
         val peerPhone = _uiState.value.openChatPeerPhone ?: return
         val peerName = _uiState.value.openChatPeerName.ifBlank { peerPhone }
+        val msgId = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        val ttl = _uiState.value.selfDestructSeconds
+        val expiresAt = if (ttl > 0) now + ttl * 1000L else null
+        val isSelfChat = CallStorage.phonesMatch(peerPhone, _uiState.value.localUserId)
+        _uiState.update {
+            it.copy(
+                uploadingMessageIds = it.uploadingMessageIds + msgId,
+                uploadProgressMap = it.uploadProgressMap + (msgId to 20)
+            )
+        }
+
         viewModelScope.launch(Dispatchers.IO) {
-            val base64 = ImageMediaHelper.compressUriToBase64(appContext, uri) ?: return@launch
+            try {
+                val base64 = ImageMediaHelper.compressUriToBase64(appContext, uri) ?: return@launch
+                _uiState.update { it.copy(uploadProgressMap = it.uploadProgressMap + (msgId to 65)) }
+                val storedRef = EncryptedMediaStore.saveBase64AsEncryptedFile(appContext, msgId, base64)
+                val msg = DirectMessage(
+                    id = msgId,
+                    peerPhone = peerPhone,
+                    peerName = peerName,
+                    text = storedRef,
+                    isFromMe = true,
+                    kind = MessageKind.IMAGE,
+                    expiresAtMillis = expiresAt,
+                    timestampMillis = now,
+                    isDelivered = isSelfChat,
+                    isRead = isSelfChat
+                )
+                storage.addDirectMessage(msg)
+                AppConnectionManager.notifyMessagesChanged()
+                if (!isSelfChat) {
+                    AppConnectionManager.sendEncryptedDirectMessage(
+                        context = appContext,
+                        id = msgId,
+                        toUserId = peerPhone,
+                        plainText = base64,
+                        timestamp = now,
+                        kind = MessageKind.IMAGE,
+                        expiresAt = expiresAt
+                    )
+                }
+                _uiState.update { it.copy(uploadProgressMap = it.uploadProgressMap + (msgId to 100)) }
+            } finally {
+                _uiState.update {
+                    it.copy(
+                        uploadingMessageIds = it.uploadingMessageIds - msgId,
+                        uploadProgressMap = it.uploadProgressMap - msgId
+                    )
+                }
+            }
+        }
+    }
+
+    fun sendCameraBitmap(bitmap: Bitmap) {
+        val peerPhone = _uiState.value.openChatPeerPhone ?: return
+        val peerName = _uiState.value.openChatPeerName.ifBlank { peerPhone }
+        val msgId = UUID.randomUUID().toString()
+        _uiState.update { it.copy(uploadingMessageIds = it.uploadingMessageIds + msgId) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val base64 = ImageMediaHelper.compressBitmapToBase64(bitmap) ?: return@launch
+                val now = System.currentTimeMillis()
+                val ttl = _uiState.value.selfDestructSeconds
+                val expiresAt = if (ttl > 0) now + ttl * 1000L else null
+                val isSelfChat = CallStorage.phonesMatch(peerPhone, _uiState.value.localUserId)
+                val storedRef = EncryptedMediaStore.saveBase64AsEncryptedFile(appContext, msgId, base64)
+                storage.addDirectMessage(
+                    DirectMessage(
+                        id = msgId,
+                        peerPhone = peerPhone,
+                        peerName = peerName,
+                        text = storedRef,
+                        isFromMe = true,
+                        kind = MessageKind.IMAGE,
+                        expiresAtMillis = expiresAt,
+                        timestampMillis = now,
+                        isDelivered = isSelfChat,
+                        isRead = isSelfChat
+                    )
+                )
+                AppConnectionManager.notifyMessagesChanged()
+                if (!isSelfChat) {
+                    AppConnectionManager.sendEncryptedDirectMessage(
+                        context = appContext,
+                        id = msgId,
+                        toUserId = peerPhone,
+                        plainText = base64,
+                        timestamp = now,
+                        kind = MessageKind.IMAGE,
+                        expiresAt = expiresAt
+                    )
+                }
+            } finally {
+                _uiState.update { it.copy(uploadingMessageIds = it.uploadingMessageIds - msgId) }
+            }
+        }
+    }
+
+    fun sendVideoMessage(uri: Uri) {
+        val peerPhone = _uiState.value.openChatPeerPhone ?: return
+        val peerName = _uiState.value.openChatPeerName.ifBlank { peerPhone }
+        val msgId = UUID.randomUUID().toString()
+        _uiState.update { it.copy(uploadingMessageIds = it.uploadingMessageIds + msgId) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val pair = FileMediaHelper.readUriAsWirePayload(appContext, uri)
+                if (pair == null) {
+                    _uiState.update { it.copy(statusMessage = "الفيديو أكبر من الحد المسموح (1.4 MB) للرفع المشفّر السريع") }
+                    return@launch
+                }
+                val (wireJson, _) = pair
+                val now = System.currentTimeMillis()
+                val ttl = _uiState.value.selfDestructSeconds
+                val expiresAt = if (ttl > 0) now + ttl * 1000L else null
+                val isSelfChat = CallStorage.phonesMatch(peerPhone, _uiState.value.localUserId)
+                val localRef = FileMediaHelper.persistIncomingWirePayload(appContext, msgId, wireJson)
+
+                storage.addDirectMessage(
+                    DirectMessage(
+                        id = msgId,
+                        peerPhone = peerPhone,
+                        peerName = peerName,
+                        text = localRef,
+                        isFromMe = true,
+                        kind = MessageKind.VIDEO,
+                        expiresAtMillis = expiresAt,
+                        timestampMillis = now,
+                        isDelivered = isSelfChat,
+                        isRead = isSelfChat
+                    )
+                )
+                AppConnectionManager.notifyMessagesChanged()
+                if (!isSelfChat) {
+                    AppConnectionManager.sendEncryptedDirectMessage(
+                        context = appContext,
+                        id = msgId,
+                        toUserId = peerPhone,
+                        plainText = wireJson,
+                        timestamp = now,
+                        kind = MessageKind.VIDEO,
+                        expiresAt = expiresAt
+                    )
+                }
+            } finally {
+                _uiState.update { it.copy(uploadingMessageIds = it.uploadingMessageIds - msgId) }
+            }
+        }
+    }
+
+    fun sendFileMessage(uri: Uri) {
+        val peerPhone = _uiState.value.openChatPeerPhone ?: return
+        val peerName = _uiState.value.openChatPeerName.ifBlank { peerPhone }
+        val msgId = UUID.randomUUID().toString()
+        _uiState.update { it.copy(uploadingMessageIds = it.uploadingMessageIds + msgId) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val pair = FileMediaHelper.readUriAsWirePayload(appContext, uri)
+                if (pair == null) {
+                    _uiState.update { it.copy(statusMessage = "تعذّر إرسال الملف (الحد الأقصى 1.4 MB)") }
+                    return@launch
+                }
+                val (wireJson, _) = pair
+                val now = System.currentTimeMillis()
+                val ttl = _uiState.value.selfDestructSeconds
+                val expiresAt = if (ttl > 0) now + ttl * 1000L else null
+                val isSelfChat = CallStorage.phonesMatch(peerPhone, _uiState.value.localUserId)
+                val localRef = FileMediaHelper.persistIncomingWirePayload(appContext, msgId, wireJson)
+
+                storage.addDirectMessage(
+                    DirectMessage(
+                        id = msgId,
+                        peerPhone = peerPhone,
+                        peerName = peerName,
+                        text = localRef,
+                        isFromMe = true,
+                        kind = MessageKind.FILE,
+                        expiresAtMillis = expiresAt,
+                        timestampMillis = now,
+                        isDelivered = isSelfChat,
+                        isRead = isSelfChat
+                    )
+                )
+                AppConnectionManager.notifyMessagesChanged()
+                if (!isSelfChat) {
+                    AppConnectionManager.sendEncryptedDirectMessage(
+                        context = appContext,
+                        id = msgId,
+                        toUserId = peerPhone,
+                        plainText = wireJson,
+                        timestamp = now,
+                        kind = MessageKind.FILE,
+                        expiresAt = expiresAt
+                    )
+                }
+            } finally {
+                _uiState.update { it.copy(uploadingMessageIds = it.uploadingMessageIds - msgId) }
+            }
+        }
+    }
+
+    private fun sendConfirmedVoiceNote(base64Audio: String, durationSec: Int) {
+        val peerPhone = _uiState.value.openChatPeerPhone ?: return
+        val peerName = _uiState.value.openChatPeerName.ifBlank { peerPhone }
+        val msgId = UUID.randomUUID().toString()
+        _uiState.update { it.copy(uploadingMessageIds = it.uploadingMessageIds + msgId) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val now = System.currentTimeMillis()
+                val ttl = _uiState.value.selfDestructSeconds
+                val expiresAt = if (ttl > 0) now + ttl * 1000L else null
+                val isSelfChat = CallStorage.phonesMatch(peerPhone, _uiState.value.localUserId)
+                val storedRef = EncryptedMediaStore.saveBase64AsEncryptedFile(appContext, msgId, base64Audio)
+                storage.addDirectMessage(
+                    DirectMessage(
+                        id = msgId,
+                        peerPhone = peerPhone,
+                        peerName = peerName,
+                        text = storedRef,
+                        isFromMe = true,
+                        kind = MessageKind.VOICE,
+                        expiresAtMillis = expiresAt,
+                        durationSec = durationSec,
+                        timestampMillis = now,
+                        isDelivered = isSelfChat,
+                        isRead = isSelfChat
+                    )
+                )
+                AppConnectionManager.notifyMessagesChanged()
+                if (!isSelfChat) {
+                    AppConnectionManager.sendEncryptedDirectMessage(
+                        context = appContext,
+                        id = msgId,
+                        toUserId = peerPhone,
+                        plainText = base64Audio,
+                        timestamp = now,
+                        kind = MessageKind.VOICE,
+                        expiresAt = expiresAt,
+                        durationSec = durationSec
+                    )
+                }
+            } finally {
+                _uiState.update { it.copy(uploadingMessageIds = it.uploadingMessageIds - msgId) }
+            }
+        }
+    }
+
+    fun forwardMessage(source: DirectMessage, targetPhone: String, targetName: String) {
+        val normTarget = CallStorage.normalizePhone(targetPhone)
+        if (normTarget.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
             val msgId = UUID.randomUUID().toString()
             val now = System.currentTimeMillis()
-            val ttl = _uiState.value.selfDestructSeconds
-            val expiresAt = if (ttl > 0) now + ttl * 1000L else null
-            val isSelfChat = CallStorage.normalizePhone(peerPhone) == CallStorage.normalizePhone(_uiState.value.localUserId)
+            val isSelfChat = CallStorage.phonesMatch(normTarget, _uiState.value.localUserId)
+            val resolvedName = targetName.ifBlank { normTarget }
 
-            val storedRef = EncryptedMediaStore.saveBase64AsEncryptedFile(appContext, msgId, base64)
-            val msg = DirectMessage(
-                id = msgId,
-                peerPhone = peerPhone,
-                peerName = peerName,
-                text = storedRef,
-                isFromMe = true,
-                kind = MessageKind.IMAGE,
-                expiresAtMillis = expiresAt,
-                timestampMillis = now,
-                isDelivered = isSelfChat,
-                isRead = isSelfChat
+            val wirePayload: String? = when (source.kind) {
+                MessageKind.TEXT -> "↪️ ${source.text}"
+                MessageKind.IMAGE, MessageKind.VOICE -> {
+                    EncryptedMediaStore.readDecryptedBytes(appContext, source.text)?.let {
+                        Base64.encodeToString(it, Base64.NO_WRAP)
+                    }
+                }
+                MessageKind.FILE, MessageKind.VIDEO -> {
+                    val meta = FileMediaHelper.parseLocalRef(source.text)
+                    val bytes = meta?.let { EncryptedMediaStore.readDecryptedBytes(appContext, it.storedRef) }
+                    if (meta != null && bytes != null) {
+                        JSONObject().apply {
+                            put("name", meta.name)
+                            put("mime", meta.mime)
+                            put("size", meta.sizeBytes)
+                            put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
+                        }.toString()
+                    } else null
+                }
+            }
+            if (wirePayload == null) return@launch
+
+            val localBody = when (source.kind) {
+                MessageKind.TEXT -> wirePayload
+                MessageKind.IMAGE, MessageKind.VOICE ->
+                    EncryptedMediaStore.saveBase64AsEncryptedFile(appContext, msgId, wirePayload)
+                MessageKind.FILE, MessageKind.VIDEO ->
+                    FileMediaHelper.persistIncomingWirePayload(appContext, msgId, wirePayload)
+            }
+
+            storage.addDirectMessage(
+                DirectMessage(
+                    id = msgId,
+                    peerPhone = normTarget,
+                    peerName = resolvedName,
+                    text = localBody,
+                    isFromMe = true,
+                    kind = source.kind,
+                    durationSec = source.durationSec,
+                    timestampMillis = now,
+                    isDelivered = isSelfChat,
+                    isRead = isSelfChat
+                )
             )
-            storage.addDirectMessage(msg)
             if (!isSelfChat) {
                 AppConnectionManager.sendEncryptedDirectMessage(
                     context = appContext,
                     id = msgId,
-                    toUserId = peerPhone,
-                    plainText = base64,
+                    toUserId = normTarget,
+                    plainText = wirePayload,
                     timestamp = now,
-                    kind = MessageKind.IMAGE,
-                    expiresAt = expiresAt
+                    kind = source.kind,
+                    durationSec = source.durationSec
                 )
             }
             AppConnectionManager.notifyMessagesChanged()
+            _uiState.update { it.copy(statusMessage = "تمت إعادة توجيه الرسالة إلى $resolvedName") }
         }
     }
 
     fun toggleVoiceRecording() {
-        val peerPhone = _uiState.value.openChatPeerPhone ?: return
-        val peerName = _uiState.value.openChatPeerName.ifBlank { peerPhone }
         if (!_uiState.value.isRecordingVoice) {
             val started = voiceNoteManager.startRecording()
             _uiState.update { it.copy(isRecordingVoice = started) }
@@ -749,51 +1392,38 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(isRecordingVoice = false) }
             val result = voiceNoteManager.stopAndEncode() ?: return
             val (base64Audio, durationSec) = result
-            val msgId = UUID.randomUUID().toString()
-            val now = System.currentTimeMillis()
-            val ttl = _uiState.value.selfDestructSeconds
-            val expiresAt = if (ttl > 0) now + ttl * 1000L else null
-            val isSelfChat = CallStorage.normalizePhone(peerPhone) == CallStorage.normalizePhone(_uiState.value.localUserId)
-
-            val storedRef = EncryptedMediaStore.saveBase64AsEncryptedFile(appContext, msgId, base64Audio)
-            val msg = DirectMessage(
-                id = msgId,
-                peerPhone = peerPhone,
-                peerName = peerName,
-                text = storedRef,
-                isFromMe = true,
-                kind = MessageKind.VOICE,
-                expiresAtMillis = expiresAt,
-                durationSec = durationSec,
-                timestampMillis = now,
-                isDelivered = isSelfChat,
-                isRead = isSelfChat
-            )
-            storage.addDirectMessage(msg)
-            if (!isSelfChat) {
-                AppConnectionManager.sendEncryptedDirectMessage(
-                    context = appContext,
-                    id = msgId,
-                    toUserId = peerPhone,
-                    plainText = base64Audio,
-                    timestamp = now,
-                    kind = MessageKind.VOICE,
-                    expiresAt = expiresAt,
-                    durationSec = durationSec
+            _uiState.update {
+                it.copy(
+                    pendingAttachment = PendingAttachment(
+                        kind = MessageKind.VOICE,
+                        displayName = "تسجيل صوتي (${durationSec} ثانية)",
+                        sizeLabel = "جاهز للمعاينة والإرسال",
+                        voiceBase64 = base64Audio,
+                        voiceDurationSec = durationSec
+                    )
                 )
             }
-            AppConnectionManager.notifyMessagesChanged()
         }
     }
 
     fun togglePlayVoiceNote(messageId: String, storedRef: String) {
         if (_uiState.value.playingVoiceMsgId == messageId) {
+            voiceProgressJob?.cancel()
             voiceNoteManager.stopPlayback()
-            _uiState.update { it.copy(playingVoiceMsgId = null) }
+            _uiState.update { it.copy(playingVoiceMsgId = null, voicePlaybackProgress = 0f) }
         } else {
-            _uiState.update { it.copy(playingVoiceMsgId = messageId) }
-            voiceNoteManager.playStoredAudio(storedRef) {
-                _uiState.update { it.copy(playingVoiceMsgId = null) }
+            val speed = _uiState.value.voicePlaybackSpeed
+            _uiState.update { it.copy(playingVoiceMsgId = messageId, voicePlaybackProgress = 0f) }
+            voiceNoteManager.playStoredAudio(storedRef, speed = speed) {
+                voiceProgressJob?.cancel()
+                _uiState.update { it.copy(playingVoiceMsgId = null, voicePlaybackProgress = 0f) }
+            }
+            voiceProgressJob?.cancel()
+            voiceProgressJob = viewModelScope.launch {
+                while (isActive && _uiState.value.playingVoiceMsgId == messageId) {
+                    delay(120L)
+                    _uiState.update { it.copy(voicePlaybackProgress = voiceNoteManager.getPlaybackProgress()) }
+                }
             }
         }
     }
@@ -849,11 +1479,14 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         }
         val name = rawName.trim().ifBlank { norm }
         storage.addSavedContact(norm, name)
+        _uiState.update { it.copy(isSyncingContacts = true) }
         AppConnectionManager.sendSyncContacts(storage.getAllKnownPeerPhones())
-        _uiState.update { it.copy(statusMessage = "تمت إضافة $name وجارٍ فحص انضمامه إلى وَصل (بغض النظر عن المقدمة)...") }
+        AppConnectionManager.notifyMessagesChanged()
+        _uiState.update { it.copy(statusMessage = "تم حفظ $name وجارٍ فحص انضمامه إلى وَصل...") }
     }
 
     fun syncDeviceContacts() {
+        _uiState.update { it.copy(isSyncingContacts = true, statusMessage = "جارٍ قراءة دفتر الهاتف ومزامنة المنضمين إلى وَصل...") }
         viewModelScope.launch(Dispatchers.IO) {
             val myPhone = storage.getUserId()
             val phoneMap = runCatching {
@@ -888,7 +1521,19 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 storage.mergeSavedContacts(phoneMap)
                 AppConnectionManager.sendSyncContacts(storage.getAllKnownPeerPhones())
             }
-            _uiState.update { it.copy(syncedPhonebookCount = phoneMap.size) }
+            AppConnectionManager.notifyMessagesChanged()
+            delay(600L)
+            _uiState.update {
+                it.copy(
+                    syncedPhonebookCount = phoneMap.size,
+                    isSyncingContacts = false,
+                    statusMessage = if (phoneMap.isNotEmpty()) {
+                        "تمت مزامنة ${phoneMap.size} جهة اتصال — يظهر المنضمون وغير المنضمين أدناه"
+                    } else {
+                        "لم يتم العثور على أرقام في دفتر الهاتف أو لم يُمنح الإذن"
+                    }
+                )
+            }
         }
     }
 
@@ -923,6 +1568,46 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(isAppLocked = false) }
         }
         return ok
+    }
+
+    fun unlockWithBiometric() {
+        _uiState.update { it.copy(isAppLocked = false) }
+    }
+
+    fun exportEncryptedBackup(uri: Uri, passphrase: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = EncryptedBackupManager.exportToUri(appContext, uri, passphrase)
+            _uiState.update {
+                it.copy(
+                    statusMessage = result.fold(
+                        onSuccess = { count -> "تم تصدير النسخة الاحتياطية المشفّرة بنجاح ($count رسالة)" },
+                        onFailure = { e -> "فشل التصدير: ${e.message ?: "خطأ غير متوقع"}" }
+                    )
+                )
+            }
+        }
+    }
+
+    fun importEncryptedBackup(uri: Uri, passphrase: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = EncryptedBackupManager.importFromUri(appContext, uri, passphrase)
+            if (result.isSuccess) {
+                AppConnectionManager.notifyMessagesChanged()
+                refreshStorageStats()
+            }
+            _uiState.update {
+                it.copy(
+                    callHistory = storage.loadCallHistory(),
+                    localUserName = storage.getUserName().ifBlank { it.localUserName },
+                    localUsername = storage.getUsername(),
+                    localBio = storage.getBio(),
+                    statusMessage = result.fold(
+                        onSuccess = { msg -> msg },
+                        onFailure = { e -> "فشل الاستيراد: ${e.message ?: "كلمة المرور غير صحيحة"}" }
+                    )
+                )
+            }
+        }
     }
 
     fun getPinLockoutRemainingSeconds(): Long = crypto.getPinLockoutRemainingSeconds()

@@ -1,10 +1,14 @@
 package com.example.webrtccall.ui.screens
 
+import android.graphics.Bitmap
+import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,32 +32,47 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Forward
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -61,6 +81,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -70,18 +91,28 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.webrtccall.media.FileMediaHelper
 import com.example.webrtccall.media.ImageMediaHelper
+import kotlin.math.roundToInt
 import com.example.webrtccall.model.ChatWallpaper
 import com.example.webrtccall.model.DirectMessage
 import com.example.webrtccall.model.InternetStatus
 import com.example.webrtccall.model.MessageKind
+import com.example.webrtccall.model.PendingAttachment
 import com.example.webrtccall.ui.components.ConnectivityStatusBanner
 import com.example.webrtccall.ui.components.WaslAvatar
 import com.example.webrtccall.ui.theme.AcceptGreen
@@ -97,6 +128,8 @@ import java.util.Locale
 fun ChatScreen(
     peerPhone: String,
     peerName: String,
+    peerUsername: String = "",
+    peerBio: String = "",
     peerAvatarBase64: String?,
     peerLastSeenMillis: Long,
     internetStatus: InternetStatus,
@@ -105,36 +138,61 @@ fun ChatScreen(
     isPeerOnline: Boolean,
     isPeerTyping: Boolean,
     isPeerBlocked: Boolean,
+    isPeerMuted: Boolean = false,
     safetyNumber: String?,
     wallpaper: ChatWallpaper,
     pinnedMessageId: String?,
     selfDestructSeconds: Int,
     isRecordingVoice: Boolean,
     playingVoiceMsgId: String?,
+    voicePlaybackSpeed: Float = 1.0f,
+    voicePlaybackProgress: Float = 0f,
+    pendingAttachment: PendingAttachment? = null,
+    uploadingMessageIds: Set<String> = emptySet(),
+    uploadProgressMap: Map<String, Int> = emptyMap(),
     messages: List<DirectMessage>,
+    forwardTargets: List<Pair<String, String>> = emptyList(),
     onBack: () -> Unit,
     onSendMessage: (text: String, replyToId: String?, replyToPreview: String?) -> Unit,
+    onScheduleMessage: (text: String, delayMinutes: Int) -> Unit = { _, _ -> },
     onEditMessage: (messageId: String, newText: String) -> Unit,
     onDeleteMessage: (messageId: String, forEveryone: Boolean) -> Unit,
     onReactMessage: (messageId: String, emoji: String) -> Unit,
+    onToggleStarMessage: (messageId: String) -> Unit = {},
+    onForwardMessage: (message: DirectMessage, targetPhone: String, targetName: String) -> Unit = { _, _, _ -> },
     onPinMessage: (messageId: String?) -> Unit,
     onSetSelfDestructSeconds: (Int) -> Unit,
     onPickImage: () -> Unit,
+    onTakePhoto: () -> Unit = {},
+    onPickVideo: () -> Unit = {},
+    onPickFile: () -> Unit = {},
+    onConfirmPendingAttachment: () -> Unit = {},
+    onCancelPendingAttachment: () -> Unit = {},
+    onPreviewPendingVoice: () -> Unit = {},
     onToggleVoiceRecord: () -> Unit,
     onTogglePlayVoice: (messageId: String, base64Audio: String) -> Unit,
+    onCycleVoiceSpeed: () -> Unit = {},
     onTypingChanged: (Boolean) -> Unit,
+    onToggleMute: () -> Unit = {},
     onToggleBlock: () -> Unit,
     onStartAudioCall: () -> Unit,
     onStartVideoCall: () -> Unit
 ) {
     val colors = LocalWaslColors.current
+    val ctx = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     var draft by remember { mutableStateOf("") }
     var showSecurityDialog by remember { mutableStateOf(false) }
+    var showProfileDialog by remember { mutableStateOf(false) }
+    var showAttachDialog by remember { mutableStateOf(false) }
+    var showScheduleDialog by remember { mutableStateOf(false) }
+    var fullScreenBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var showSearchBar by remember { mutableStateOf(false) }
     var inChatQuery by remember { mutableStateOf("") }
     var replyingTo by remember { mutableStateOf<DirectMessage?>(null) }
     var editingMsg by remember { mutableStateOf<DirectMessage?>(null) }
     var actionTargetMsg by remember { mutableStateOf<DirectMessage?>(null) }
+    var forwardTargetMsg by remember { mutableStateOf<DirectMessage?>(null) }
     var visibleLimit by remember(peerPhone) { mutableStateOf(40) }
 
     val listState = rememberLazyListState()
@@ -191,21 +249,23 @@ fun ChatScreen(
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "رجوع", tint = colors.textPrimary)
                     }
 
-                    WaslAvatar(
-                        seed = peerPhone,
-                        name = peerName,
-                        size = 42.dp,
-                        avatarRef = peerAvatarBase64,
-                        isOnline = isPeerOnline,
-                        borderBg = colors.surface
-                    )
+                    Box(modifier = Modifier.clickable { showProfileDialog = true }) {
+                        WaslAvatar(
+                            seed = peerPhone,
+                            name = peerName,
+                            size = 42.dp,
+                            avatarRef = peerAvatarBase64,
+                            isOnline = isPeerOnline,
+                            borderBg = colors.surface
+                        )
+                    }
 
                     Spacer(Modifier.width(10.dp))
 
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .clickable { showSecurityDialog = true }
+                            .clickable { showProfileDialog = true }
                     ) {
                         Text(
                             text = peerName.ifBlank { peerPhone },
@@ -282,6 +342,36 @@ fun ChatScreen(
         // Live Internet Health Banner
         ConnectivityStatusBanner(status = internetStatus, pingMs = serverPingMs)
 
+        // Live Upload Progress Banner (especially helpful on weak/slow networks)
+        if (uploadingMessageIds.isNotEmpty()) {
+            Surface(color = colors.primary.copy(alpha = 0.16f), modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(15.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.accent
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (internetStatus == InternetStatus.WEAK || internetStatus == InternetStatus.NO_INTERNET) {
+                            "الشبكة ضعيفة — جارٍ تشفير ورفع المرفق (${uploadingMessageIds.size})..."
+                        } else {
+                            "جارٍ تشفير ورفع المرفق بأمان (${uploadingMessageIds.size})..."
+                        },
+                        color = colors.accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        }
+
         // Pinned Message Banner
         if (pinnedMsg != null) {
             Surface(color = colors.surface.copy(alpha = 0.94f), modifier = Modifier.fillMaxWidth()) {
@@ -299,6 +389,8 @@ fun ChatScreen(
                             text = when (pinnedMsg.kind) {
                                 MessageKind.VOICE -> "🎤 رسالة صوتية"
                                 MessageKind.IMAGE -> "🖼️ صورة مشفّرة"
+                                MessageKind.VIDEO -> "🎬 فيديو مشفّر"
+                                MessageKind.FILE -> "📎 ملف مشفّر"
                                 MessageKind.TEXT -> pinnedMsg.text
                             },
                             color = colors.textPrimary,
@@ -365,12 +457,25 @@ fun ChatScreen(
             }
 
             items(paginatedMessages, key = { it.id }) { msg ->
+                val isUploading = msg.id in uploadingMessageIds ||
+                    (msg.isFromMe && !msg.isDelivered && msg.kind != MessageKind.TEXT && internetStatus != InternetStatus.GOOD)
+                val uploadPct = uploadProgressMap[msg.id]
                 WaslMessageBubble(
                     message = msg,
                     fontScale = fontScale,
                     isPlayingVoice = playingVoiceMsgId == msg.id,
+                    voicePlaybackSpeed = voicePlaybackSpeed,
+                    voicePlaybackProgress = if (playingVoiceMsgId == msg.id) voicePlaybackProgress else 0f,
+                    isUploading = isUploading,
+                    uploadPercent = uploadPct,
                     onLongPress = { actionTargetMsg = msg },
-                    onTogglePlayVoice = { onTogglePlayVoice(msg.id, msg.text) }
+                    onSwipeReply = {
+                        editingMsg = null
+                        replyingTo = msg
+                    },
+                    onOpenImageFullScreen = { bmp -> fullScreenBitmap = bmp },
+                    onTogglePlayVoice = { onTogglePlayVoice(msg.id, msg.text) },
+                    onCycleVoiceSpeed = onCycleVoiceSpeed
                 )
             }
         }
@@ -400,6 +505,8 @@ fun ChatScreen(
                             when (it.kind) {
                                 MessageKind.VOICE -> "🎤 رسالة صوتية"
                                 MessageKind.IMAGE -> "🖼️ صورة"
+                                MessageKind.VIDEO -> "🎬 فيديو"
+                                MessageKind.FILE -> "📎 ${FileMediaHelper.parseLocalRef(it.text)?.name ?: "ملف"}"
                                 MessageKind.TEXT -> it.text
                             }
                         }.orEmpty()
@@ -425,8 +532,8 @@ fun ChatScreen(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onPickImage) {
-                    Icon(Icons.Rounded.Image, contentDescription = "إرسال صورة مشفّرة", tint = colors.accent)
+                IconButton(onClick = { showAttachDialog = true }) {
+                    Icon(Icons.Rounded.AttachFile, contentDescription = "إرفاق صورة أو كاميرا أو ملف", tint = colors.accent)
                 }
 
                 OutlinedTextField(
@@ -459,6 +566,12 @@ fun ChatScreen(
 
                 if (draft.trim().isNotEmpty()) {
                     IconButton(
+                        onClick = { showScheduleDialog = true },
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(Icons.Rounded.Schedule, contentDescription = "جدولة الإرسال", tint = WaslGold, modifier = Modifier.size(20.dp))
+                    }
+                    IconButton(
                         onClick = {
                             val trimmed = draft.trim()
                             val editTarget = editingMsg
@@ -471,6 +584,8 @@ fun ChatScreen(
                                     when (it.kind) {
                                         MessageKind.VOICE -> "🎤 رسالة صوتية"
                                         MessageKind.IMAGE -> "🖼️ صورة"
+                                        MessageKind.VIDEO -> "🎬 فيديو"
+                                        MessageKind.FILE -> "📎 ${FileMediaHelper.parseLocalRef(it.text)?.name ?: "ملف"}"
                                         MessageKind.TEXT -> it.text.take(60)
                                     }
                                 }
@@ -534,6 +649,25 @@ fun ChatScreen(
                     MessageActionItem(Icons.AutoMirrored.Rounded.Reply, "رد على الرسالة", colors.textPrimary) {
                         editingMsg = null
                         replyingTo = msg
+                        actionTargetMsg = null
+                    }
+                    MessageActionItem(Icons.AutoMirrored.Rounded.Forward, "إعادة توجيه الرسالة", colors.accent) {
+                        forwardTargetMsg = msg
+                        actionTargetMsg = null
+                    }
+                    if (msg.kind == MessageKind.TEXT) {
+                        MessageActionItem(Icons.Rounded.ContentCopy, "نسخ النص", colors.textPrimary) {
+                            clipboard.setText(AnnotatedString(msg.text))
+                            Toast.makeText(ctx, "تم نسخ النص", Toast.LENGTH_SHORT).show()
+                            actionTargetMsg = null
+                        }
+                    }
+                    MessageActionItem(
+                        if (msg.isStarred) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                        if (msg.isStarred) "إزالة النجمة" else "تمييز بنجمة",
+                        WaslGold
+                    ) {
+                        onToggleStarMessage(msg.id)
                         actionTargetMsg = null
                     }
                     if (msg.isFromMe && msg.kind == MessageKind.TEXT) {
@@ -634,6 +768,437 @@ fun ChatScreen(
             }
         )
     }
+
+    // Contact Profile Dialog (Telegram-style peer info sheet)
+    if (showProfileDialog) {
+        val sharedImages = remember(messages) { messages.count { it.kind == MessageKind.IMAGE } }
+        val sharedFiles = remember(messages) { messages.count { it.kind == MessageKind.FILE } }
+        val sharedVoice = remember(messages) { messages.count { it.kind == MessageKind.VOICE } }
+        AlertDialog(
+            onDismissRequest = { showProfileDialog = false },
+            containerColor = colors.surface,
+            title = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    WaslAvatar(
+                        seed = peerPhone,
+                        name = peerName,
+                        size = 84.dp,
+                        avatarRef = peerAvatarBase64,
+                        isOnline = isPeerOnline,
+                        borderBg = colors.surface
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = peerName.ifBlank { peerPhone },
+                        color = colors.textPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 19.sp
+                    )
+                    if (peerUsername.isNotBlank()) {
+                        Text("@$peerUsername", color = colors.accent, fontSize = 13.sp)
+                    }
+                    Text(
+                        text = peerPhone,
+                        color = colors.textSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (peerBio.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.bg,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                Text("النبذة التعريفية", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                Spacer(Modifier.height(2.dp))
+                                Text(peerBio, color = colors.textPrimary, fontSize = 13.sp)
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("$sharedImages", color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            Text("صور", color = colors.textSecondary, fontSize = 11.sp)
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("$sharedFiles", color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            Text("ملفات", color = colors.textSecondary, fontSize = 11.sp)
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("$sharedVoice", color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            Text("صوتيات", color = colors.textSecondary, fontSize = 11.sp)
+                        }
+                    }
+
+                    HorizontalDivider(color = colors.divider)
+
+                    MessageActionItem(Icons.Rounded.Call, "مكالمة صوتية مشفّرة", AcceptGreen) {
+                        showProfileDialog = false
+                        onStartAudioCall()
+                    }
+                    MessageActionItem(Icons.Rounded.Videocam, "مكالمة فيديو HD", colors.accent) {
+                        showProfileDialog = false
+                        onStartVideoCall()
+                    }
+                    MessageActionItem(Icons.Rounded.NotificationsOff, if (isPeerMuted) "إلغاء كتم الإشعارات" else "كتم إشعارات المحادثة", colors.textPrimary) {
+                        onToggleMute()
+                        showProfileDialog = false
+                    }
+                    MessageActionItem(Icons.Rounded.Shield, "التشفير ورمز الأمان E2EE", WaslGold) {
+                        showProfileDialog = false
+                        showSecurityDialog = true
+                    }
+                    MessageActionItem(Icons.Rounded.Block, if (isPeerBlocked) "إلغاء حظر المستخدم" else "حظر المستخدم", RejectRed) {
+                        onToggleBlock()
+                        showProfileDialog = false
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showProfileDialog = false }) {
+                    Text("إغلاق", color = colors.accent)
+                }
+            }
+        )
+    }
+
+    // Attachment Picker Dialog (Gallery, Camera, Document)
+    if (showAttachDialog) {
+        AlertDialog(
+            onDismissRequest = { showAttachDialog = false },
+            containerColor = colors.surface,
+            title = { Text("إرسال مرفق مشفّر", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    MessageActionItem(Icons.Rounded.Image, "صورة من المعرض", colors.accent) {
+                        showAttachDialog = false
+                        onPickImage()
+                    }
+                    MessageActionItem(Icons.Rounded.PhotoCamera, "التقاط صورة بالكاميرا", AcceptGreen) {
+                        showAttachDialog = false
+                        onTakePhoto()
+                    }
+                    MessageActionItem(Icons.Rounded.VideoLibrary, "مقطع فيديو من المعرض", Color(0xFFA855F7)) {
+                        showAttachDialog = false
+                        onPickVideo()
+                    }
+                    MessageActionItem(Icons.Rounded.Description, "ملف أو مستند (PDF / DOC / ZIP)", WaslGold) {
+                        showAttachDialog = false
+                        onPickFile()
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAttachDialog = false }) {
+                    Text("إلغاء", color = colors.textSecondary)
+                }
+            }
+        )
+    }
+
+    // Forward Message Dialog
+    forwardTargetMsg?.let { msgToForward ->
+        AlertDialog(
+            onDismissRequest = { forwardTargetMsg = null },
+            containerColor = colors.surface,
+            title = { Text("إعادة توجيه إلى...", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                if (forwardTargets.isEmpty()) {
+                    Text("لا توجد محادثات أخرى متاحة حاليًا.", color = colors.textSecondary, fontSize = 13.sp)
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 280.dp)) {
+                        items(forwardTargets, key = { it.first }) { (phone, name) ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        onForwardMessage(msgToForward, phone, name)
+                                        forwardTargetMsg = null
+                                    }
+                                    .padding(vertical = 10.dp, horizontal = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                WaslAvatar(seed = phone, name = name, size = 36.dp, borderBg = colors.surface)
+                                Spacer(Modifier.width(10.dp))
+                                Column {
+                                    Text(name, color = colors.textPrimary, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                                    Text(phone, color = colors.textSecondary, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { forwardTargetMsg = null }) {
+                    Text("إلغاء", color = colors.textSecondary)
+                }
+            }
+        )
+    }
+
+    // Beautiful Confirmation & Preview Dialog before sending ANY attachment or voice note
+    pendingAttachment?.let { pending ->
+        val kindTitle = when (pending.kind) {
+            MessageKind.IMAGE -> "تأكيد إرسال الصورة"
+            MessageKind.VIDEO -> "تأكيد إرسال الفيديو"
+            MessageKind.VOICE -> "معاينة وتأكيد التسجيل الصوتي"
+            MessageKind.FILE -> "تأكيد إرسال الملف"
+            MessageKind.TEXT -> "تأكيد الإرسال"
+        }
+        AlertDialog(
+            onDismissRequest = onCancelPendingAttachment,
+            containerColor = colors.surface,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Lock, contentDescription = null, tint = WaslGold, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(kindTitle, color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                }
+            },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (pending.previewBitmap != null) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Image(
+                                bitmap = pending.previewBitmap.asImageBitmap(),
+                                contentDescription = pending.displayName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 140.dp, max = 220.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                            )
+                            if (pending.kind == MessageKind.VIDEO) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(52.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.55f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Rounded.PlayArrow, null, tint = Color.White, modifier = Modifier.size(32.dp))
+                                }
+                            }
+                        }
+                    } else if (pending.kind == MessageKind.VOICE) {
+                        val isPreviewPlaying = playingVoiceMsgId == "__pending_voice__"
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = colors.bg,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                IconButton(
+                                    onClick = onPreviewPendingVoice,
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.primary)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isPreviewPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = "استماع",
+                                        tint = Color.White
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(pending.displayName, color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                    Text(
+                                        text = if (isPreviewPlaying) "جارٍ تشغيل المعاينة..." else "اضغط للاستماع قبل الإرسال",
+                                        color = colors.accent,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                                Icon(Icons.Rounded.GraphicEq, null, tint = colors.accent)
+                            }
+                        }
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = colors.bg,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(WaslGold.copy(alpha = 0.2f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Rounded.Description, null, tint = WaslGold, modifier = Modifier.size(24.dp))
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(pending.displayName, color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    if (pending.sizeLabel.isNotBlank()) {
+                                        Text(pending.sizeLabel, color = colors.textSecondary, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.primary.copy(alpha = 0.1f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            Text(
+                                text = "سيتم تشفيره وإرساله إلى: ${peerName.ifBlank { peerPhone }}",
+                                color = colors.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            if (pending.sizeLabel.isNotBlank() && pending.kind != MessageKind.FILE) {
+                                Text(
+                                    text = "${pending.displayName} • ${pending.sizeLabel}",
+                                    color = colors.textSecondary,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = onConfirmPendingAttachment,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = AcceptGreen)
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Send, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("تأكيد وإرسال", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onCancelPendingAttachment) {
+                    Text("إلغاء وحذف", color = RejectRed)
+                }
+            }
+        )
+    }
+
+    // Scheduled Message Dialog
+    if (showScheduleDialog && draft.trim().isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showScheduleDialog = false },
+            containerColor = colors.surface,
+            title = { Text("جدولة إرسال الرسالة", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("اختر وقت الإرسال التلقائي:", color = colors.textSecondary, fontSize = 12.sp)
+                    listOf(1 to "بعد دقيقة واحدة", 5 to "بعد 5 دقائق", 15 to "بعد 15 دقيقة", 60 to "بعد ساعة").forEach { (mins, label) ->
+                        MessageActionItem(Icons.Rounded.Schedule, label, colors.accent) {
+                            onScheduleMessage(draft.trim(), mins)
+                            draft = ""
+                            showScheduleDialog = false
+                            Toast.makeText(ctx, "تمت الجدولة ($label)", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showScheduleDialog = false }) {
+                    Text("إلغاء", color = colors.textSecondary)
+                }
+            }
+        )
+    }
+
+    // Full-Screen Pinch-to-Zoom Image Viewer + Save to Gallery
+    fullScreenBitmap?.let { bmp ->
+        var scale by remember { mutableFloatStateOf(1f) }
+        var offsetX by remember { mutableFloatStateOf(0f) }
+        var offsetY by remember { mutableFloatStateOf(0f) }
+        Dialog(
+            onDismissRequest = { fullScreenBitmap = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .pointerInput(Unit) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            scale = (scale * zoom).coerceIn(1f, 4f)
+                            if (scale > 1f) {
+                                offsetX += pan.x
+                                offsetY += pan.y
+                            } else {
+                                offsetX = 0f
+                                offsetY = 0f
+                            }
+                        }
+                    }
+            ) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = "عرض الصورة",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer(
+                            scaleX = scale,
+                            scaleY = scale,
+                            translationX = offsetX,
+                            translationY = offsetY
+                        )
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .padding(top = 36.dp, start = 14.dp, end = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    IconButton(
+                        onClick = { fullScreenBitmap = null },
+                        modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = "إغلاق", tint = Color.White)
+                    }
+                    IconButton(
+                        onClick = {
+                            val saved = ImageMediaHelper.saveBitmapToGallery(ctx, bmp)
+                            Toast.makeText(ctx, if (saved) "تم حفظ الصورة في المعرض" else "تعذّر الحفظ", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = "حفظ في المعرض", tint = Color.White)
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -663,16 +1228,41 @@ private fun WaslMessageBubble(
     message: DirectMessage,
     fontScale: Float,
     isPlayingVoice: Boolean,
+    voicePlaybackSpeed: Float,
+    voicePlaybackProgress: Float,
+    isUploading: Boolean,
+    uploadPercent: Int?,
     onLongPress: () -> Unit,
-    onTogglePlayVoice: () -> Unit
+    onSwipeReply: () -> Unit,
+    onOpenImageFullScreen: (Bitmap) -> Unit,
+    onTogglePlayVoice: () -> Unit,
+    onCycleVoiceSpeed: () -> Unit
 ) {
     val colors = LocalWaslColors.current
+    val ctx = LocalContext.current
     val timeText = remember(message.timestampMillis) {
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(message.timestampMillis))
     }
+    var dragOffsetX by remember(message.id) { mutableFloatStateOf(0f) }
 
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .offset { IntOffset(dragOffsetX.roundToInt(), 0) }
+            .pointerInput(message.id) {
+                detectHorizontalDragGestures(
+                    onDragEnd = {
+                        if (kotlin.math.abs(dragOffsetX) >= 42f) {
+                            onSwipeReply()
+                        }
+                        dragOffsetX = 0f
+                    },
+                    onDragCancel = { dragOffsetX = 0f },
+                    onHorizontalDrag = { _, dragAmount ->
+                        dragOffsetX = (dragOffsetX + dragAmount).coerceIn(-68f, 68f)
+                    }
+                )
+            },
         horizontalArrangement = if (message.isFromMe) Arrangement.End else Arrangement.Start
     ) {
         Column(horizontalAlignment = if (message.isFromMe) Alignment.End else Alignment.Start) {
@@ -687,7 +1277,13 @@ private fun WaslMessageBubble(
                 modifier = Modifier
                     .widthIn(min = 90.dp, max = 290.dp)
                     .combinedClickable(
-                        onClick = { if (message.kind == MessageKind.VOICE) onTogglePlayVoice() },
+                        onClick = {
+                            when (message.kind) {
+                                MessageKind.VOICE -> onTogglePlayVoice()
+                                MessageKind.FILE, MessageKind.VIDEO -> FileMediaHelper.openDocument(ctx, message.text)
+                                else -> {}
+                            }
+                        },
                         onLongClick = onLongPress
                     )
             ) {
@@ -722,6 +1318,109 @@ private fun WaslMessageBubble(
                             Text(text = message.text, color = colors.textPrimary, fontSize = (15f * fontScale).sp)
                         }
                         MessageKind.VOICE -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(vertical = 2.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.primary),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isPlayingVoice) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                            contentDescription = "تشغيل",
+                                            tint = Color.White
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "رسالة صوتية • ${message.durationSec}ث",
+                                            color = colors.textPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                        LinearProgressIndicator(
+                                            progress = { if (isPlayingVoice) voicePlaybackProgress else 0f },
+                                            modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(4.dp)),
+                                            color = colors.accent,
+                                            trackColor = colors.textSecondary.copy(alpha = 0.25f)
+                                        )
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = colors.primary.copy(alpha = 0.22f),
+                                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onCycleVoiceSpeed)
+                                    ) {
+                                        val speedLabel = when (voicePlaybackSpeed) {
+                                            1.5f -> "1.5x"
+                                            2.0f -> "2x"
+                                            else -> "1x"
+                                        }
+                                        Text(
+                                            text = speedLabel,
+                                            color = colors.accent,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        MessageKind.IMAGE -> {
+                            val bmp = remember(message.id) {
+                                ImageMediaHelper.decodeMediaToBitmap(ctx, message.id, message.text)
+                            }
+                            Box(contentAlignment = Alignment.Center) {
+                                if (bmp != null) {
+                                    Image(
+                                        bitmap = bmp.asImageBitmap(),
+                                        contentDescription = "صورة مشفّرة",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 120.dp, max = 230.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { onOpenImageFullScreen(bmp) }
+                                    )
+                                } else {
+                                    Text("🖼️ صورة مشفّرة", color = colors.textPrimary, fontSize = 14.sp)
+                                }
+                                if (isUploading) {
+                                    Box(
+                                        modifier = Modifier
+                                            .matchParentSize()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(Color.Black.copy(alpha = 0.52f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(30.dp),
+                                                strokeWidth = 3.dp,
+                                                color = Color.White
+                                            )
+                                            Spacer(Modifier.height(6.dp))
+                                            Text(
+                                                text = if (uploadPercent != null) "جارٍ الرفع $uploadPercent%" else "جارٍ الرفع...",
+                                                color = Color.White,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        MessageKind.VIDEO -> {
+                            val meta = remember(message.text) { FileMediaHelper.parseLocalRef(message.text) }
+                            val sizeLabel = remember(meta) { FileMediaHelper.formatSize(meta?.sizeBytes ?: 0L) }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -729,43 +1428,78 @@ private fun WaslMessageBubble(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(38.dp)
+                                        .size(44.dp)
                                         .clip(CircleShape)
-                                        .background(colors.primary),
+                                        .background(Color(0xFFA855F7).copy(alpha = 0.25f)),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(
-                                        imageVector = if (isPlayingVoice) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                        contentDescription = "تشغيل",
-                                        tint = Color.White
+                                    if (isUploading) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(22.dp),
+                                            strokeWidth = 2.5.dp,
+                                            color = Color(0xFFA855F7)
+                                        )
+                                    } else {
+                                        Icon(Icons.Rounded.PlayArrow, contentDescription = "تشغيل الفيديو", tint = Color(0xFFA855F7), modifier = Modifier.size(26.dp))
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = meta?.name ?: "مقطع فيديو مشفّر",
+                                        color = colors.textPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = if (isUploading) "جارٍ الرفع والتشفير..." else "${sizeLabel.ifBlank { "فيديو" }} • اضغط للتشغيل",
+                                        color = colors.accent,
+                                        fontSize = 11.sp
                                     )
                                 }
-                                Icon(Icons.Rounded.GraphicEq, null, tint = colors.accent, modifier = Modifier.size(28.dp))
-                                Text(
-                                    text = "رسالة صوتية • ${message.durationSec}ث",
-                                    color = colors.textPrimary,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
                             }
                         }
-                        MessageKind.IMAGE -> {
-                            val ctx = LocalContext.current
-                            val bmp = remember(message.id) {
-                                ImageMediaHelper.decodeMediaToBitmap(ctx, message.id, message.text)
-                            }
-                            if (bmp != null) {
-                                Image(
-                                    bitmap = bmp.asImageBitmap(),
-                                    contentDescription = "صورة مشفّرة",
-                                    contentScale = ContentScale.Crop,
+                        MessageKind.FILE -> {
+                            val meta = remember(message.text) { FileMediaHelper.parseLocalRef(message.text) }
+                            val sizeLabel = remember(meta) { FileMediaHelper.formatSize(meta?.sizeBytes ?: 0L) }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(vertical = 4.dp)
+                            ) {
+                                Box(
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 120.dp, max = 230.dp)
+                                        .size(40.dp)
                                         .clip(RoundedCornerShape(12.dp))
-                                )
-                            } else {
-                                Text("🖼️ صورة مشفّرة", color = colors.textPrimary, fontSize = 14.sp)
+                                        .background(WaslGold.copy(alpha = 0.2f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (isUploading) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(20.dp),
+                                            strokeWidth = 2.5.dp,
+                                            color = WaslGold
+                                        )
+                                    } else {
+                                        Icon(Icons.Rounded.Description, contentDescription = null, tint = WaslGold, modifier = Modifier.size(22.dp))
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = meta?.name ?: "ملف مشفّر",
+                                        color = colors.textPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = if (isUploading) "جارٍ الرفع..." else "${sizeLabel.ifBlank { "مستند" }} • اضغط للفتح",
+                                        color = colors.accent,
+                                        fontSize = 11.sp
+                                    )
+                                }
                             }
                         }
                     }
@@ -775,6 +1509,10 @@ private fun WaslMessageBubble(
                         modifier = Modifier.align(Alignment.End),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (message.isStarred) {
+                            Icon(Icons.Rounded.Star, null, tint = WaslGold, modifier = Modifier.size(12.dp))
+                            Spacer(Modifier.width(3.dp))
+                        }
                         if (message.expiresAtMillis != null) {
                             Icon(Icons.Rounded.Timer, null, tint = WaslGold, modifier = Modifier.size(11.dp))
                             Spacer(Modifier.width(3.dp))

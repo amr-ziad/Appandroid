@@ -1,5 +1,8 @@
 package com.example.webrtccall.model
 
+import android.graphics.Bitmap
+import android.net.Uri
+
 enum class CallType(val raw: String) {
     AUDIO("audio"),
     VIDEO("video");
@@ -97,6 +100,9 @@ data class RoomMessage(
     val senderPhone: String,
     val senderName: String,
     val text: String,
+    val kind: MessageKind = MessageKind.TEXT,
+    val mediaData: String? = null,
+    val fileName: String? = null,
     val pollQuestion: String? = null,
     val pollOptions: List<PollOptionItem> = emptyList(),
     val timestampMillis: Long = System.currentTimeMillis()
@@ -105,25 +111,61 @@ data class RoomMessage(
 data class ChatRoom(
     val id: String,
     val name: String,
+    val description: String = "",
     val isChannel: Boolean,
     val ownerPhone: String,
+    val admins: List<String> = emptyList(),
+    val members: List<String> = emptyList(),
     val memberCount: Int,
     val messages: List<RoomMessage> = emptyList()
+)
+
+data class GroupCallPeer(
+    val userId: String,
+    val name: String,
+    val isMuted: Boolean = false,
+    val isCameraOn: Boolean = false
+)
+
+data class GroupCallState(
+    val roomId: String,
+    val roomName: String,
+    val callType: CallType = CallType.AUDIO,
+    val peers: List<GroupCallPeer> = emptyList(),
+    val isMuted: Boolean = false,
+    val isCameraOn: Boolean = false,
+    val isSpeakerOn: Boolean = true,
+    val elapsedSeconds: Long = 0L
 )
 
 enum class MessageKind(val raw: String) {
     TEXT("text"),
     VOICE("voice"),
-    IMAGE("image");
+    IMAGE("image"),
+    VIDEO("video"),
+    FILE("file");
 
     companion object {
         fun fromRaw(value: String?): MessageKind = when (value?.lowercase()) {
             "voice" -> VOICE
             "image" -> IMAGE
+            "video" -> VIDEO
+            "file" -> FILE
             else -> TEXT
         }
     }
 }
+
+data class PendingAttachment(
+    val kind: MessageKind,
+    val displayName: String,
+    val sizeLabel: String = "",
+    val previewBitmap: Bitmap? = null,
+    val uri: Uri? = null,
+    val cameraBitmap: Bitmap? = null,
+    val voiceBase64: String? = null,
+    val voiceDurationSec: Int = 0
+)
 
 data class DirectMessage(
     val id: String,
@@ -135,6 +177,7 @@ data class DirectMessage(
     val replyToId: String? = null,
     val replyToPreview: String? = null,
     val isEdited: Boolean = false,
+    val isStarred: Boolean = false,
     val reaction: String? = null,
     val expiresAtMillis: Long? = null,
     val durationSec: Int = 0,
@@ -244,7 +287,15 @@ data class CallUiState(
     val selfDestructSeconds: Int = 0,
     val isRecordingVoice: Boolean = false,
     val playingVoiceMsgId: String? = null,
+    val voicePlaybackSpeed: Float = 1.0f,
+    val voicePlaybackProgress: Float = 0f,
+    val pendingAttachment: PendingAttachment? = null,
+    val uploadingMessageIds: Set<String> = emptySet(),
+    val uploadProgressMap: Map<String, Int> = emptyMap(),
+    val groupCall: GroupCallState? = null,
     val deviceContacts: List<OnlineUser> = emptyList(),
+    val savedUnjoinedContacts: List<OnlineUser> = emptyList(),
+    val isSyncingContacts: Boolean = false,
     val syncedPhonebookCount: Int = 0,
     val typingPeers: Set<String> = emptySet(),
     val callHistory: List<CallHistoryItem> = emptyList(),

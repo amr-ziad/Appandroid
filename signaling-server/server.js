@@ -219,7 +219,8 @@ const publicKeys = new Map(Object.entries(persisted.publicKeys || {})); // phone
 const blockedUsers = new Map(
   Object.entries(persisted.blockedUsers || {}).map(([k, arr]) => [k, new Set(Array.isArray(arr) ? arr : [])])
 );
-const rooms = new Map(Object.entries(persisted.rooms || {})); // roomId -> { id, name, isChannel, ownerPhone, members, messages }
+const rooms = new Map(Object.entries(persisted.rooms || {})); // roomId -> { id, name, description, isChannel, ownerPhone, admins, members, messages }
+const groupCalls = new Map(); // roomId -> Map<userId, { socketId, name, isMuted, isCameraOn, callType }>
 const userContactWatchers = new Map(); // userId -> Set<rawPhone>
 const userContactCoreWatchers = new Map(); // userId -> Set<coreKey> (prefix-agnostic matching)
 const coreKeyToPhones = new Map(); // coreKey (last 9 digits) -> Set<registeredPhone>
@@ -346,13 +347,25 @@ function emitUserRooms(userId, targetSocket) {
     .map((r) => ({
       id: r.id,
       name: r.name,
+      description: r.description || "",
       isChannel: Boolean(r.isChannel),
       ownerPhone: r.ownerPhone,
+      admins: Array.isArray(r.admins) ? r.admins : [r.ownerPhone],
+      members: Array.isArray(r.members) ? r.members : [],
       memberCount: r.members.length,
-      messages: (r.messages || []).slice(-50),
+      messages: (r.messages || []).slice(-60),
     }));
   if (targetSocket) {
     targetSocket.emit("rooms-list", userRooms);
+  }
+}
+
+function broadcastRoomUpdate(room) {
+  for (const [uid, info] of connectedUsers.entries()) {
+    if (room.isChannel || room.members.includes(uid)) {
+      const s = io.sockets.sockets.get(info.socketId);
+      if (s) emitUserRooms(uid, s);
+    }
   }
 }
 
@@ -486,7 +499,7 @@ app.post("/api/fcm/test", requireJwtRest, async (req, res) => {
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: { origin: "*" },
-  maxHttpBufferSize: 2 * 1024 * 1024, // 2MB for E2EE voice notes & compressed images
+  maxHttpBufferSize: 8 * 1024 * 1024, // 8MB for E2EE voice notes, documents & videos
   perMessageDeflate: { threshold: 1024 }, // Only compress payloads > 1KB to keep ICE/typing ultra-low-latency
   pingTimeout: 20000,
   pingInterval: 10000,
@@ -766,7 +779,7 @@ io.on("connection", (socket) => {
     }
   });
 
-  // --- Groups, Broadcast Channels & Polls (Strict Membership Enforcement — No IDOR) ---
+  // --- Groups, Broadcast Channels & Polls (Admin/Member Management + Media Support) ---
   socket.on("create-room", ({ name, isChannel, members }) => {
     const owner = socket.data.userId;
     if (!owner || !name || !allowSocketAction()) return;
@@ -775,28 +788,76 @@ io.on("connection", (socket) => {
     const room = {
       id,
       name: String(name).trim().slice(0, 60),
+      description: "",
       isChannel: Boolean(isChannel),
       ownerPhone: owner,
+      admins: [owner],
       members: Array.from(memberSet),
       messages: [],
     };
     rooms.set(id, room);
     saveStore();
+    broadcastRoomUpdate(room);
+  });
 
-    for (const [uid, info] of connectedUsers.entries()) {
-      if (room.isChannel || room.members.includes(uid)) {
-        const s = io.sockets.sockets.get(info.socketId);
-        if (s) emitUserRooms(uid, s);
-      }
+  socket.on("add-room-member", ({ roomId, memberPhone }) => {
+    const actor = socket.data.userId;
+    const room = rooms.get(roomId);
+    if (!actor || !room || !memberPhone) return;
+    const admins = Array.isArray(room.admins) ? room.admins : [room.ownerPhone];
+    if (room.ownerPhone !== actor && !admins.includes(actor)) return;
+    const resolved = resolveRegisteredPhone(memberPhone) || String(memberPhone).trim();
+    if (!room.members.includes(resolved)) {
+      room.members.push(resolved);
+      saveStore();
+      broadcastRoomUpdate(room);
     }
   });
 
-  socket.on("send-room-message", ({ roomId, id, text, pollQuestion, pollOptions }) => {
+  socket.on("remove-room-member", ({ roomId, memberPhone }) => {
+    const actor = socket.data.userId;
+    const room = rooms.get(roomId);
+    if (!actor || !room || !memberPhone) return;
+    const admins = Array.isArray(room.admins) ? room.admins : [room.ownerPhone];
+    if (room.ownerPhone !== actor && !admins.includes(actor)) return;
+    if (memberPhone === room.ownerPhone) return;
+    room.members = room.members.filter((m) => m !== memberPhone);
+    room.admins = admins.filter((a) => a !== memberPhone);
+    saveStore();
+    broadcastRoomUpdate(room);
+  });
+
+  socket.on("toggle-room-admin", ({ roomId, memberPhone }) => {
+    const actor = socket.data.userId;
+    const room = rooms.get(roomId);
+    if (!actor || !room || !memberPhone || room.ownerPhone !== actor) return;
+    const admins = new Set(Array.isArray(room.admins) ? room.admins : [room.ownerPhone]);
+    if (memberPhone === room.ownerPhone) return;
+    if (admins.has(memberPhone)) admins.delete(memberPhone);
+    else admins.add(memberPhone);
+    room.admins = Array.from(admins);
+    saveStore();
+    broadcastRoomUpdate(room);
+  });
+
+  socket.on("update-room-info", ({ roomId, name, description }) => {
+    const actor = socket.data.userId;
+    const room = rooms.get(roomId);
+    if (!actor || !room) return;
+    const admins = Array.isArray(room.admins) ? room.admins : [room.ownerPhone];
+    if (room.ownerPhone !== actor && !admins.includes(actor)) return;
+    if (name && String(name).trim()) room.name = String(name).trim().slice(0, 60);
+    if (description !== undefined) room.description = String(description).trim().slice(0, 180);
+    saveStore();
+    broadcastRoomUpdate(room);
+  });
+
+  socket.on("send-room-message", ({ roomId, id, text, kind, mediaData, fileName, pollQuestion, pollOptions }) => {
     const sender = socket.data.userId;
     const room = rooms.get(roomId);
     if (!sender || !room || !allowSocketAction()) return;
-    if (room.isChannel && room.ownerPhone !== sender) return;
-    // Fix IDOR: reject non-members from posting to private groups
+    const admins = Array.isArray(room.admins) ? room.admins : [room.ownerPhone];
+    if (room.isChannel && room.ownerPhone !== sender && !admins.includes(sender)) return;
     if (!room.isChannel && !room.members.includes(sender)) return;
     const senderName = connectedUsers.get(sender)?.name || sender;
     const msg = {
@@ -804,7 +865,10 @@ io.on("connection", (socket) => {
       roomId,
       senderPhone: sender,
       senderName,
+      kind: kind || "text",
       text: text ? String(text).slice(0, 4000) : "",
+      mediaData: mediaData ? String(mediaData).slice(0, 6500000) : null,
+      fileName: fileName ? String(fileName).slice(0, 140) : null,
       pollQuestion: pollQuestion ? String(pollQuestion).slice(0, 200) : null,
       pollOptions: Array.isArray(pollOptions)
         ? pollOptions.slice(0, 6).map((opt, idx) => ({ id: idx, label: String(opt), votes: [] }))
@@ -1034,6 +1098,94 @@ io.on("connection", (socket) => {
     }
   });
 
+  // --- WebRTC Multi-Peer Group Audio/Video Calls ---
+  socket.on("join-group-call", ({ roomId, callType }) => {
+    const userId = socket.data.userId;
+    if (!userId || !roomId) return;
+    const room = rooms.get(roomId);
+    if (room && !room.isChannel && !room.members.includes(userId)) return;
+
+    const participants = groupCalls.get(roomId) || new Map();
+    const myName = connectedUsers.get(userId)?.name || userProfiles.get(userId)?.name || userId;
+    const existingPeers = Array.from(participants.entries())
+      .filter(([uid]) => uid !== userId)
+      .map(([uid, p]) => ({ userId: uid, name: p.name, isMuted: p.isMuted, isCameraOn: p.isCameraOn }));
+
+    participants.set(userId, {
+      socketId: socket.id,
+      name: myName,
+      isMuted: false,
+      isCameraOn: callType === "video",
+      callType: callType || "audio",
+    });
+    groupCalls.set(roomId, participants);
+
+    socket.emit("group-call-peers", { roomId, peers: existingPeers });
+    for (const [uid, p] of participants.entries()) {
+      if (uid !== userId) {
+        io.to(p.socketId).emit("group-call-peer-joined", {
+          roomId,
+          userId,
+          name: myName,
+          isMuted: false,
+          isCameraOn: callType === "video",
+        });
+      }
+    }
+  });
+
+  socket.on("leave-group-call", ({ roomId }) => {
+    const userId = socket.data.userId;
+    if (!userId || !roomId) return;
+    const participants = groupCalls.get(roomId);
+    if (!participants) return;
+    participants.delete(userId);
+    for (const [, p] of participants.entries()) {
+      io.to(p.socketId).emit("group-call-peer-left", { roomId, userId });
+    }
+    if (participants.size === 0) groupCalls.delete(roomId);
+  });
+
+  socket.on("group-call-offer", ({ roomId, targetUserId, sdp }) => {
+    const fromUserId = socket.data.userId;
+    const target = groupCalls.get(roomId)?.get(targetUserId);
+    if (fromUserId && target) {
+      io.to(target.socketId).emit("group-call-offer", { roomId, fromUserId, sdp });
+    }
+  });
+
+  socket.on("group-call-answer", ({ roomId, targetUserId, sdp }) => {
+    const fromUserId = socket.data.userId;
+    const target = groupCalls.get(roomId)?.get(targetUserId);
+    if (fromUserId && target) {
+      io.to(target.socketId).emit("group-call-answer", { roomId, fromUserId, sdp });
+    }
+  });
+
+  socket.on("group-call-ice", ({ roomId, targetUserId, candidate }) => {
+    const fromUserId = socket.data.userId;
+    const target = groupCalls.get(roomId)?.get(targetUserId);
+    if (fromUserId && target) {
+      io.to(target.socketId).emit("group-call-ice", { roomId, fromUserId, candidate });
+    }
+  });
+
+  socket.on("group-call-media-state", ({ roomId, isMuted, isCameraOn }) => {
+    const userId = socket.data.userId;
+    const participants = groupCalls.get(roomId);
+    if (!userId || !participants) return;
+    const self = participants.get(userId);
+    if (self) {
+      self.isMuted = Boolean(isMuted);
+      self.isCameraOn = Boolean(isCameraOn);
+    }
+    for (const [uid, p] of participants.entries()) {
+      if (uid !== userId) {
+        io.to(p.socketId).emit("group-call-media-state", { roomId, userId, isMuted: Boolean(isMuted), isCameraOn: Boolean(isCameraOn) });
+      }
+    }
+  });
+
   socket.on("disconnect", () => {
     const userId = socket.data.userId;
     if (userId) {
@@ -1041,6 +1193,15 @@ io.on("connection", (socket) => {
       userProfiles.set(userId, { ...prev, lastSeen: Date.now() });
       saveStore();
       connectedUsers.delete(userId);
+      for (const [roomId, participants] of groupCalls.entries()) {
+        if (participants.has(userId)) {
+          participants.delete(userId);
+          for (const [, p] of participants.entries()) {
+            io.to(p.socketId).emit("group-call-peer-left", { roomId, userId });
+          }
+          if (participants.size === 0) groupCalls.delete(roomId);
+        }
+      }
       for (const [callId, call] of activeCalls.entries()) {
         if (call.callerId === userId || call.calleeId === userId) {
           const durationSec = call.connectedAt ? Math.round((Date.now() - call.connectedAt) / 1000) : 0;

@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.AlternateEmail
+import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -116,6 +117,8 @@ fun TelegramFullSettingsScreen(
     onClearCallHistory: () -> Unit,
     onForceReconnectSync: () -> Unit,
     onDismissStatus: () -> Unit,
+    onRequestExportBackup: (passphrase: String) -> Unit = {},
+    onRequestImportBackup: (passphrase: String) -> Unit = {},
     onPreviewVoiceUi: () -> Unit,
     onLogout: () -> Unit
 ) {
@@ -134,6 +137,7 @@ fun TelegramFullSettingsScreen(
     var showDevicesDialog by remember { mutableStateOf(false) }
     var showPinDialog by remember { mutableStateOf(false) }
     var showBlockedDialog by remember { mutableStateOf(false) }
+    var showBackupDialog by remember { mutableStateOf(false) }
     var pinDraft by remember { mutableStateOf("") }
 
     Column(
@@ -357,8 +361,8 @@ fun TelegramFullSettingsScreen(
             TelegramSettingsRow(
                 icon = Icons.Rounded.Key,
                 iconBg = WaslGold,
-                title = "قفل رمز المرور (PIN)",
-                subtitle = if (state.isAppLockEnabled) "مفعّل (PBKDF2 100k + حماية التخمين)" else "غير مفعّل",
+                title = "قفل رمز المرور (PIN + البصمة)",
+                subtitle = if (state.isAppLockEnabled) "مفعّل (PBKDF2 100k + فتح بالبصمة/الوجه)" else "غير مفعّل",
                 onClick = {
                     if (state.isAppLockEnabled) onSetAppPin(null)
                     else {
@@ -366,6 +370,14 @@ fun TelegramFullSettingsScreen(
                         showPinDialog = true
                     }
                 }
+            )
+            HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
+            TelegramSettingsRow(
+                icon = Icons.Rounded.Backup,
+                iconBg = Color(0xFF0EA5E9),
+                title = "النسخ الاحتياطي المشفّر (AES-256)",
+                subtitle = "تصدير أو استيراد المحادثات وجهات الاتصال بكلمة مرور",
+                onClick = { showBackupDialog = true }
             )
             HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
             TelegramSettingsRow(
@@ -388,16 +400,6 @@ fun TelegramFullSettingsScreen(
             )
         }
 
-        OutlinedButton(
-            onClick = onPreviewVoiceUi,
-            modifier = Modifier.fillMaxWidth().height(48.dp),
-            shape = RoundedCornerShape(14.dp)
-        ) {
-            Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = colors.accent)
-            Spacer(Modifier.width(8.dp))
-            Text("معاينة شاشة المكالمة الصوتية", color = colors.accent)
-        }
-
         Button(
             onClick = onLogout,
             modifier = Modifier.fillMaxWidth().height(48.dp),
@@ -410,6 +412,78 @@ fun TelegramFullSettingsScreen(
         }
 
         Spacer(Modifier.height(10.dp))
+    }
+
+    // --- Encrypted Backup & Restore Dialog ---
+    if (showBackupDialog) {
+        var backupPass by remember { mutableStateOf("") }
+        var backupErr by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showBackupDialog = false },
+            containerColor = colors.surface,
+            title = { Text("النسخ الاحتياطي المشفّر", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "يتم تشفير جميع محادثاتك وجهات اتصالك وسجل مكالماتك محليًا بـ AES-256-GCM قبل حفظ الملف.",
+                        color = colors.textSecondary,
+                        fontSize = 12.sp
+                    )
+                    OutlinedTextField(
+                        value = backupPass,
+                        onValueChange = {
+                            backupPass = it
+                            backupErr = null
+                        },
+                        label = { Text("كلمة مرور التشفير (6 أحرف فأكثر)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    backupErr?.let { err ->
+                        Text(err, color = RejectRed, fontSize = 12.sp)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                if (backupPass.length < 6) {
+                                    backupErr = "أدخل كلمة مرور من 6 أحرف على الأقل"
+                                } else {
+                                    showBackupDialog = false
+                                    onRequestExportBackup(backupPass)
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                        ) {
+                            Text("تصدير نسخة", color = Color.White, fontSize = 12.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                if (backupPass.isBlank()) {
+                                    backupErr = "أدخل كلمة مرور النسخة لاستعادتها"
+                                } else {
+                                    showBackupDialog = false
+                                    onRequestImportBackup(backupPass)
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("استيراد نسخة", color = colors.accent, fontSize = 12.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showBackupDialog = false }) {
+                    Text("إغلاق", color = colors.textSecondary)
+                }
+            }
+        )
     }
 
     // --- Dialog 1: Multi-Photo Profile Gallery (Upload, Choose Active, Delete) ---
