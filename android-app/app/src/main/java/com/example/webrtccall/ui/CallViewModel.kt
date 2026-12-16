@@ -29,6 +29,9 @@ import com.example.webrtccall.model.NetworkQuality
 import com.example.webrtccall.model.OnlineUser
 import com.example.webrtccall.model.PrivacyVisibility
 import com.example.webrtccall.model.ProfilePhotoItem
+import com.example.webrtccall.model.StorageUsageStats
+import java.io.File
+import java.security.MessageDigest
 import com.example.webrtccall.service.AppConnectionManager
 import com.example.webrtccall.service.CallActionBus
 import com.example.webrtccall.service.CallActionEvent
@@ -85,6 +88,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             callVisibility = storage.getCallVisibility(),
             notificationsEnabled = storage.isNotificationsEnabled(),
             chatFontScale = storage.getChatFontScale(),
+            deviceKeyFingerprint = computeShortKeyFingerprint(crypto.getDevicePublicKeyBase64()),
             isRegistered = storage.isLoggedIn(),
             isBackgroundServiceRunning = CallBackgroundService.isRunning,
             isDarkTheme = storage.isDarkTheme(),
@@ -579,13 +583,16 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openChat(peerPhone: String, peerName: String) {
-        val norm = CallStorage.normalizePhone(peerPhone)
-        if (norm.isBlank()) return
-        val resolvedName = peerName.trim().ifBlank {
-            _uiState.value.onlineUsers.firstOrNull { CallStorage.normalizePhone(it.userId) == norm }?.name ?: norm
-        }
+        val rawNorm = CallStorage.normalizePhone(peerPhone)
+        if (rawNorm.isBlank()) return
+        val matchedOnline = _uiState.value.onlineUsers.firstOrNull { CallStorage.phonesMatch(it.userId, rawNorm) }
+        val norm = matchedOnline?.let { CallStorage.normalizePhone(it.userId) } ?: rawNorm
+        val resolvedName = peerName.trim().takeIf { it.isNotBlank() && it != peerPhone }
+            ?: matchedOnline?.name
+            ?: CallStorage.findSavedContactName(norm, storage.getSavedContactsMap())
+            ?: norm
         AppConnectionManager.activeChatPeerPhone = norm
-        if (norm != CallStorage.normalizePhone(_uiState.value.localUserId)) {
+        if (!CallStorage.phonesMatch(norm, _uiState.value.localUserId)) {
             storage.addSavedContact(norm, resolvedName)
             AppConnectionManager.sendSyncContacts(listOf(norm))
         }
@@ -831,16 +838,27 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addContactByPhone(rawPhone: String, rawName: String) {
         val norm = CallStorage.normalizePhone(rawPhone)
-        if (norm.length < 7) return
+        val core = CallStorage.phoneCoreKey(norm)
+        if (core.length < 7) {
+            _uiState.update { it.copy(statusMessage = "يرجى إدخال رقم جوال صحيح (7 أرقام على الأقل)") }
+            return
+        }
+        if (CallStorage.phonesMatch(norm, storage.getUserId())) {
+            _uiState.update { it.copy(statusMessage = "هذا رقمك الشخصي بالفعل") }
+            return
+        }
         val name = rawName.trim().ifBlank { norm }
         storage.addSavedContact(norm, name)
         AppConnectionManager.sendSyncContacts(storage.getAllKnownPeerPhones())
+        _uiState.update { it.copy(statusMessage = "تمت إضافة $name وجارٍ فحص انضمامه إلى وَصل (بغض النظر عن المقدمة)...") }
     }
 
     fun syncDeviceContacts() {
         viewModelScope.launch(Dispatchers.IO) {
+            val myPhone = storage.getUserId()
             val phoneMap = runCatching {
                 val map = linkedMapOf<String, String>()
+                val seenCores = hashSetOf<String>()
                 val cursor = appContext.contentResolver.query(
                     ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
                     arrayOf(
@@ -857,8 +875,9 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                     while (c.moveToNext() && map.size < 400) {
                         val name = c.getString(nameIdx).orEmpty().trim()
                         val phone = CallStorage.normalizePhone(c.getString(numIdx).orEmpty())
-                        if (phone.length >= 7 && phone != storage.getUserId()) {
-                            map.putIfAbsent(phone, name.ifBlank { phone })
+                        val core = CallStorage.phoneCoreKey(phone)
+                        if (core.length >= 7 && !CallStorage.phonesMatch(phone, myPhone) && seenCores.add(core)) {
+                            map[phone] = name.ifBlank { phone }
                         }
                     }
                 }
@@ -1013,9 +1032,82 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearTempCache() {
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { appContext.cacheDir.listFiles()?.forEach { it.delete() } }
+            runCatching { appContext.cacheDir.listFiles()?.forEach { it.deleteRecursively() } }
+            refreshStorageStats()
             _uiState.update { it.copy(statusMessage = "تم مسح الكاش المؤقت بنجاح") }
         }
+    }
+
+    fun clearLocalMediaFiles() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val mediaDir = File(appContext.filesDir, "wasl_media")
+                val profileRefs = storage.loadProfilePhotos().map { it.storedRef.removePrefix("FILE:") }.toSet()
+                mediaDir.listFiles()?.forEach { f ->
+                    val nameNoExt = f.nameWithoutExtension
+                    if (nameNoExt !in profileRefs) {
+                        f.delete()
+                    }
+                }
+            }
+            refreshStorageStats()
+            _uiState.update { it.copy(statusMessage = "تم مسح ملفات الوسائط المحلية بنجاح") }
+        }
+    }
+
+    fun refreshStorageStats() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val msgsCount = storage.loadAllMessages().size
+            val mediaDir = File(appContext.filesDir, "wasl_media")
+            val mediaFiles = mediaDir.listFiles()?.toList().orEmpty()
+            val mediaBytes = mediaFiles.sumOf { it.length() }
+            val cacheBytes = appContext.cacheDir.listFiles()?.sumOf { it.length() } ?: 0L
+            _uiState.update {
+                it.copy(
+                    storageStats = StorageUsageStats(
+                        messagesCount = msgsCount,
+                        mediaFilesCount = mediaFiles.size,
+                        mediaSizeBytes = mediaBytes,
+                        cacheSizeBytes = cacheBytes
+                    )
+                )
+            }
+        }
+    }
+
+    fun changePhoneNumber(newRawPhone: String): Boolean {
+        val cleanPhone = CallStorage.normalizePhone(newRawPhone)
+        if (cleanPhone.length < 7) {
+            _uiState.update { it.copy(statusMessage = "يرجى إدخال رقم جوال صحيح مع المقدمة") }
+            return false
+        }
+        val currentName = storage.getUserName().ifBlank { cleanPhone }
+        storage.saveSession(cleanPhone, currentName)
+        _uiState.update {
+            it.copy(
+                localUserId = cleanPhone,
+                statusMessage = "تم تغيير رقم الجوال إلى $cleanPhone وإعادة الاتصال"
+            )
+        }
+        startAlwaysOnSession(forceReconnect = true)
+        return true
+    }
+
+    fun forceReconnectSync() {
+        startAlwaysOnSession(forceReconnect = true)
+        _uiState.update { it.copy(statusMessage = "جارٍ إعادة المزامنة مع خادم وَصل...") }
+    }
+
+    fun clearStatusMessage() {
+        _uiState.update { it.copy(statusMessage = null) }
+    }
+
+    private fun computeShortKeyFingerprint(pubKeyBase64: String): String {
+        if (pubKeyBase64.isBlank()) return "غير مهيّأ"
+        return runCatching {
+            val hash = MessageDigest.getInstance("SHA-256").digest(pubKeyBase64.toByteArray())
+            hash.take(8).joinToString(":") { "%02X".format(it) }
+        }.getOrDefault("ECDH-P256")
     }
 
     fun onChatTextTyping(hasText: Boolean) {
@@ -1053,7 +1145,12 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
     fun startOutgoingCall(target: OnlineUser, callType: CallType) {
         val state = _uiState.value
         val callId = UUID.randomUUID().toString()
-        val targetPhone = CallStorage.normalizePhone(target.userId)
+        val rawNorm = CallStorage.normalizePhone(target.userId)
+        val matchedOnline = state.onlineUsers.firstOrNull { CallStorage.phonesMatch(it.userId, rawNorm) }
+        val targetPhone = matchedOnline?.let { CallStorage.normalizePhone(it.userId) } ?: rawNorm
+        val targetDisplayName = target.name.takeIf { it.isNotBlank() && it != target.userId }
+            ?: matchedOnline?.name
+            ?: targetPhone
         isDemoCall = false
         isCallerSide = true
         currentCallDirection = CallDirection.OUTGOING
@@ -1070,7 +1167,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 phase = CallPhase.OUTGOING_RINGING,
                 callId = callId,
                 remoteUserId = targetPhone,
-                remoteUserName = target.name.ifBlank { targetPhone },
+                remoteUserName = targetDisplayName,
                 callType = callType,
                 isMuted = false,
                 isSpeakerOn = initialRoute == AudioOutputRoute.SPEAKER,

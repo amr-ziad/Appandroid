@@ -319,6 +319,9 @@ class MainActivity : ComponentActivity() {
                             onUpdateProfileInfo = { name, username, bio ->
                                 viewModel.updateProfileInfo(name, username, bio)
                             },
+                            onChangePhoneNumber = { newPhone ->
+                                viewModel.changePhoneNumber(newPhone)
+                            },
                             onSetPhotoVisibility = { v ->
                                 viewModel.setPhotoVisibility(v)
                             },
@@ -337,8 +340,20 @@ class MainActivity : ComponentActivity() {
                             onSetFontScale = { scale ->
                                 viewModel.setChatFontScale(scale)
                             },
+                            onRefreshStorageStats = {
+                                viewModel.refreshStorageStats()
+                            },
                             onClearCache = {
                                 viewModel.clearTempCache()
+                            },
+                            onClearLocalMedia = {
+                                viewModel.clearLocalMediaFiles()
+                            },
+                            onForceReconnectSync = {
+                                viewModel.forceReconnectSync()
+                            },
+                            onDismissStatus = {
+                                viewModel.clearStatusMessage()
                             },
                             onPreviewVoiceUi = {
                                 viewModel.launchVoiceUiDemo()

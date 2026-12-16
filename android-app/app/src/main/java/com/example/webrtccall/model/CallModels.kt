@@ -193,6 +193,13 @@ data class IncomingCallInfo(
     val callType: CallType
 )
 
+data class StorageUsageStats(
+    val messagesCount: Int = 0,
+    val mediaFilesCount: Int = 0,
+    val mediaSizeBytes: Long = 0L,
+    val cacheSizeBytes: Long = 0L
+)
+
 data class CallUiState(
     val localUserId: String = "",
     val localUserName: String = "",
@@ -206,6 +213,8 @@ data class CallUiState(
     val callVisibility: PrivacyVisibility = PrivacyVisibility.EVERYONE,
     val notificationsEnabled: Boolean = true,
     val chatFontScale: Float = 1.0f,
+    val storageStats: StorageUsageStats = StorageUsageStats(),
+    val deviceKeyFingerprint: String = "",
     val isRegistered: Boolean = false,
     val isSocketConnected: Boolean = false,
     val internetStatus: InternetStatus = InternetStatus.CONNECTING,

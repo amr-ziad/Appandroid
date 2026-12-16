@@ -13,6 +13,7 @@ deploy/hetzner/secrets/
 android-app/.gradle/
 android-app/.idea/
 android-app/local.properties
+android-app/keystore.properties
 android-app/build/
 android-app/app/build/
 android-app/app/google-services.json

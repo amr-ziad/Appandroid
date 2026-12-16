@@ -1,5 +1,6 @@
 package com.example.webrtccall.ui.screens
 
+import android.os.Build
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -97,6 +98,7 @@ fun TelegramFullSettingsScreen(
     onSelectActivePhoto: (String) -> Unit,
     onDeleteProfilePhoto: (String) -> Unit,
     onUpdateProfileInfo: (name: String, username: String, bio: String) -> Unit,
+    onChangePhoneNumber: (String) -> Boolean,
     onSetPhotoVisibility: (PrivacyVisibility) -> Unit,
     onSetLastSeenVisibility: (PrivacyVisibility) -> Unit,
     onSetPhoneVisibility: (PrivacyVisibility) -> Unit,
@@ -108,7 +110,12 @@ fun TelegramFullSettingsScreen(
     onToggleScreenshotBlocked: () -> Unit,
     onSetAppPin: (String?) -> Unit,
     onUnblockUser: (String) -> Unit,
+    onRefreshStorageStats: () -> Unit,
     onClearCache: () -> Unit,
+    onClearLocalMedia: () -> Unit,
+    onClearCallHistory: () -> Unit,
+    onForceReconnectSync: () -> Unit,
+    onDismissStatus: () -> Unit,
     onPreviewVoiceUi: () -> Unit,
     onLogout: () -> Unit
 ) {
@@ -119,9 +126,12 @@ fun TelegramFullSettingsScreen(
     }
 
     var showEditProfileDialog by remember { mutableStateOf(false) }
+    var showChangePhoneDialog by remember { mutableStateOf(false) }
     var showPhotoGalleryDialog by remember { mutableStateOf(false) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
     var showChatSettingsDialog by remember { mutableStateOf(false) }
+    var showStorageDialog by remember { mutableStateOf(false) }
+    var showDevicesDialog by remember { mutableStateOf(false) }
     var showPinDialog by remember { mutableStateOf(false) }
     var showBlockedDialog by remember { mutableStateOf(false) }
     var pinDraft by remember { mutableStateOf("") }
@@ -133,6 +143,26 @@ fun TelegramFullSettingsScreen(
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Live confirmation feedback banner
+        state.statusMessage?.let { msg ->
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = AcceptGreen.copy(alpha = 0.16f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onDismissStatus)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(msg, color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    Text("إخفاء", color = colors.accent, fontSize = 11.sp)
+                }
+            }
+        }
+
         // 1. Telegram-Style Profile Header with Floating Camera Button
         Card(
             colors = CardDefaults.cardColors(containerColor = Color.Transparent),
@@ -252,8 +282,8 @@ fun TelegramFullSettingsScreen(
                 icon = Icons.Rounded.Phone,
                 iconBg = Color(0xFF10B981),
                 title = state.localUserId,
-                subtitle = "رقم الجوال (اضغط لتغيير من يراه)",
-                onClick = { showPrivacyDialog = true }
+                subtitle = "اضغط لتغيير رقم الجوال",
+                onClick = { showChangePhoneDialog = true }
             )
             HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
             TelegramSettingsRow(
@@ -306,16 +336,19 @@ fun TelegramFullSettingsScreen(
                 icon = Icons.Rounded.Storage,
                 iconBg = Color(0xFF22C55E),
                 title = "البيانات والتخزين",
-                subtitle = "مسح الملفات المؤقتة والكاش",
-                onClick = onClearCache
+                subtitle = "إدارة الوسائط والكاش وسجل المكالمات",
+                onClick = {
+                    onRefreshStorageStats()
+                    showStorageDialog = true
+                }
             )
             HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
             TelegramSettingsRow(
                 icon = Icons.Rounded.Devices,
                 iconBg = Color(0xFFF59E0B),
                 title = "الأجهزة وحالة التشفير",
-                subtitle = "AndroidKeyStore • ECDH P-256 + AES-256-GCM",
-                onClick = onPreviewVoiceUi
+                subtitle = "${Build.MANUFACTURER} ${Build.MODEL} • Keystore نشط",
+                onClick = { showDevicesDialog = true }
             )
         }
 
@@ -615,6 +648,146 @@ fun TelegramFullSettingsScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showBlockedDialog = false }) {
+                    Text("إغلاق", color = colors.accent)
+                }
+            }
+        )
+    }
+
+    // --- Dialog 7: Change Phone Number ---
+    if (showChangePhoneDialog) {
+        var newPhoneDraft by remember { mutableStateOf(state.localUserId) }
+        AlertDialog(
+            onDismissRequest = { showChangePhoneDialog = false },
+            containerColor = colors.surface,
+            title = { Text("تغيير رقم الجوال", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "أدخل رقم الجوال الجديد مع المقدمة الدولية. سيتم إعادة تسجيل جلستك وتحديث مفتاح التشفير تلقائيًا.",
+                        color = colors.textSecondary,
+                        fontSize = 12.sp
+                    )
+                    OutlinedTextField(
+                        value = newPhoneDraft,
+                        onValueChange = { newPhoneDraft = it },
+                        label = { Text("رقم الجوال الجديد") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (onChangePhoneNumber(newPhoneDraft)) {
+                            showChangePhoneDialog = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                ) {
+                    Text("تحديث الرقم", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showChangePhoneDialog = false }) {
+                    Text("إلغاء", color = colors.textSecondary)
+                }
+            }
+        )
+    }
+
+    // --- Dialog 8: Data & Storage Manager ---
+    if (showStorageDialog) {
+        val st = state.storageStats
+        fun formatBytes(bytes: Long): String = when {
+            bytes >= 1024 * 1024 -> String.format("%.2f MB", bytes / (1024f * 1024f))
+            bytes >= 1024 -> "${bytes / 1024} KB"
+            else -> "$bytes B"
+        }
+
+        AlertDialog(
+            onDismissRequest = { showStorageDialog = false },
+            containerColor = colors.surface,
+            title = { Text("البيانات والتخزين", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(shape = RoundedCornerShape(14.dp), color = colors.bg, modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("عدد الرسائل المحفوظة: ${st.messagesCount}", color = colors.textPrimary, fontSize = 13.sp)
+                            Text("ملفات الوسائط المشفّرة: ${st.mediaFilesCount} (${formatBytes(st.mediaSizeBytes)})", color = colors.textPrimary, fontSize = 13.sp)
+                            Text("الكاش المؤقت: ${formatBytes(st.cacheSizeBytes)}", color = colors.accent, fontSize = 13.sp)
+                        }
+                    }
+
+                    Button(
+                        onClick = onClearCache,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                    ) {
+                        Text("مسح الكاش المؤقت", color = Color.White)
+                    }
+
+                    OutlinedButton(
+                        onClick = onClearLocalMedia,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("مسح وسائط المحادثات المحلية", color = WaslGold)
+                    }
+
+                    OutlinedButton(
+                        onClick = onClearCallHistory,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("مسح سجل المكالمات", color = RejectRed)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showStorageDialog = false }) {
+                    Text("إغلاق", color = colors.accent)
+                }
+            }
+        )
+    }
+
+    // --- Dialog 9: Active Device & Encryption Status ---
+    if (showDevicesDialog) {
+        AlertDialog(
+            onDismissRequest = { showDevicesDialog = false },
+            containerColor = colors.surface,
+            title = { Text("الجهاز النشط والأمان", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(shape = RoundedCornerShape(14.dp), color = colors.bg, modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("الجهاز: ${Build.MANUFACTURER} ${Build.MODEL}", color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text("النظام: Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})", color = colors.textSecondary, fontSize = 12.sp)
+                            Text("حالة الاتصال: ${state.internetStatus.labelAr} ${state.serverPingMs?.let { "(${it}ms)" }.orEmpty()}", color = AcceptGreen, fontSize = 12.sp)
+                            Text("الخدمة الخلفية: ${if (state.isBackgroundServiceRunning) "نشطة 24/7" else "متوقفة"}", color = colors.textPrimary, fontSize = 12.sp)
+                            Text("بصمة مفتاح الجهاز (SHA-256):", color = WaslGold, fontSize = 11.sp)
+                            Text(state.deviceKeyFingerprint, color = colors.textPrimary, fontSize = 11.sp)
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            onForceReconnectSync()
+                            showDevicesDialog = false
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                    ) {
+                        Text("إعادة مزامنة الاتصال الآن", color = Color.White)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDevicesDialog = false }) {
                     Text("إغلاق", color = colors.accent)
                 }
             }

@@ -220,14 +220,61 @@ const blockedUsers = new Map(
   Object.entries(persisted.blockedUsers || {}).map(([k, arr]) => [k, new Set(Array.isArray(arr) ? arr : [])])
 );
 const rooms = new Map(Object.entries(persisted.rooms || {})); // roomId -> { id, name, isChannel, ownerPhone, members, messages }
-const userContactWatchers = new Map(); // userId -> Set<phone> (only contacts this user synced/added)
+const userContactWatchers = new Map(); // userId -> Set<rawPhone>
+const userContactCoreWatchers = new Map(); // userId -> Set<coreKey> (prefix-agnostic matching)
+const coreKeyToPhones = new Map(); // coreKey (last 9 digits) -> Set<registeredPhone>
+
+function toAsciiDigits(raw) {
+  return String(raw || "")
+    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06F0))
+    .replace(/\D/g, "");
+}
+
+// Prefix-agnostic core key: strips country codes (+970/+972/00...) & leading zeros, compares last 9 digits
+function phoneCoreKey(raw) {
+  let digits = toAsciiDigits(raw);
+  if (digits.startsWith("00")) digits = digits.slice(2);
+  digits = digits.replace(/^0+/, "");
+  if (digits.length > 9) return digits.slice(-9);
+  return digits;
+}
+
+function indexRegisteredPhone(phone) {
+  const core = phoneCoreKey(phone);
+  if (core.length < 7) return;
+  const set = coreKeyToPhones.get(core) || new Set();
+  set.add(phone);
+  coreKeyToPhones.set(core, set);
+}
+
+for (const phone of userProfiles.keys()) {
+  indexRegisteredPhone(phone);
+}
+
+function resolveRegisteredPhone(rawPhone) {
+  const clean = String(rawPhone || "").trim();
+  if (!clean) return null;
+  if (connectedUsers.has(clean) || userProfiles.has(clean)) return clean;
+  const core = phoneCoreKey(clean);
+  if (core.length < 7) return null;
+  const candidates = coreKeyToPhones.get(core);
+  if (!candidates || candidates.size === 0) return null;
+  for (const candidate of candidates) {
+    if (connectedUsers.has(candidate)) return candidate;
+  }
+  return candidates.values().next().value || null;
+}
 
 function canViewerSeeSetting(ownerPhone, viewerPhone, visibility) {
   if (ownerPhone === viewerPhone) return true;
   if (visibility === "nobody") return false;
   if (visibility === "contacts") {
     const ownerContacts = userContactWatchers.get(ownerPhone);
-    return Boolean(ownerContacts && ownerContacts.has(viewerPhone));
+    if (ownerContacts && ownerContacts.has(viewerPhone)) return true;
+    const ownerCores = userContactCoreWatchers.get(ownerPhone);
+    const viewerCore = phoneCoreKey(viewerPhone);
+    return Boolean(ownerCores && viewerCore.length >= 7 && ownerCores.has(viewerCore));
   }
   return true; // "everyone"
 }
@@ -261,21 +308,30 @@ function sendScopedContactsTo(userId, targetSocket) {
     targetSocket.emit("contacts-presence", []);
     return;
   }
+  const myCore = phoneCoreKey(userId);
+  const seen = new Set();
   const matched = [];
-  for (const phone of watched) {
-    if (phone === userId) continue;
-    const item = buildContactPresence(phone, null, userId);
+  for (const rawPhone of watched) {
+    const resolved = resolveRegisteredPhone(rawPhone);
+    if (!resolved || resolved === userId || seen.has(resolved)) continue;
+    if (myCore.length >= 7 && phoneCoreKey(resolved) === myCore) continue;
+    seen.add(resolved);
+    const item = buildContactPresence(resolved, null, userId);
     if (item) matched.push(item);
   }
   targetSocket.emit("contacts-presence", matched);
 }
 
-// Privacy-first presence broadcast: notifies ONLY users who have `changedUserId` in their contacts!
+// Privacy-first presence broadcast: notifies ONLY users who have `changedUserId` in their contacts (prefix-agnostic)!
 function notifyWatchersOfPresence(changedUserId) {
+  const changedCore = phoneCoreKey(changedUserId);
   for (const [watcherId, watcherInfo] of connectedUsers.entries()) {
     if (watcherId === changedUserId) continue;
     const watched = userContactWatchers.get(watcherId);
-    if (watched && watched.has(changedUserId)) {
+    const watchedCores = userContactCoreWatchers.get(watcherId);
+    const matchesExact = Boolean(watched && watched.has(changedUserId));
+    const matchesCore = Boolean(watchedCores && changedCore.length >= 7 && watchedCores.has(changedCore));
+    if (matchesExact || matchesCore) {
       const presence = buildContactPresence(changedUserId, null, watcherId);
       if (presence) {
         io.to(watcherInfo.socketId).emit("presence-update", presence);
@@ -347,10 +403,11 @@ function requireJwtRest(req, res, next) {
 }
 
 app.get("/api/keys/:phone", requireJwtRest, (req, res) => {
-  const phone = decodeURIComponent(req.params.phone || "");
-  const pubKey = publicKeys.get(phone) || null;
+  const rawPhone = decodeURIComponent(req.params.phone || "");
+  const resolved = resolveRegisteredPhone(rawPhone) || rawPhone;
+  const pubKey = publicKeys.get(resolved) || publicKeys.get(rawPhone) || null;
   if (!pubKey) return res.status(404).json({ ok: false, publicKey: null });
-  res.json({ ok: true, phone, publicKey: pubKey });
+  res.json({ ok: true, phone: resolved, publicKey: pubKey });
 });
 
 app.get("/ice-servers", requireJwtRest, (req, res) => {
@@ -546,7 +603,9 @@ io.on("connection", (socket) => {
       name: displayName,
       inCall: false,
     });
-    userProfiles.set(userId, { name: displayName, lastSeen: Date.now() });
+    const prevProfile = userProfiles.get(userId) || {};
+    userProfiles.set(userId, { ...prevProfile, name: displayName, lastSeen: Date.now() });
+    indexRegisteredPhone(userId);
     if (fcmToken) {
       fcmTokens.set(userId, fcmToken);
     }
@@ -593,16 +652,23 @@ io.on("connection", (socket) => {
     notifyWatchersOfPresence(userId);
   });
 
-  // Privacy-first Contact Sync: intersects submitted phone numbers with registered Wasl users ONLY
+  // Privacy-first Contact Sync: intersects submitted phone numbers with registered Wasl users (prefix-agnostic!)
   socket.on("sync-contacts", ({ phones }) => {
     const userId = socket.data.userId;
     if (!userId || !Array.isArray(phones) || !allowSocketAction()) return;
+    const myCore = phoneCoreKey(userId);
     const cleanSet = userContactWatchers.get(userId) || new Set();
+    const coreSet = userContactCoreWatchers.get(userId) || new Set();
     for (const raw of phones.slice(0, 500)) {
       const p = String(raw || "").trim();
-      if (p && p !== userId) cleanSet.add(p);
+      const core = phoneCoreKey(p);
+      if (p && p !== userId && !(myCore.length >= 7 && core === myCore)) {
+        cleanSet.add(p);
+        if (core.length >= 7) coreSet.add(core);
+      }
     }
     userContactWatchers.set(userId, cleanSet);
+    userContactCoreWatchers.set(userId, coreSet);
     sendScopedContactsTo(userId, socket);
   });
 
@@ -629,7 +695,8 @@ io.on("connection", (socket) => {
   socket.on("send-message", async ({ id, toUserId, text, timestamp, kind, replyToId, replyToPreview, expiresAt, durationSec }) => {
     const fromUserId = socket.data.userId;
     if (!fromUserId || !toUserId || !text || !allowSocketAction()) return;
-    if (isBlockedBy(toUserId, fromUserId)) return;
+    const resolvedTo = resolveRegisteredPhone(toUserId) || toUserId;
+    if (isBlockedBy(resolvedTo, fromUserId)) return;
 
     const fromName = connectedUsers.get(fromUserId)?.name || fromUserId;
     const msg = {
@@ -637,7 +704,7 @@ io.on("connection", (socket) => {
       fromUserId,
       fromName,
       senderPublicKey: publicKeys.get(fromUserId) || null,
-      toUserId,
+      toUserId: resolvedTo,
       kind: kind || "text",
       text: String(text).slice(0, 1500000),
       replyToId: replyToId || null,
@@ -647,19 +714,19 @@ io.on("connection", (socket) => {
       timestamp: timestamp || Date.now(),
     };
 
-    const recipient = connectedUsers.get(toUserId);
+    const recipient = connectedUsers.get(resolvedTo);
     if (recipient) {
       io.to(recipient.socketId).emit("chat-message", msg);
-      socket.emit("message-delivered", { id: msg.id, toUserId });
+      socket.emit("message-delivered", { id: msg.id, toUserId: resolvedTo });
     } else {
-      const queue = offlineMessages.get(toUserId) || [];
+      const queue = offlineMessages.get(resolvedTo) || [];
       queue.push(msg);
       if (queue.length > 100) queue.shift();
-      offlineMessages.set(toUserId, queue);
+      offlineMessages.set(resolvedTo, queue);
       saveStore();
-      await sendChatMessagePush(toUserId, {
+      await sendChatMessagePush(resolvedTo, {
         ...msg,
-        text: msg.text.startsWith("WASL_E2EE_V1:") ? "رسالة مشفّرة جديدة" : msg.text,
+        text: msg.text.startsWith("WASL_E2EE_V") ? "رسالة مشفّرة جديدة" : msg.text,
       });
     }
   });
@@ -815,23 +882,24 @@ io.on("connection", (socket) => {
 
   socket.on("call-user", async ({ callId, callerId, callerName, calleeId, callType }) => {
     if (!socket.data.userId || socket.data.userId !== callerId) return;
-    const calleeProfile = userProfiles.get(calleeId);
+    const resolvedCalleeId = resolveRegisteredPhone(calleeId) || calleeId;
+    const calleeProfile = userProfiles.get(resolvedCalleeId);
     const callVis = calleeProfile?.callVisibility || "everyone";
-    if (isBlockedBy(calleeId, callerId) || !canViewerSeeSetting(calleeId, callerId, callVis)) {
-      socket.emit("call-unavailable", { callId: callId || "", calleeId, reason: "Unavailable" });
+    if (isBlockedBy(resolvedCalleeId, callerId) || !canViewerSeeSetting(resolvedCalleeId, callerId, callVis)) {
+      socket.emit("call-unavailable", { callId: callId || "", calleeId: resolvedCalleeId, reason: "Unavailable" });
       return;
     }
-    const id = callId || `${callerId}-${calleeId}-${Date.now()}`;
-    const callee = connectedUsers.get(calleeId);
+    const id = callId || `${callerId}-${resolvedCalleeId}-${Date.now()}`;
+    const callee = connectedUsers.get(resolvedCalleeId);
 
     if (callee && callee.inCall) {
-      socket.emit("call-busy", { callId: id, calleeId });
+      socket.emit("call-busy", { callId: id, calleeId: resolvedCalleeId });
       return;
     }
 
     activeCalls.set(id, {
       callerId,
-      calleeId,
+      calleeId: resolvedCalleeId,
       callType: callType || "audio",
       startedAt: Date.now(),
       connectedAt: null,
@@ -846,7 +914,7 @@ io.on("connection", (socket) => {
 
     if (callee) {
       io.to(callee.socketId).emit("incoming-call", payload);
-      console.log(`[Call] ${callerId} -> ${calleeId} (${payload.callType}) via Socket`);
+      console.log(`[Call] ${callerId} -> ${resolvedCalleeId} (${payload.callType}) via Socket`);
     } else {
       const pushed = await sendIncomingCallPush(calleeId, payload);
       if (!pushed) {

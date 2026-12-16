@@ -185,7 +185,10 @@ class CallStorage(context: Context) {
         return updated
     }
 
-    fun isPhoneBlocked(phone: String): Boolean = normalizePhone(phone) in getBlockedPhones()
+    fun isPhoneBlocked(phone: String): Boolean {
+        val blocked = getBlockedPhones()
+        return blocked.any { phonesMatch(it, phone) }
+    }
 
     fun getArchivedPhones(): Set<String> =
         prefs.getStringSet(KEY_ARCHIVED_PHONES, emptySet())?.toSet() ?: emptySet()
@@ -248,11 +251,12 @@ class CallStorage(context: Context) {
         mergeSavedContacts(mapOf(phone to name))
 
     fun getAllKnownPeerPhones(): List<String> {
+        val myPhone = getUserId()
         val fromContacts = getSavedContactsMap().keys
         val fromMessages = loadAllMessages().map { normalizePhone(it.peerPhone) }
         val fromCalls = loadCallHistory().map { normalizePhone(it.remoteUserId) }
         return (fromContacts + fromMessages + fromCalls)
-            .filter { it.length >= 7 && it != getUserId() }
+            .filter { it.length >= 7 && !phonesMatch(it, myPhone) }
             .distinct()
     }
 
@@ -567,11 +571,59 @@ class CallStorage(context: Context) {
         private const val MAX_HISTORY_ITEMS = 50
         private const val MAX_MESSAGES = 500
 
+        fun toAsciiDigits(raw: String): String {
+            val sb = StringBuilder(raw.length)
+            for (ch in raw) {
+                when (ch) {
+                    in '0'..'9' -> sb.append(ch)
+                    in '\u0660'..'\u0669' -> sb.append(('0'.code + (ch.code - 0x0660)).toChar())
+                    in '\u06F0'..'\u06F9' -> sb.append(('0'.code + (ch.code - 0x06F0)).toChar())
+                }
+            }
+            return sb.toString()
+        }
+
         fun normalizePhone(raw: String): String {
             val trimmed = raw.trim()
             val hasPlus = trimmed.startsWith("+")
-            val digits = trimmed.filter { it.isDigit() }
-            return if (hasPlus && digits.isNotEmpty()) "+$digits" else digits
+            val digits = toAsciiDigits(trimmed)
+            if (digits.isEmpty()) return ""
+            return when {
+                hasPlus -> "+$digits"
+                digits.startsWith("00") && digits.length > 9 -> "+${digits.drop(2)}"
+                else -> digits
+            }
+        }
+
+        /**
+         * Prefix-agnostic core phone key (last 9 digits after stripping country code & leading zeros).
+         * Matches +970599123456, +972599123456, 0599123456, 00970599123456 as the same person!
+         */
+        fun phoneCoreKey(raw: String): String {
+            var digits = toAsciiDigits(raw)
+            if (digits.startsWith("00")) digits = digits.drop(2)
+            digits = digits.trimStart('0')
+            return if (digits.length > 9) digits.takeLast(9) else digits
+        }
+
+        fun phonesMatch(a: String, b: String): Boolean {
+            val normA = normalizePhone(a)
+            val normB = normalizePhone(b)
+            if (normA.isBlank() || normB.isBlank()) return false
+            if (normA == normB) return true
+            val coreA = phoneCoreKey(normA)
+            val coreB = phoneCoreKey(normB)
+            return coreA.length >= 7 && coreA == coreB
+        }
+
+        fun findSavedContactName(phone: String, savedMap: Map<String, String>): String? {
+            val norm = normalizePhone(phone)
+            savedMap[norm]?.takeIf { it.isNotBlank() }?.let { return it }
+            val targetCore = phoneCoreKey(norm)
+            if (targetCore.length < 7) return null
+            return savedMap.entries.firstOrNull { (k, v) ->
+                v.isNotBlank() && phoneCoreKey(k) == targetCore
+            }?.value
         }
     }
 }

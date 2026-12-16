@@ -293,14 +293,16 @@ object AppConnectionManager {
                 override fun onOnlineUsersUpdated(users: List<OnlineUser>) {
                     val savedNames = storage.getSavedContactsMap()
                     val resolved = users
-                        .filter { it.userId != phone }
+                        .filterNot { CallStorage.phonesMatch(it.userId, phone) }
                         .map { u ->
                             val norm = CallStorage.normalizePhone(u.userId)
                             if (!u.publicKey.isNullOrBlank()) {
                                 crypto.savePeerPublicKey(norm, u.publicKey)
                             }
-                            u.copy(name = savedNames[norm]?.takeIf { it.isNotBlank() } ?: u.name)
+                            val savedName = CallStorage.findSavedContactName(norm, savedNames)
+                            u.copy(name = savedName ?: u.name)
                         }
+                        .distinctBy { CallStorage.phoneCoreKey(it.userId).ifBlank { it.userId } }
                         .sortedWith(
                             compareByDescending<OnlineUser> { it.isOnline }
                                 .thenByDescending { it.lastSeenMillis }
@@ -309,15 +311,16 @@ object AppConnectionManager {
                 }
 
                 override fun onPresenceUpdated(user: OnlineUser) {
-                    if (user.userId == phone) return
+                    if (CallStorage.phonesMatch(user.userId, phone)) return
                     val norm = CallStorage.normalizePhone(user.userId)
                     if (!user.publicKey.isNullOrBlank()) {
                         crypto.savePeerPublicKey(norm, user.publicKey)
                     }
                     val savedNames = storage.getSavedContactsMap()
-                    val updatedUser = user.copy(name = savedNames[norm]?.takeIf { it.isNotBlank() } ?: user.name)
+                    val savedName = CallStorage.findSavedContactName(norm, savedNames)
+                    val updatedUser = user.copy(name = savedName ?: user.name)
                     _onlineUsers.update { current ->
-                        val without = current.filterNot { CallStorage.normalizePhone(it.userId) == norm }
+                        val without = current.filterNot { CallStorage.phonesMatch(it.userId, norm) }
                         (without + updatedUser).sortedWith(
                             compareByDescending<OnlineUser> { it.isOnline }
                                 .thenByDescending { it.lastSeenMillis }
