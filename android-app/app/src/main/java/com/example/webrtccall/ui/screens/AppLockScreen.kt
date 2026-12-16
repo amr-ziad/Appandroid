@@ -41,19 +41,30 @@ import com.example.webrtccall.ui.theme.TgBlue
 
 @Composable
 fun AppLockScreen(
-    onVerifyPin: (String) -> Boolean
+    onVerifyPin: (String) -> Boolean,
+    getLockoutRemainingSeconds: () -> Long = { 0L }
 ) {
     var entered by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf<String?>(null) }
 
     fun onDigit(d: String) {
+        val lockout = getLockoutRemainingSeconds()
+        if (lockout > 0L) {
+            errorText = "تم قفل المحاولات مؤقتًا — انتظر ${lockout} ثانية"
+            return
+        }
         if (entered.length >= 4) return
         errorText = null
         val next = entered + d
         entered = next
         if (next.length == 4) {
             if (!onVerifyPin(next)) {
-                errorText = "رمز القفل غير صحيح، حاول مرة أخرى"
+                val rem = getLockoutRemainingSeconds()
+                errorText = if (rem > 0L) {
+                    "محاولات كثيرة خاطئة — القفل لمدة ${rem} ثانية"
+                } else {
+                    "رمز القفل غير صحيح، حاول مرة أخرى"
+                }
                 entered = ""
             }
         }

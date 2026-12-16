@@ -99,7 +99,8 @@ class MainActivity : ComponentActivity() {
                 when {
                     state.isAppLocked && !inActiveCall -> {
                         AppLockScreen(
-                            onVerifyPin = { pin -> viewModel.unlockWithPin(pin) }
+                            onVerifyPin = { pin -> viewModel.unlockWithPin(pin) },
+                            getLockoutRemainingSeconds = { viewModel.getPinLockoutRemainingSeconds() }
                         )
                     }
                     inActiveCall && state.callType == CallType.VIDEO -> {

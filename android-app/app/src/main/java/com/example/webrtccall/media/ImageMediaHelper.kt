@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.util.Base64
 import android.util.LruCache
+import com.example.webrtccall.data.EncryptedMediaStore
 import java.io.ByteArrayOutputStream
 
 /**
@@ -59,10 +60,10 @@ object ImageMediaHelper {
         }.getOrNull()
     }
 
-    fun decodeBase64ToBitmap(cacheKey: String, base64: String): Bitmap? {
+    fun decodeMediaToBitmap(context: Context, cacheKey: String, storedRef: String): Bitmap? {
         bitmapCache.get(cacheKey)?.let { return it }
         return runCatching {
-            val bytes = Base64.decode(base64, Base64.NO_WRAP)
+            val bytes = EncryptedMediaStore.readDecryptedBytes(context, storedRef) ?: return null
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.also { bmp ->
                 bitmapCache.put(cacheKey, bmp)
             }

@@ -6,6 +6,7 @@ import android.media.MediaRecorder
 import android.os.Build
 import android.util.Base64
 import android.util.Log
+import com.example.webrtccall.data.EncryptedMediaStore
 import java.io.File
 
 /**
@@ -81,10 +82,13 @@ class VoiceNoteManager(private val context: Context) {
         recordingFile = null
     }
 
-    fun playBase64Audio(base64Audio: String, onFinished: () -> Unit) {
+    fun playStoredAudio(storedRef: String, onFinished: () -> Unit) {
         stopPlayback()
         runCatching {
-            val bytes = Base64.decode(base64Audio, Base64.NO_WRAP)
+            val bytes = EncryptedMediaStore.readDecryptedBytes(context, storedRef) ?: run {
+                onFinished()
+                return
+            }
             val tmp = File(context.cacheDir, "wasl_play_${System.currentTimeMillis()}.m4a")
             tmp.writeBytes(bytes)
             mediaPlayer = MediaPlayer().apply {

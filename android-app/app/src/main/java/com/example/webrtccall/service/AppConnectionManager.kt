@@ -3,6 +3,7 @@ package com.example.webrtccall.service
 import android.content.Context
 import android.util.Log
 import com.example.webrtccall.data.CallStorage
+import com.example.webrtccall.data.EncryptedMediaStore
 import com.example.webrtccall.model.CallType
 import com.example.webrtccall.model.ChatRoom
 import com.example.webrtccall.model.DirectMessage
@@ -57,6 +58,10 @@ object AppConnectionManager {
     private var cryptoManager: DeviceCryptoManager? = null
     private val inFlightKeyLookups = ConcurrentHashMap.newKeySet<String>()
     private var currentPhone: String = ""
+    @Volatile
+    private var currentAuthToken: String? = null
+
+    fun getCurrentAuthToken(): String? = currentAuthToken
 
     fun getCrypto(context: Context): DeviceCryptoManager {
         val existing = cryptoManager
@@ -109,6 +114,7 @@ object AppConnectionManager {
         currentPhone = phone
         scope.launch {
             val authToken = fetchAuthTokenIfEnabled(serverUrl, phone, name)
+            currentAuthToken = authToken
             connectInternal(ctx, storage, phone, name, serverUrl, authToken)
         }
     }
@@ -212,6 +218,11 @@ object AppConnectionManager {
                     val msgKind = MessageKind.fromRaw(kind)
                     val decryptedText = crypto.decryptFromPeer(normFrom, text, senderPublicKey)
                     val decryptedReply = replyToPreview?.let { crypto.decryptFromPeer(normFrom, it, senderPublicKey) }
+                    val storedBody = if (msgKind == MessageKind.IMAGE || msgKind == MessageKind.VOICE) {
+                        EncryptedMediaStore.saveBase64AsEncryptedFile(ctx, id, decryptedText)
+                    } else {
+                        decryptedText
+                    }
                     val isViewingChat = activeChatPeerPhone != null &&
                         CallStorage.normalizePhone(activeChatPeerPhone!!) == normFrom
 
@@ -219,7 +230,7 @@ object AppConnectionManager {
                         id = id,
                         peerPhone = normFrom,
                         peerName = fromName.ifBlank { normFrom },
-                        text = decryptedText,
+                        text = storedBody,
                         isFromMe = false,
                         kind = msgKind,
                         replyToId = replyToId,
@@ -342,6 +353,7 @@ object AppConnectionManager {
                         requestMethod = "GET"
                         connectTimeout = 5000
                         readTimeout = 5000
+                        currentAuthToken?.let { setRequestProperty("Authorization", "Bearer $it") }
                     }
                     val text = conn.inputStream.bufferedReader().use { it.readText() }
                     conn.disconnect()
@@ -357,6 +369,9 @@ object AppConnectionManager {
         }
     }
 
+    /**
+     * Strict E2EE transmission: NEVER downgrades silently to plaintext if peer's public key is missing.
+     */
     fun sendEncryptedDirectMessage(
         context: Context,
         id: String,
@@ -372,21 +387,19 @@ object AppConnectionManager {
         val normTo = CallStorage.normalizePhone(toUserId)
         val crypto = getCrypto(context)
         val encrypted = crypto.encryptForPeer(normTo, plainText)
-        val encryptedReply = replyToPreview?.let { crypto.encryptForPeer(normTo, it) ?: it }
+        val encryptedReply = replyToPreview?.let { crypto.encryptForPeer(normTo, it) }
         if (encrypted != null) {
             signalingClient?.sendDirectMessage(
                 id, normTo, encrypted, timestamp, kind.raw, replyToId, encryptedReply, expiresAt, durationSec
             )
         } else {
             fetchAndCachePeerPublicKey(context, normTo) { pubKey ->
-                val payload = if (!pubKey.isNullOrBlank()) {
-                    crypto.encryptWithPublicKey(pubKey, plainText) ?: plainText
-                } else {
-                    plainText
+                if (pubKey.isNullOrBlank()) {
+                    Log.w(TAG, "Refused unencrypted send to $normTo: missing peer public key (Zero-Downgrade E2EE)")
+                    return@fetchAndCachePeerPublicKey
                 }
-                val encReply = replyToPreview?.let {
-                    if (!pubKey.isNullOrBlank()) crypto.encryptWithPublicKey(pubKey, it) ?: it else it
-                }
+                val payload = crypto.encryptWithPublicKey(pubKey, plainText) ?: return@fetchAndCachePeerPublicKey
+                val encReply = replyToPreview?.let { crypto.encryptWithPublicKey(pubKey, it) }
                 signalingClient?.sendDirectMessage(
                     id, normTo, payload, timestamp, kind.raw, replyToId, encReply, expiresAt, durationSec
                 )
@@ -396,7 +409,7 @@ object AppConnectionManager {
 
     fun sendEncryptedEditMessage(context: Context, toUserId: String, messageId: String, newPlainText: String) {
         val normTo = CallStorage.normalizePhone(toUserId)
-        val encrypted = getCrypto(context).encryptForPeer(normTo, newPlainText) ?: newPlainText
+        val encrypted = getCrypto(context).encryptForPeer(normTo, newPlainText) ?: return
         signalingClient?.sendEditMessage(normTo, messageId, encrypted)
     }
 

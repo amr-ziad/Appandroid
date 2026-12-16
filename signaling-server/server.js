@@ -270,14 +270,27 @@ app.post("/api/auth/token", (req, res) => {
   res.json({ token, authRequired: true });
 });
 
-app.get("/api/keys/:phone", (req, res) => {
+// Express JWT middleware (enforced automatically when JWT_SECRET is set)
+function requireJwtRest(req, res, next) {
+  if (!JWT_SECRET) return next();
+  const authHeader = String(req.headers.authorization || "");
+  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : "";
+  const check = verifyJwt(token);
+  if (!check.valid) {
+    return res.status(401).json({ ok: false, error: "Unauthorized" });
+  }
+  req.jwtPayload = check.payload;
+  next();
+}
+
+app.get("/api/keys/:phone", requireJwtRest, (req, res) => {
   const phone = decodeURIComponent(req.params.phone || "");
   const pubKey = publicKeys.get(phone) || null;
   if (!pubKey) return res.status(404).json({ ok: false, publicKey: null });
   res.json({ ok: true, phone, publicKey: pubKey });
 });
 
-app.get("/ice-servers", (req, res) => {
+app.get("/ice-servers", requireJwtRest, (req, res) => {
   const userId = req.query.userId || "guest";
   const iceServers = [
     { urls: "stun:stun.l.google.com:19302" },
@@ -310,29 +323,30 @@ app.get("/ice-servers", (req, res) => {
 });
 
 // Allows rejecting an incoming call from an Android notification even in terminated state
-app.post("/api/calls/reject", (req, res) => {
+app.post("/api/calls/reject", requireJwtRest, (req, res) => {
   const { callId, callerId, calleeId, reason } = req.body || {};
   if (callId) {
     const call = activeCalls.get(callId);
-    if (call) {
+    // Verify caller/callee match the active call to prevent unauthorized call termination
+    if (call && call.callerId === callerId && (!calleeId || call.calleeId === calleeId)) {
       logCall({ ...call, callId, status: reason || "declined", durationSec: 0 });
       activeCalls.delete(callId);
+      const caller = callerId ? connectedUsers.get(callerId) : null;
+      if (caller) {
+        caller.inCall = false;
+        io.to(caller.socketId).emit("call-rejected", {
+          callId,
+          calleeId: calleeId || "",
+          reason: reason || "declined",
+        });
+        broadcastOnlineUsers();
+      }
     }
-  }
-  const caller = callerId ? connectedUsers.get(callerId) : null;
-  if (caller) {
-    caller.inCall = false;
-    io.to(caller.socketId).emit("call-rejected", {
-      callId: callId || "",
-      calleeId: calleeId || "",
-      reason: reason || "declined",
-    });
-    broadcastOnlineUsers();
   }
   res.json({ ok: true });
 });
 
-app.post("/api/fcm/test", async (req, res) => {
+app.post("/api/fcm/test", requireJwtRest, async (req, res) => {
   const { userId, callerName = "اختبار النظام", callType = "audio" } = req.body || {};
   if (!firebaseAdmin) {
     return res.status(400).json({ ok: false, error: "Firebase Admin is not configured." });
@@ -432,8 +446,35 @@ async function sendIncomingCallPush(calleeId, payload) {
 io.on("connection", (socket) => {
   console.log(`[Socket] Connected: ${socket.id}`);
 
+  // Per-socket sliding-window rate limiter to prevent Socket.IO DoS / RAM exhaustion
+  const sockRate = { count: 0, resetAt: Date.now() + 10_000 };
+  function allowSocketAction() {
+    const now = Date.now();
+    if (now > sockRate.resetAt) {
+      sockRate.count = 0;
+      sockRate.resetAt = now + 10_000;
+    }
+    sockRate.count += 1;
+    return sockRate.count <= 25;
+  }
+
   socket.on("register", ({ userId, name, fcmToken, publicKey }) => {
-    if (!userId) return;
+    if (!userId || !allowSocketAction()) return;
+    // Prevent hijacking an active phone session with a mismatched device public key
+    const existingOnline = connectedUsers.get(userId);
+    const existingPubKey = publicKeys.get(userId);
+    if (
+      existingOnline &&
+      existingOnline.socketId !== socket.id &&
+      existingPubKey &&
+      publicKey &&
+      existingPubKey !== String(publicKey)
+    ) {
+      console.warn(`[Security] Blocked key-mismatch takeover attempt for ${userId}`);
+      socket.emit("auth-error", { reason: "Phone already active on another device key" });
+      return;
+    }
+
     socket.data.userId = userId;
     const displayName = name || userProfiles.get(userId)?.name || userId;
     connectedUsers.set(userId, {
@@ -486,7 +527,7 @@ io.on("connection", (socket) => {
   // Real-time 1-to-1 E2EE chat relay (server only relays opaque ciphertext)
   socket.on("send-message", async ({ id, toUserId, text, timestamp, kind, replyToId, replyToPreview, expiresAt, durationSec }) => {
     const fromUserId = socket.data.userId;
-    if (!fromUserId || !toUserId || !text) return;
+    if (!fromUserId || !toUserId || !text || !allowSocketAction()) return;
     if (isBlockedBy(toUserId, fromUserId)) return;
 
     const fromName = connectedUsers.get(fromUserId)?.name || fromUserId;
@@ -557,10 +598,10 @@ io.on("connection", (socket) => {
     }
   });
 
-  // --- Groups, Broadcast Channels & Polls ---
+  // --- Groups, Broadcast Channels & Polls (Strict Membership Enforcement — No IDOR) ---
   socket.on("create-room", ({ name, isChannel, members }) => {
     const owner = socket.data.userId;
-    if (!owner || !name) return;
+    if (!owner || !name || !allowSocketAction()) return;
     const id = `room_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
     const memberSet = new Set([owner, ...(Array.isArray(members) ? members : [])].filter(Boolean));
     const room = {
@@ -585,11 +626,10 @@ io.on("connection", (socket) => {
   socket.on("send-room-message", ({ roomId, id, text, pollQuestion, pollOptions }) => {
     const sender = socket.data.userId;
     const room = rooms.get(roomId);
-    if (!sender || !room) return;
+    if (!sender || !room || !allowSocketAction()) return;
     if (room.isChannel && room.ownerPhone !== sender) return;
-    if (!room.members.includes(sender)) {
-      room.members.push(sender);
-    }
+    // Fix IDOR: reject non-members from posting to private groups
+    if (!room.isChannel && !room.members.includes(sender)) return;
     const senderName = connectedUsers.get(sender)?.name || sender;
     const msg = {
       id: id || `rm_${Date.now()}`,
@@ -617,7 +657,9 @@ io.on("connection", (socket) => {
   socket.on("vote-poll", ({ roomId, messageId, optionIndex }) => {
     const voter = socket.data.userId;
     const room = rooms.get(roomId);
-    if (!voter || !room) return;
+    if (!voter || !room || !allowSocketAction()) return;
+    // Fix IDOR: reject non-members from voting in private groups
+    if (!room.isChannel && !room.members.includes(voter)) return;
     const msg = (room.messages || []).find((m) => m.id === messageId);
     if (!msg || !Array.isArray(msg.pollOptions)) return;
     msg.pollOptions.forEach((opt) => {

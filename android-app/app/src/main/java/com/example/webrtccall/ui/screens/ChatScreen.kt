@@ -71,6 +71,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -738,8 +739,9 @@ private fun WaslMessageBubble(
                             }
                         }
                         MessageKind.IMAGE -> {
+                            val ctx = LocalContext.current
                             val bmp = remember(message.id) {
-                                ImageMediaHelper.decodeBase64ToBitmap(message.id, message.text)
+                                ImageMediaHelper.decodeMediaToBitmap(ctx, message.id, message.text)
                             }
                             if (bmp != null) {
                                 Image(

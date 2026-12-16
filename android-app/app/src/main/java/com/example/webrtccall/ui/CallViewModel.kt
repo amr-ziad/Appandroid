@@ -8,6 +8,7 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.webrtccall.data.CallStorage
+import com.example.webrtccall.data.EncryptedMediaStore
 import com.example.webrtccall.media.ImageMediaHelper
 import com.example.webrtccall.media.VoiceNoteManager
 import com.example.webrtccall.model.AppTab
@@ -677,11 +678,12 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             val expiresAt = if (ttl > 0) now + ttl * 1000L else null
             val isSelfChat = CallStorage.normalizePhone(peerPhone) == CallStorage.normalizePhone(_uiState.value.localUserId)
 
+            val storedRef = EncryptedMediaStore.saveBase64AsEncryptedFile(appContext, msgId, base64)
             val msg = DirectMessage(
                 id = msgId,
                 peerPhone = peerPhone,
                 peerName = peerName,
-                text = base64,
+                text = storedRef,
                 isFromMe = true,
                 kind = MessageKind.IMAGE,
                 expiresAtMillis = expiresAt,
@@ -721,11 +723,12 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             val expiresAt = if (ttl > 0) now + ttl * 1000L else null
             val isSelfChat = CallStorage.normalizePhone(peerPhone) == CallStorage.normalizePhone(_uiState.value.localUserId)
 
+            val storedRef = EncryptedMediaStore.saveBase64AsEncryptedFile(appContext, msgId, base64Audio)
             val msg = DirectMessage(
                 id = msgId,
                 peerPhone = peerPhone,
                 peerName = peerName,
-                text = base64Audio,
+                text = storedRef,
                 isFromMe = true,
                 kind = MessageKind.VOICE,
                 expiresAtMillis = expiresAt,
@@ -751,13 +754,13 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun togglePlayVoiceNote(messageId: String, base64Audio: String) {
+    fun togglePlayVoiceNote(messageId: String, storedRef: String) {
         if (_uiState.value.playingVoiceMsgId == messageId) {
             voiceNoteManager.stopPlayback()
             _uiState.update { it.copy(playingVoiceMsgId = null) }
         } else {
             _uiState.update { it.copy(playingVoiceMsgId = messageId) }
-            voiceNoteManager.playBase64Audio(base64Audio) {
+            voiceNoteManager.playStoredAudio(storedRef) {
                 _uiState.update { it.copy(playingVoiceMsgId = null) }
             }
         }
@@ -774,6 +777,9 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteMessage(messageId: String, forEveryone: Boolean) {
         val peerPhone = _uiState.value.openChatPeerPhone ?: return
+        _uiState.value.activeThreadMessages.firstOrNull { it.id == messageId }?.let {
+            EncryptedMediaStore.deleteIfFileRef(appContext, it.text)
+        }
         storage.deleteDirectMessage(messageId)
         if (forEveryone) {
             AppConnectionManager.sendDeleteMessage(peerPhone, messageId)
@@ -862,6 +868,8 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         }
         return ok
     }
+
+    fun getPinLockoutRemainingSeconds(): Long = crypto.getPinLockoutRemainingSeconds()
 
     fun blockUser(phone: String) {
         val updated = storage.blockPhone(phone)
