@@ -39,6 +39,13 @@ enum class NetworkQuality(val labelAr: String) {
     POOR("ضعيف")
 }
 
+enum class InternetStatus(val labelAr: String) {
+    NO_INTERNET("لا يوجد اتصال بالإنترنت"),
+    CONNECTING("جارٍ الاتصال والمزامنة..."),
+    WEAK("اتصال إنترنت ضعيف"),
+    GOOD("متصل")
+}
+
 enum class AppTab {
     CHATS,
     CALLS,
@@ -60,6 +67,23 @@ enum class ChatFolder(val labelAr: String) {
     UNREAD("غير مقروء"),
     ARCHIVED("الأرشيف")
 }
+
+enum class PrivacyVisibility(val raw: String, val labelAr: String) {
+    EVERYONE("everyone", "الجميع"),
+    CONTACTS("contacts", "جهات اتصالي"),
+    NOBODY("nobody", "لا أحد");
+
+    companion object {
+        fun fromRaw(raw: String?): PrivacyVisibility =
+            entries.firstOrNull { it.raw.equals(raw, ignoreCase = true) } ?: EVERYONE
+    }
+}
+
+data class ProfilePhotoItem(
+    val id: String,
+    val storedRef: String,
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
 
 data class PollOptionItem(
     val id: Int,
@@ -122,6 +146,7 @@ data class DirectMessage(
 data class ChatThread(
     val peerPhone: String,
     val peerName: String,
+    val avatarBase64: String? = null,
     val lastMessage: String,
     val lastTimestampMillis: Long,
     val unreadCount: Int = 0,
@@ -152,6 +177,9 @@ data class CallHistoryItem(
 data class OnlineUser(
     val userId: String,
     val name: String,
+    val username: String = "",
+    val bio: String = "",
+    val avatarBase64: String? = null,
     val isOnline: Boolean = true,
     val inCall: Boolean = false,
     val lastSeenMillis: Long = 0L,
@@ -168,8 +196,20 @@ data class IncomingCallInfo(
 data class CallUiState(
     val localUserId: String = "",
     val localUserName: String = "",
+    val localUsername: String = "",
+    val localBio: String = "",
+    val profilePhotos: List<ProfilePhotoItem> = emptyList(),
+    val activeProfilePhotoId: String? = null,
+    val photoVisibility: PrivacyVisibility = PrivacyVisibility.EVERYONE,
+    val lastSeenVisibility: PrivacyVisibility = PrivacyVisibility.EVERYONE,
+    val phoneVisibility: PrivacyVisibility = PrivacyVisibility.CONTACTS,
+    val callVisibility: PrivacyVisibility = PrivacyVisibility.EVERYONE,
+    val notificationsEnabled: Boolean = true,
+    val chatFontScale: Float = 1.0f,
     val isRegistered: Boolean = false,
     val isSocketConnected: Boolean = false,
+    val internetStatus: InternetStatus = InternetStatus.CONNECTING,
+    val serverPingMs: Int? = null,
     val isBackgroundServiceRunning: Boolean = false,
     val isFcmReady: Boolean = false,
     val isTurnEnabled: Boolean = false,

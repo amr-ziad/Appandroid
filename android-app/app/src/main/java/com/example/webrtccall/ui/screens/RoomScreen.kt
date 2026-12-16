@@ -253,32 +253,42 @@ private fun RoomMessageBubble(
                     message.pollOptions.forEachIndexed { idx, opt ->
                         val votedByMe = myPhone in opt.votes
                         val ratio = opt.votes.size.toFloat() / totalVotes.toFloat()
-                        Column(
+                        val percent = (ratio * 100).toInt()
+                        Surface(
+                            color = if (votedByMe) AcceptGreen.copy(alpha = 0.12f) else colors.bg.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
+                                .padding(vertical = 3.dp)
+                                .clip(RoundedCornerShape(12.dp))
                                 .clickable { onVote(idx) }
-                                .padding(vertical = 6.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = if (votedByMe) "✓ ${opt.label}" else opt.label,
-                                    color = if (votedByMe) AcceptGreen else colors.textPrimary,
-                                    fontSize = 13.sp,
-                                    fontWeight = if (votedByMe) FontWeight.Bold else FontWeight.Normal
+                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = if (votedByMe) "✓ ${opt.label}" else opt.label,
+                                        color = if (votedByMe) AcceptGreen else colors.textPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = if (votedByMe) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = "$percent% (${opt.votes.size})",
+                                        color = if (votedByMe) AcceptGreen else colors.textSecondary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                Spacer(Modifier.height(5.dp))
+                                LinearProgressIndicator(
+                                    progress = { ratio },
+                                    color = if (votedByMe) AcceptGreen else colors.primary,
+                                    trackColor = colors.surface,
+                                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50))
                                 )
-                                Text("${opt.votes.size}", color = colors.textSecondary, fontSize = 12.sp)
                             }
-                            Spacer(Modifier.height(4.dp))
-                            LinearProgressIndicator(
-                                progress = { ratio },
-                                color = if (votedByMe) AcceptGreen else colors.primary,
-                                trackColor = colors.bg,
-                                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(50))
-                            )
                         }
                     }
                 } else {

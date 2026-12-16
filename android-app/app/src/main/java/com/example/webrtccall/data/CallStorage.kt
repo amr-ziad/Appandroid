@@ -9,6 +9,8 @@ import com.example.webrtccall.model.ChatThread
 import com.example.webrtccall.model.ChatWallpaper
 import com.example.webrtccall.model.DirectMessage
 import com.example.webrtccall.model.MessageKind
+import com.example.webrtccall.model.PrivacyVisibility
+import com.example.webrtccall.model.ProfilePhotoItem
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -36,6 +38,103 @@ class CallStorage(context: Context) {
     fun getUserId(): String = prefs.getString(KEY_USER_ID, "").orEmpty()
 
     fun getUserName(): String = prefs.getString(KEY_USER_NAME, "").orEmpty()
+
+    fun setUserName(name: String) {
+        prefs.edit().putString(KEY_USER_NAME, name.trim()).apply()
+    }
+
+    fun getUsername(): String = prefs.getString(KEY_USERNAME, "").orEmpty()
+
+    fun setUsername(username: String) {
+        prefs.edit().putString(KEY_USERNAME, username.trim().removePrefix("@")).apply()
+    }
+
+    fun getBio(): String = prefs.getString(KEY_BIO, "").orEmpty()
+
+    fun setBio(bio: String) {
+        prefs.edit().putString(KEY_BIO, bio.trim()).apply()
+    }
+
+    fun loadProfilePhotos(): List<ProfilePhotoItem> {
+        val raw = prefs.getString(KEY_PROFILE_PHOTOS, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    add(
+                        ProfilePhotoItem(
+                            id = obj.optString("id"),
+                            storedRef = obj.optString("storedRef"),
+                            createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis())
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveProfilePhotos(items: List<ProfilePhotoItem>) {
+        val arr = JSONArray()
+        items.forEach {
+            arr.put(
+                JSONObject().apply {
+                    put("id", it.id)
+                    put("storedRef", it.storedRef)
+                    put("createdAtMillis", it.createdAtMillis)
+                }
+            )
+        }
+        prefs.edit().putString(KEY_PROFILE_PHOTOS, arr.toString()).apply()
+    }
+
+    fun getActiveProfilePhotoId(): String? =
+        prefs.getString(KEY_ACTIVE_PHOTO_ID, null)?.takeIf { it.isNotBlank() }
+
+    fun setActiveProfilePhotoId(id: String?) {
+        if (id.isNullOrBlank()) prefs.edit().remove(KEY_ACTIVE_PHOTO_ID).apply()
+        else prefs.edit().putString(KEY_ACTIVE_PHOTO_ID, id).apply()
+    }
+
+    fun getPhotoVisibility(): PrivacyVisibility =
+        PrivacyVisibility.fromRaw(prefs.getString(KEY_VIS_PHOTO, PrivacyVisibility.EVERYONE.raw))
+
+    fun setPhotoVisibility(v: PrivacyVisibility) {
+        prefs.edit().putString(KEY_VIS_PHOTO, v.raw).apply()
+    }
+
+    fun getLastSeenVisibility(): PrivacyVisibility =
+        PrivacyVisibility.fromRaw(prefs.getString(KEY_VIS_LAST_SEEN, PrivacyVisibility.EVERYONE.raw))
+
+    fun setLastSeenVisibility(v: PrivacyVisibility) {
+        prefs.edit().putString(KEY_VIS_LAST_SEEN, v.raw).apply()
+    }
+
+    fun getPhoneVisibility(): PrivacyVisibility =
+        PrivacyVisibility.fromRaw(prefs.getString(KEY_VIS_PHONE, PrivacyVisibility.CONTACTS.raw))
+
+    fun setPhoneVisibility(v: PrivacyVisibility) {
+        prefs.edit().putString(KEY_VIS_PHONE, v.raw).apply()
+    }
+
+    fun getCallVisibility(): PrivacyVisibility =
+        PrivacyVisibility.fromRaw(prefs.getString(KEY_VIS_CALLS, PrivacyVisibility.EVERYONE.raw))
+
+    fun setCallVisibility(v: PrivacyVisibility) {
+        prefs.edit().putString(KEY_VIS_CALLS, v.raw).apply()
+    }
+
+    fun isNotificationsEnabled(): Boolean = prefs.getBoolean(KEY_NOTIFICATIONS_ENABLED, true)
+
+    fun setNotificationsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_NOTIFICATIONS_ENABLED, enabled).apply()
+    }
+
+    fun getChatFontScale(): Float = prefs.getFloat(KEY_CHAT_FONT_SCALE, 1.0f)
+
+    fun setChatFontScale(scale: Float) {
+        prefs.edit().putFloat(KEY_CHAT_FONT_SCALE, scale).apply()
+    }
 
     fun getServerUrl(): String = BuildConfig.SIGNALING_URL
 
@@ -287,6 +386,7 @@ class CallStorage(context: Context) {
     fun buildChatThreads(
         onlinePhones: Set<String>,
         onlineNames: Map<String, String>,
+        avatarMap: Map<String, String?>,
         typingPeers: Set<String>
     ): List<ChatThread> {
         val unreadMap = loadUnreadMap()
@@ -306,6 +406,7 @@ class CallStorage(context: Context) {
             ChatThread(
                 peerPhone = phone,
                 peerName = displayName,
+                avatarBase64 = avatarMap[phone],
                 lastMessage = lastPreview,
                 lastTimestampMillis = last.timestampMillis,
                 unreadCount = unreadMap[phone] ?: 0,
@@ -453,6 +554,16 @@ class CallStorage(context: Context) {
         private const val KEY_MUTED_PHONES = "muted_phones"
         private const val KEY_SAVED_CONTACTS = "saved_contacts_map"
         private const val KEY_PIN_PREFIX = "pinned_msg_"
+        private const val KEY_USERNAME = "profile_username"
+        private const val KEY_BIO = "profile_bio"
+        private const val KEY_PROFILE_PHOTOS = "profile_photos_list"
+        private const val KEY_ACTIVE_PHOTO_ID = "profile_active_photo_id"
+        private const val KEY_VIS_PHOTO = "privacy_photo"
+        private const val KEY_VIS_LAST_SEEN = "privacy_last_seen"
+        private const val KEY_VIS_PHONE = "privacy_phone"
+        private const val KEY_VIS_CALLS = "privacy_calls"
+        private const val KEY_NOTIFICATIONS_ENABLED = "notifications_enabled"
+        private const val KEY_CHAT_FONT_SCALE = "chat_font_scale"
         private const val MAX_HISTORY_ITEMS = 50
         private const val MAX_MESSAGES = 500
 

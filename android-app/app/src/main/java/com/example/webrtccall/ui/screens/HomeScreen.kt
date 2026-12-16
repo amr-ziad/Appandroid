@@ -92,7 +92,11 @@ import com.example.webrtccall.model.ChatFolder
 import com.example.webrtccall.model.ChatRoom
 import com.example.webrtccall.model.ChatThread
 import com.example.webrtccall.model.ChatWallpaper
+import com.example.webrtccall.model.InternetStatus
 import com.example.webrtccall.model.OnlineUser
+import com.example.webrtccall.model.PrivacyVisibility
+import com.example.webrtccall.ui.components.ConnectivityStatusBanner
+import com.example.webrtccall.ui.components.WaslAvatar
 import com.example.webrtccall.ui.theme.AcceptGreen
 import com.example.webrtccall.ui.theme.AccentCyan
 import com.example.webrtccall.ui.theme.CardDark
@@ -133,6 +137,17 @@ fun HomeScreen(
     onToggleScreenshotBlocked: () -> Unit,
     onSetAppPin: (String?) -> Unit,
     onUnblockUser: (String) -> Unit,
+    onPickProfilePhoto: () -> Unit,
+    onSelectActivePhoto: (String) -> Unit,
+    onDeleteProfilePhoto: (String) -> Unit,
+    onUpdateProfileInfo: (name: String, username: String, bio: String) -> Unit,
+    onSetPhotoVisibility: (PrivacyVisibility) -> Unit,
+    onSetLastSeenVisibility: (PrivacyVisibility) -> Unit,
+    onSetPhoneVisibility: (PrivacyVisibility) -> Unit,
+    onSetCallVisibility: (PrivacyVisibility) -> Unit,
+    onToggleNotifications: () -> Unit,
+    onSetFontScale: (Float) -> Unit,
+    onClearCache: () -> Unit,
     onPreviewVoiceUi: () -> Unit
 ) {
     val colors = LocalWaslColors.current
@@ -231,20 +246,32 @@ fun HomeScreen(
                                 )
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
+                                val dotColor = when (state.internetStatus) {
+                                    InternetStatus.GOOD -> AcceptGreen
+                                    InternetStatus.WEAK -> WaslGold
+                                    InternetStatus.CONNECTING -> colors.accent
+                                    InternetStatus.NO_INTERNET -> RejectRed
+                                }
+                                val statusSubtitle = when (state.internetStatus) {
+                                    InternetStatus.GOOD -> if (state.serverPingMs != null) {
+                                        "متصل • ${state.serverPingMs}ms • E2EE"
+                                    } else {
+                                        "متصل بأمان • E2EE"
+                                    }
+                                    InternetStatus.WEAK -> "اتصال ضعيف (${state.serverPingMs ?: "..."}ms)"
+                                    InternetStatus.CONNECTING -> "جارٍ الاتصال والمزامنة..."
+                                    InternetStatus.NO_INTERNET -> "لا يوجد اتصال بالإنترنت"
+                                }
                                 Box(
                                     modifier = Modifier
                                         .size(7.dp)
                                         .clip(CircleShape)
-                                        .background(if (state.isSocketConnected) AcceptGreen else WaslGold)
+                                        .background(dotColor)
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    text = if (state.isSocketConnected) {
-                                        "مشفّر E2EE • يعمل في الخلفية"
-                                    } else {
-                                        "جارٍ الاتصال الآمن..."
-                                    },
-                                    color = colors.textSecondary,
+                                    text = statusSubtitle,
+                                    color = if (state.internetStatus == InternetStatus.NO_INTERNET) RejectRed else colors.textSecondary,
                                     fontSize = 11.sp
                                 )
                             }
@@ -277,6 +304,7 @@ fun HomeScreen(
                     }
                 }
             }
+            ConnectivityStatusBanner(status = state.internetStatus, pingMs = state.serverPingMs)
         },
         floatingActionButton = {
             if (state.activeTab == AppTab.CHATS || state.activeTab == AppTab.CONTACTS) {
@@ -291,35 +319,45 @@ fun HomeScreen(
             }
         },
         bottomBar = {
-            NavigationBar(containerColor = SurfaceDark, tonalElevation = 0.dp) {
-                NavigationBarItem(
-                    selected = state.activeTab == AppTab.CHATS,
-                    onClick = { onSelectTab(AppTab.CHATS) },
-                    icon = { Icon(Icons.AutoMirrored.Rounded.Chat, contentDescription = null) },
-                    label = { Text("المحادثات", fontSize = 11.sp) },
-                    colors = tgNavItemColors()
+            Surface(
+                color = colors.surface,
+                shadowElevation = 10.dp,
+                modifier = Modifier.border(
+                    width = 0.5.dp,
+                    color = colors.divider,
+                    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
                 )
-                NavigationBarItem(
-                    selected = state.activeTab == AppTab.CALLS,
-                    onClick = { onSelectTab(AppTab.CALLS) },
-                    icon = { Icon(Icons.Rounded.Call, contentDescription = null) },
-                    label = { Text("المكالمات", fontSize = 11.sp) },
-                    colors = tgNavItemColors()
-                )
-                NavigationBarItem(
-                    selected = state.activeTab == AppTab.CONTACTS,
-                    onClick = { onSelectTab(AppTab.CONTACTS) },
-                    icon = { Icon(Icons.Rounded.People, contentDescription = null) },
-                    label = { Text("المتصلون", fontSize = 11.sp) },
-                    colors = tgNavItemColors()
-                )
-                NavigationBarItem(
-                    selected = state.activeTab == AppTab.SETTINGS,
-                    onClick = { onSelectTab(AppTab.SETTINGS) },
-                    icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
-                    label = { Text("الإعدادات", fontSize = 11.sp) },
-                    colors = tgNavItemColors()
-                )
+            ) {
+                NavigationBar(containerColor = Color.Transparent, tonalElevation = 0.dp) {
+                    NavigationBarItem(
+                        selected = state.activeTab == AppTab.CHATS,
+                        onClick = { onSelectTab(AppTab.CHATS) },
+                        icon = { Icon(Icons.AutoMirrored.Rounded.Chat, contentDescription = null) },
+                        label = { Text("المحادثات", fontSize = 11.sp, fontWeight = FontWeight.Medium) },
+                        colors = tgNavItemColors()
+                    )
+                    NavigationBarItem(
+                        selected = state.activeTab == AppTab.CALLS,
+                        onClick = { onSelectTab(AppTab.CALLS) },
+                        icon = { Icon(Icons.Rounded.Call, contentDescription = null) },
+                        label = { Text("المكالمات", fontSize = 11.sp, fontWeight = FontWeight.Medium) },
+                        colors = tgNavItemColors()
+                    )
+                    NavigationBarItem(
+                        selected = state.activeTab == AppTab.CONTACTS,
+                        onClick = { onSelectTab(AppTab.CONTACTS) },
+                        icon = { Icon(Icons.Rounded.People, contentDescription = null) },
+                        label = { Text("المتصلون", fontSize = 11.sp, fontWeight = FontWeight.Medium) },
+                        colors = tgNavItemColors()
+                    )
+                    NavigationBarItem(
+                        selected = state.activeTab == AppTab.SETTINGS,
+                        onClick = { onSelectTab(AppTab.SETTINGS) },
+                        icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
+                        label = { Text("الإعدادات", fontSize = 11.sp, fontWeight = FontWeight.Medium) },
+                        colors = tgNavItemColors()
+                    )
+                }
             }
         }
     ) { innerPadding ->
@@ -532,13 +570,24 @@ fun HomeScreen(
                 }
 
                 AppTab.SETTINGS -> {
-                    TelegramSettingsTab(
+                    TelegramFullSettingsScreen(
                         state = state,
+                        onPickProfilePhoto = onPickProfilePhoto,
+                        onSelectActivePhoto = onSelectActivePhoto,
+                        onDeleteProfilePhoto = onDeleteProfilePhoto,
+                        onUpdateProfileInfo = onUpdateProfileInfo,
+                        onSetPhotoVisibility = onSetPhotoVisibility,
+                        onSetLastSeenVisibility = onSetLastSeenVisibility,
+                        onSetPhoneVisibility = onSetPhoneVisibility,
+                        onSetCallVisibility = onSetCallVisibility,
+                        onToggleNotifications = onToggleNotifications,
                         onToggleDarkTheme = onToggleDarkTheme,
                         onSelectWallpaper = onSelectWallpaper,
+                        onSetFontScale = onSetFontScale,
                         onToggleScreenshotBlocked = onToggleScreenshotBlocked,
                         onSetAppPin = onSetAppPin,
                         onUnblockUser = onUnblockUser,
+                        onClearCache = onClearCache,
                         onPreviewVoiceUi = onPreviewVoiceUi,
                         onLogout = onDisconnect
                     )
@@ -658,133 +707,165 @@ private fun TelegramPhoneLoginScreen(
     var phoneNumber by remember { mutableStateOf(initialPhone.removePrefix("+970")) }
     var fullName by remember { mutableStateOf(initialName) }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MidnightBg)
-            .padding(horizontal = 24.dp, vertical = 48.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(
-                modifier = Modifier
-                    .size(86.dp)
-                    .clip(CircleShape)
-                    .background(Brush.linearGradient(listOf(AccentCyan, TgBlue))),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Shield,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(44.dp)
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(Color(0xFF0E2C39), Color(0xFF091823), MidnightBg),
+                    radius = 1200f
                 )
-            }
-
-            Spacer(Modifier.height(18.dp))
-
-            Text(
-                text = "وَصل • Wasl",
-                color = TextPrimary,
-                fontSize = 28.sp,
-                fontWeight = FontWeight.Bold
             )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "تواصل خاص ومكالمات مشفّرة من جهاز لجهاز (E2EE)",
-                color = TextSecondary,
-                fontSize = 13.sp
-            )
-
-            Spacer(Modifier.height(28.dp))
-
-            Card(
-                colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-                shape = RoundedCornerShape(20.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(18.dp)) {
-                    OutlinedTextField(
-                        value = fullName,
-                        onValueChange = { fullName = it },
-                        label = { Text("الاسم الكامل") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Spacer(Modifier.height(12.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = countryCode,
-                            onValueChange = { countryCode = it },
-                            label = { Text("المقدمة") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                            modifier = Modifier.width(100.dp)
-                        )
-                        OutlinedTextField(
-                            value = phoneNumber,
-                            onValueChange = { phoneNumber = it },
-                            label = { Text("رقم الجوال") },
-                            leadingIcon = { Icon(Icons.Rounded.Phone, null, tint = AccentCyan) },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    statusMessage?.let { msg ->
-                        Spacer(Modifier.height(10.dp))
-                        Text(msg, color = RejectRed, fontSize = 12.sp)
-                    }
-
-                    Spacer(Modifier.height(18.dp))
-
-                    Button(
-                        onClick = {
-                            val combined = if (phoneNumber.trim().startsWith("+")) {
-                                phoneNumber.trim()
-                            } else {
-                                "${countryCode.trim()}${phoneNumber.trim().trimStart('0')}"
-                            }
-                            onLogin(combined, fullName)
-                        },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 24.dp, vertical = 48.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(contentAlignment = Alignment.Center) {
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = TgBlue)
+                            .size(106.dp)
+                            .clip(CircleShape)
+                            .background(AccentCyan.copy(alpha = 0.12f))
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(86.dp)
+                            .clip(CircleShape)
+                            .background(Brush.linearGradient(listOf(AccentCyan, TgBlue, Color(0xFF0EA5E9))))
+                            .border(2.dp, Color.White.copy(alpha = 0.25f), CircleShape),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text("متابعة والدخول", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Icon(
+                            imageVector = Icons.Rounded.Shield,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(44.dp)
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(18.dp))
+
+                Text(
+                    text = "وَصل • Wasl",
+                    color = TextPrimary,
+                    fontSize = 30.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "تواصل خاص ومكالمات مشفّرة من جهاز لجهاز (E2EE)",
+                    color = TextSecondary,
+                    fontSize = 13.sp
+                )
+
+                Spacer(Modifier.height(26.dp))
+
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = SurfaceDark.copy(alpha = 0.92f)),
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(24.dp))
+                ) {
+                    Column(modifier = Modifier.padding(20.dp)) {
+                        OutlinedTextField(
+                            value = fullName,
+                            onValueChange = { fullName = it },
+                            label = { Text("الاسم الكامل") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Spacer(Modifier.height(12.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = countryCode,
+                                onValueChange = { countryCode = it },
+                                label = { Text("المقدمة") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                modifier = Modifier.width(100.dp)
+                            )
+                            OutlinedTextField(
+                                value = phoneNumber,
+                                onValueChange = { phoneNumber = it },
+                                label = { Text("رقم الجوال") },
+                                leadingIcon = { Icon(Icons.Rounded.Phone, null, tint = AccentCyan) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        statusMessage?.let { msg ->
+                            Spacer(Modifier.height(10.dp))
+                            Text(msg, color = RejectRed, fontSize = 12.sp)
+                        }
+
+                        Spacer(Modifier.height(18.dp))
+
+                        Button(
+                            onClick = {
+                                val combined = if (phoneNumber.trim().startsWith("+")) {
+                                    phoneNumber.trim()
+                                } else {
+                                    "${countryCode.trim()}${phoneNumber.trim().trimStart('0')}"
+                                }
+                                onLogin(combined, fullName)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = TgBlue)
+                        ) {
+                            Text("متابعة والدخول الآمن", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        }
                     }
                 }
             }
-        }
 
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Lock, null, tint = AcceptGreen, modifier = Modifier.size(14.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = "تشفير TLS + DTLS-SRTP + AES-256-GCM",
-                    color = TextSecondary,
-                    fontSize = 11.sp
-                )
-            }
-            Spacer(Modifier.height(12.dp))
-            OutlinedButton(
-                onClick = onPreviewVoiceUi,
-                modifier = Modifier.fillMaxWidth().height(46.dp),
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = AccentCyan)
-                Spacer(Modifier.width(8.dp))
-                Text("معاينة شاشة المكالمة الصوتية", color = AccentCyan, fontSize = 13.sp)
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = Color.White.copy(alpha = 0.06f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Lock, null, tint = WaslGold, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "ECDH P-256 + AES-256-GCM + DTLS-SRTP",
+                            color = TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = onPreviewVoiceUi,
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = AccentCyan)
+                    Spacer(Modifier.width(8.dp))
+                    Text("معاينة شاشة المكالمة الصوتية", color = AccentCyan, fontSize = 13.sp)
+                }
             }
         }
     }
@@ -809,32 +890,14 @@ private fun TelegramChatThreadRow(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box {
-            Box(
-                modifier = Modifier
-                    .size(52.dp)
-                    .clip(CircleShape)
-                    .background(TgBlue),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = thread.peerName.take(1).uppercase(),
-                    color = Color.White,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-            if (thread.isOnline) {
-                Box(
-                    modifier = Modifier
-                        .size(13.dp)
-                        .align(Alignment.BottomEnd)
-                        .clip(CircleShape)
-                        .background(AcceptGreen)
-                        .border(2.dp, MidnightBg, CircleShape)
-                )
-            }
-        }
+        WaslAvatar(
+            seed = thread.peerPhone,
+            name = thread.peerName,
+            size = 52.dp,
+            avatarRef = thread.avatarBase64,
+            isOnline = if (thread.isOnline) true else null,
+            borderBg = colors.bg
+        )
 
         Spacer(Modifier.width(12.dp))
 
@@ -844,16 +907,26 @@ private fun TelegramChatThreadRow(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = thread.peerName,
-                    color = TextPrimary,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 16.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(timeText, color = TextSecondary, fontSize = 11.sp)
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = thread.peerName,
+                        color = colors.textPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 16.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (thread.isMuted) {
+                        Spacer(Modifier.width(5.dp))
+                        Icon(
+                            Icons.Rounded.NotificationsOff,
+                            contentDescription = "مكتوم",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+                Text(timeText, color = colors.textSecondary, fontSize = 11.sp)
             }
             Spacer(Modifier.height(4.dp))
             Row(
@@ -863,7 +936,7 @@ private fun TelegramChatThreadRow(
             ) {
                 Text(
                     text = if (thread.isTyping) "يكتب الآن..." else thread.lastMessage,
-                    color = if (thread.isTyping) AccentCyan else TextSecondary,
+                    color = if (thread.isTyping) colors.accent else colors.textSecondary,
                     fontSize = 13.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -875,7 +948,7 @@ private fun TelegramChatThreadRow(
                         modifier = Modifier
                             .size(22.dp)
                             .clip(CircleShape)
-                            .background(TgBlue),
+                            .background(colors.primary),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -926,30 +999,14 @@ private fun OnlineUserCard(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                Box {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(colors.primary),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = user.name.take(1).uppercase(),
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(12.dp)
-                            .align(Alignment.BottomEnd)
-                            .clip(CircleShape)
-                            .background(if (user.isOnline) AcceptGreen else colors.textSecondary)
-                            .border(2.dp, colors.card, CircleShape)
-                    )
-                }
+                WaslAvatar(
+                    seed = user.userId,
+                    name = user.name,
+                    size = 46.dp,
+                    avatarRef = user.avatarBase64,
+                    isOnline = user.isOnline,
+                    borderBg = colors.card
+                )
                 Spacer(Modifier.width(12.dp))
                 Column {
                     Text(user.name, color = colors.textPrimary, fontWeight = FontWeight.SemiBold, maxLines = 1)
@@ -1077,6 +1134,17 @@ private fun TelegramSettingsTab(
     onToggleScreenshotBlocked: () -> Unit,
     onSetAppPin: (String?) -> Unit,
     onUnblockUser: (String) -> Unit,
+    onPickProfilePhoto: () -> Unit,
+    onSelectActivePhoto: (String) -> Unit,
+    onDeleteProfilePhoto: (String) -> Unit,
+    onUpdateProfileInfo: (name: String, username: String, bio: String) -> Unit,
+    onSetPhotoVisibility: (PrivacyVisibility) -> Unit,
+    onSetLastSeenVisibility: (PrivacyVisibility) -> Unit,
+    onSetPhoneVisibility: (PrivacyVisibility) -> Unit,
+    onSetCallVisibility: (PrivacyVisibility) -> Unit,
+    onToggleNotifications: () -> Unit,
+    onSetFontScale: (Float) -> Unit,
+    onClearCache: () -> Unit,
     onPreviewVoiceUi: () -> Unit,
     onLogout: () -> Unit
 ) {
@@ -1091,34 +1159,47 @@ private fun TelegramSettingsTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // Profile Hero Card with Gradient Banner
         Card(
-            colors = CardDefaults.cardColors(containerColor = colors.surface),
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.fillMaxWidth()
+            colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+            shape = RoundedCornerShape(22.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(
+                    Brush.linearGradient(
+                        if (colors.isDark) listOf(Color(0xFF0E3440), Color(0xFF102438))
+                        else listOf(Color(0xFF0D9488), Color(0xFF0284C7))
+                    )
+                )
         ) {
             Row(
-                modifier = Modifier.padding(16.dp),
+                modifier = Modifier.padding(18.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(56.dp)
-                        .clip(CircleShape)
-                        .background(colors.primary),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = state.localUserName.take(1).uppercase(),
-                        color = Color.White,
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+                WaslAvatar(
+                    seed = state.localUserId,
+                    name = state.localUserName,
+                    size = 62.dp,
+                    isOnline = state.isSocketConnected,
+                    borderBg = Color(0xFF0E3440)
+                )
                 Spacer(Modifier.width(14.dp))
                 Column {
-                    Text(state.localUserName, color = colors.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    Text(state.localUserId, color = colors.accent, fontSize = 14.sp)
-                    Text("مفتاح تشفير الجهاز نشط (ECDH P-256)", color = WaslGold, fontSize = 11.sp)
+                    Text(state.localUserName, color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                    Text(state.localUserId, color = Color.White.copy(alpha = 0.85f), fontSize = 14.sp)
+                    Spacer(Modifier.height(4.dp))
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color.Black.copy(alpha = 0.22f)
+                    ) {
+                        Text(
+                            text = "🔑 مفتاح العتاد نشط (AndroidKeyStore)",
+                            color = WaslGold,
+                            fontSize = 10.sp,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
                 }
             }
         }

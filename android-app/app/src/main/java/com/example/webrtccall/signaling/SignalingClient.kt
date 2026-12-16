@@ -20,6 +20,7 @@ class SignalingClient(
 ) {
     interface Listener {
         fun onConnectionChanged(connected: Boolean)
+        fun onHealthPongReceived(rttMs: Int)
         fun onOnlineUsersUpdated(users: List<OnlineUser>)
         fun onPresenceUpdated(user: OnlineUser)
         fun onIncomingCall(info: IncomingCallInfo)
@@ -93,6 +94,15 @@ class SignalingClient(
                 on(Socket.EVENT_DISCONNECT) {
                     Log.d(TAG, "Socket disconnected")
                     listener.onConnectionChanged(false)
+                }
+
+                on("pong-health") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    val sentAt = obj.optLong("sentAt", 0L)
+                    if (sentAt > 0L) {
+                        val rtt = (System.currentTimeMillis() - sentAt).toInt().coerceAtLeast(1)
+                        listener.onHealthPongReceived(rtt)
+                    }
                 }
 
                 on("contacts-presence") { args ->
@@ -495,9 +505,32 @@ class SignalingClient(
         })
     }
 
+    fun sendUpdateProfile(
+        name: String,
+        username: String,
+        bio: String,
+        activePhotoBase64: String?,
+        photoVisibility: String,
+        lastSeenVisibility: String,
+        callVisibility: String
+    ) {
+        socket?.emit("update-profile", JSONObject().apply {
+            put("name", name)
+            put("username", username)
+            put("bio", bio)
+            put("activePhoto", activePhotoBase64 ?: JSONObject.NULL)
+            put("photoVisibility", photoVisibility)
+            put("lastSeenVisibility", lastSeenVisibility)
+            put("callVisibility", callVisibility)
+        })
+    }
+
     private fun parsePresenceUser(obj: JSONObject): OnlineUser = OnlineUser(
         userId = obj.optString("userId"),
         name = obj.optString("name"),
+        username = obj.optString("username"),
+        bio = obj.optString("bio"),
+        avatarBase64 = obj.optString("avatarBase64").takeIf { it.isNotBlank() && it != "null" },
         isOnline = obj.optBoolean("isOnline", obj.optBoolean("online", true)),
         inCall = obj.optBoolean("inCall", false),
         lastSeenMillis = obj.optLong("lastSeen", 0L),
@@ -569,6 +602,12 @@ class SignalingClient(
                 add(PollOptionItem(id = o.optInt("id", i), label = o.optString("label"), votes = votes))
             }
         }
+    }
+
+    fun sendHealthPing() {
+        socket?.emit("ping-health", JSONObject().apply {
+            put("sentAt", System.currentTimeMillis())
+        })
     }
 
     fun isConnected(): Boolean = socket?.connected() == true

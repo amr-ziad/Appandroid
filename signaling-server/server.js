@@ -222,16 +222,35 @@ const blockedUsers = new Map(
 const rooms = new Map(Object.entries(persisted.rooms || {})); // roomId -> { id, name, isChannel, ownerPhone, members, messages }
 const userContactWatchers = new Map(); // userId -> Set<phone> (only contacts this user synced/added)
 
-function buildContactPresence(phone, fallbackName) {
+function canViewerSeeSetting(ownerPhone, viewerPhone, visibility) {
+  if (ownerPhone === viewerPhone) return true;
+  if (visibility === "nobody") return false;
+  if (visibility === "contacts") {
+    const ownerContacts = userContactWatchers.get(ownerPhone);
+    return Boolean(ownerContacts && ownerContacts.has(viewerPhone));
+  }
+  return true; // "everyone"
+}
+
+function buildContactPresence(phone, fallbackName, viewerPhone = null) {
   const onlineInfo = connectedUsers.get(phone);
   const profile = userProfiles.get(phone);
   if (!onlineInfo && !profile) return null; // Not registered on Wasl!
+
+  const photoVis = profile?.photoVisibility || "everyone";
+  const lastSeenVis = profile?.lastSeenVisibility || "everyone";
+  const showPhoto = viewerPhone ? canViewerSeeSetting(phone, viewerPhone, photoVis) : photoVis === "everyone";
+  const showLastSeen = viewerPhone ? canViewerSeeSetting(phone, viewerPhone, lastSeenVis) : lastSeenVis === "everyone";
+
   return {
     userId: phone,
     name: fallbackName || onlineInfo?.name || profile?.name || phone,
-    isOnline: Boolean(onlineInfo),
+    username: profile?.username || "",
+    bio: profile?.bio || "",
+    avatarBase64: showPhoto ? (profile?.activePhoto || null) : null,
+    isOnline: showLastSeen ? Boolean(onlineInfo) : false,
     inCall: Boolean(onlineInfo?.inCall),
-    lastSeen: onlineInfo ? Date.now() : (profile?.lastSeen || 0),
+    lastSeen: showLastSeen ? (onlineInfo ? Date.now() : (profile?.lastSeen || 0)) : 0,
     publicKey: publicKeys.get(phone) || null,
   };
 }
@@ -245,7 +264,7 @@ function sendScopedContactsTo(userId, targetSocket) {
   const matched = [];
   for (const phone of watched) {
     if (phone === userId) continue;
-    const item = buildContactPresence(phone, null);
+    const item = buildContactPresence(phone, null, userId);
     if (item) matched.push(item);
   }
   targetSocket.emit("contacts-presence", matched);
@@ -253,12 +272,14 @@ function sendScopedContactsTo(userId, targetSocket) {
 
 // Privacy-first presence broadcast: notifies ONLY users who have `changedUserId` in their contacts!
 function notifyWatchersOfPresence(changedUserId) {
-  const presence = buildContactPresence(changedUserId, null);
   for (const [watcherId, watcherInfo] of connectedUsers.entries()) {
     if (watcherId === changedUserId) continue;
     const watched = userContactWatchers.get(watcherId);
-    if (watched && watched.has(changedUserId) && presence) {
-      io.to(watcherInfo.socketId).emit("presence-update", presence);
+    if (watched && watched.has(changedUserId)) {
+      const presence = buildContactPresence(changedUserId, null, watcherId);
+      if (presence) {
+        io.to(watcherInfo.socketId).emit("presence-update", presence);
+      }
     }
   }
 }
@@ -497,6 +518,10 @@ io.on("connection", (socket) => {
     return sockRate.count <= 25;
   }
 
+  socket.on("ping-health", ({ sentAt } = {}) => {
+    socket.emit("pong-health", { sentAt: sentAt || Date.now(), serverAt: Date.now() });
+  });
+
   socket.on("register", ({ userId, name, fcmToken, publicKey }) => {
     if (!userId || !allowSocketAction()) return;
     // Prevent hijacking an active phone session with a mismatched device public key
@@ -543,6 +568,29 @@ io.on("connection", (socket) => {
       offlineMessages.delete(userId);
       saveStore();
     }
+  });
+
+  // Profile, Avatar & Privacy Settings Update (Telegram-style visibility controls)
+  socket.on("update-profile", ({ name, username, bio, activePhoto, photoVisibility, lastSeenVisibility, callVisibility }) => {
+    const userId = socket.data.userId;
+    if (!userId || !allowSocketAction()) return;
+    const prev = userProfiles.get(userId) || {};
+    const updated = {
+      ...prev,
+      name: name ? String(name).trim().slice(0, 60) : (prev.name || userId),
+      username: username !== undefined ? String(username).trim().replace(/^@/, "").slice(0, 32) : (prev.username || ""),
+      bio: bio !== undefined ? String(bio).trim().slice(0, 140) : (prev.bio || ""),
+      activePhoto: activePhoto !== undefined ? (activePhoto ? String(activePhoto).slice(0, 350000) : null) : (prev.activePhoto || null),
+      photoVisibility: photoVisibility || prev.photoVisibility || "everyone",
+      lastSeenVisibility: lastSeenVisibility || prev.lastSeenVisibility || "everyone",
+      callVisibility: callVisibility || prev.callVisibility || "everyone",
+      lastSeen: Date.now(),
+    };
+    userProfiles.set(userId, updated);
+    const conn = connectedUsers.get(userId);
+    if (conn) conn.name = updated.name;
+    saveStore();
+    notifyWatchersOfPresence(userId);
   });
 
   // Privacy-first Contact Sync: intersects submitted phone numbers with registered Wasl users ONLY
@@ -767,7 +815,9 @@ io.on("connection", (socket) => {
 
   socket.on("call-user", async ({ callId, callerId, callerName, calleeId, callType }) => {
     if (!socket.data.userId || socket.data.userId !== callerId) return;
-    if (isBlockedBy(calleeId, callerId)) {
+    const calleeProfile = userProfiles.get(calleeId);
+    const callVis = calleeProfile?.callVisibility || "everyone";
+    if (isBlockedBy(calleeId, callerId) || !canViewerSeeSetting(calleeId, callerId, callVis)) {
       socket.emit("call-unavailable", { callId: callId || "", calleeId, reason: "Unavailable" });
       return;
     }

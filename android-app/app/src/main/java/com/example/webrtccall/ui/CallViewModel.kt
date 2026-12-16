@@ -27,6 +27,8 @@ import com.example.webrtccall.model.IncomingCallInfo
 import com.example.webrtccall.model.MessageKind
 import com.example.webrtccall.model.NetworkQuality
 import com.example.webrtccall.model.OnlineUser
+import com.example.webrtccall.model.PrivacyVisibility
+import com.example.webrtccall.model.ProfilePhotoItem
 import com.example.webrtccall.service.AppConnectionManager
 import com.example.webrtccall.service.CallActionBus
 import com.example.webrtccall.service.CallActionEvent
@@ -73,6 +75,16 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         CallUiState(
             localUserId = storage.getUserId(),
             localUserName = storage.getUserName(),
+            localUsername = storage.getUsername(),
+            localBio = storage.getBio(),
+            profilePhotos = storage.loadProfilePhotos(),
+            activeProfilePhotoId = storage.getActiveProfilePhotoId(),
+            photoVisibility = storage.getPhotoVisibility(),
+            lastSeenVisibility = storage.getLastSeenVisibility(),
+            phoneVisibility = storage.getPhoneVisibility(),
+            callVisibility = storage.getCallVisibility(),
+            notificationsEnabled = storage.isNotificationsEnabled(),
+            chatFontScale = storage.getChatFontScale(),
             isRegistered = storage.isLoggedIn(),
             isBackgroundServiceRunning = CallBackgroundService.isRunning,
             isDarkTheme = storage.isDarkTheme(),
@@ -336,6 +348,14 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             combine(
+                AppConnectionManager.internetStatus,
+                AppConnectionManager.serverPingMs
+            ) { netStatus, pingMs -> netStatus to pingMs }.collect { (netStatus, pingMs) ->
+                _uiState.update { it.copy(internetStatus = netStatus, serverPingMs = pingMs) }
+            }
+        }
+        viewModelScope.launch {
+            combine(
                 AppConnectionManager.isConnected,
                 AppConnectionManager.onlineUsers,
                 AppConnectionManager.typingPeers,
@@ -356,7 +376,8 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val onlinePhones = users.filter { it.isOnline }.map { CallStorage.normalizePhone(it.userId) }.toSet()
                 val onlineNames = users.associate { CallStorage.normalizePhone(it.userId) to it.name }
-                val threads = storage.buildChatThreads(onlinePhones, onlineNames, typing)
+                val avatarMap = users.associate { CallStorage.normalizePhone(it.userId) to it.avatarBase64 }
+                val threads = storage.buildChatThreads(onlinePhones, onlineNames, avatarMap, typing)
                 val openPeer = _uiState.value.openChatPeerPhone
                 val activeMessages = if (openPeer != null) {
                     storage.loadMessagesForPeer(openPeer)
@@ -897,6 +918,104 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         val updated = storage.unblockPhone(phone)
         AppConnectionManager.sendUnblockUser(phone)
         _uiState.update { it.copy(blockedPhones = updated) }
+    }
+
+    // --- Telegram-Style Profile Photos, Account Info & Privacy Rules ---
+
+    fun addProfilePhoto(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val base64 = ImageMediaHelper.compressUriToBase64(appContext, uri, maxDim = 360) ?: return@launch
+            val photoId = "pf_${System.currentTimeMillis()}"
+            val storedRef = EncryptedMediaStore.saveBase64AsEncryptedFile(appContext, photoId, base64)
+            val newItem = ProfilePhotoItem(id = photoId, storedRef = storedRef)
+            val updated = (listOf(newItem) + storage.loadProfilePhotos()).take(10)
+            storage.saveProfilePhotos(updated)
+            storage.setActiveProfilePhotoId(photoId)
+            _uiState.update {
+                it.copy(profilePhotos = updated, activeProfilePhotoId = photoId)
+            }
+            AppConnectionManager.syncLocalProfileToServer(appContext)
+        }
+    }
+
+    fun selectActiveProfilePhoto(photoId: String) {
+        storage.setActiveProfilePhotoId(photoId)
+        _uiState.update { it.copy(activeProfilePhotoId = photoId) }
+        viewModelScope.launch(Dispatchers.IO) {
+            AppConnectionManager.syncLocalProfileToServer(appContext)
+        }
+    }
+
+    fun deleteProfilePhoto(photoId: String) {
+        val current = storage.loadProfilePhotos()
+        current.firstOrNull { it.id == photoId }?.let {
+            EncryptedMediaStore.deleteIfFileRef(appContext, it.storedRef)
+        }
+        val remaining = current.filterNot { it.id == photoId }
+        storage.saveProfilePhotos(remaining)
+        val nextActive = if (_uiState.value.activeProfilePhotoId == photoId) {
+            remaining.firstOrNull()?.id
+        } else {
+            _uiState.value.activeProfilePhotoId
+        }
+        storage.setActiveProfilePhotoId(nextActive)
+        _uiState.update { it.copy(profilePhotos = remaining, activeProfilePhotoId = nextActive) }
+        viewModelScope.launch(Dispatchers.IO) {
+            AppConnectionManager.syncLocalProfileToServer(appContext)
+        }
+    }
+
+    fun updateProfileInfo(name: String, username: String, bio: String) {
+        storage.setUserName(name)
+        storage.setUsername(username)
+        storage.setBio(bio)
+        _uiState.update {
+            it.copy(localUserName = name, localUsername = username, localBio = bio)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            AppConnectionManager.syncLocalProfileToServer(appContext)
+        }
+    }
+
+    fun setPhotoVisibility(v: PrivacyVisibility) {
+        storage.setPhotoVisibility(v)
+        _uiState.update { it.copy(photoVisibility = v) }
+        viewModelScope.launch(Dispatchers.IO) { AppConnectionManager.syncLocalProfileToServer(appContext) }
+    }
+
+    fun setLastSeenVisibility(v: PrivacyVisibility) {
+        storage.setLastSeenVisibility(v)
+        _uiState.update { it.copy(lastSeenVisibility = v) }
+        viewModelScope.launch(Dispatchers.IO) { AppConnectionManager.syncLocalProfileToServer(appContext) }
+    }
+
+    fun setPhoneVisibility(v: PrivacyVisibility) {
+        storage.setPhoneVisibility(v)
+        _uiState.update { it.copy(phoneVisibility = v) }
+    }
+
+    fun setCallVisibility(v: PrivacyVisibility) {
+        storage.setCallVisibility(v)
+        _uiState.update { it.copy(callVisibility = v) }
+        viewModelScope.launch(Dispatchers.IO) { AppConnectionManager.syncLocalProfileToServer(appContext) }
+    }
+
+    fun toggleNotificationsEnabled() {
+        val next = !_uiState.value.notificationsEnabled
+        storage.setNotificationsEnabled(next)
+        _uiState.update { it.copy(notificationsEnabled = next) }
+    }
+
+    fun setChatFontScale(scale: Float) {
+        storage.setChatFontScale(scale)
+        _uiState.update { it.copy(chatFontScale = scale) }
+    }
+
+    fun clearTempCache() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { appContext.cacheDir.listFiles()?.forEach { it.delete() } }
+            _uiState.update { it.copy(statusMessage = "تم مسح الكاش المؤقت بنجاح") }
+        }
     }
 
     fun onChatTextTyping(hasText: Boolean) {

@@ -80,7 +80,10 @@ import androidx.compose.ui.unit.sp
 import com.example.webrtccall.media.ImageMediaHelper
 import com.example.webrtccall.model.ChatWallpaper
 import com.example.webrtccall.model.DirectMessage
+import com.example.webrtccall.model.InternetStatus
 import com.example.webrtccall.model.MessageKind
+import com.example.webrtccall.ui.components.ConnectivityStatusBanner
+import com.example.webrtccall.ui.components.WaslAvatar
 import com.example.webrtccall.ui.theme.AcceptGreen
 import com.example.webrtccall.ui.theme.AccentCyan
 import com.example.webrtccall.ui.theme.LocalWaslColors
@@ -94,6 +97,11 @@ import java.util.Locale
 fun ChatScreen(
     peerPhone: String,
     peerName: String,
+    peerAvatarBase64: String?,
+    peerLastSeenMillis: Long,
+    internetStatus: InternetStatus,
+    serverPingMs: Int?,
+    fontScale: Float,
     isPeerOnline: Boolean,
     isPeerTyping: Boolean,
     isPeerBlocked: Boolean,
@@ -183,31 +191,14 @@ fun ChatScreen(
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "رجوع", tint = colors.textPrimary)
                     }
 
-                    Box {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(colors.primary),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = peerName.ifBlank { peerPhone }.take(1).uppercase(),
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 17.sp
-                            )
-                        }
-                        if (isPeerOnline) {
-                            Box(
-                                modifier = Modifier
-                                    .size(11.dp)
-                                    .align(Alignment.BottomEnd)
-                                    .clip(CircleShape)
-                                    .background(AcceptGreen)
-                            )
-                        }
-                    }
+                    WaslAvatar(
+                        seed = peerPhone,
+                        name = peerName,
+                        size = 42.dp,
+                        avatarRef = peerAvatarBase64,
+                        isOnline = isPeerOnline,
+                        borderBg = colors.surface
+                    )
 
                     Spacer(Modifier.width(10.dp))
 
@@ -224,12 +215,19 @@ fun ChatScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        val offlineLabel = remember(peerLastSeenMillis, peerPhone) {
+                            if (peerLastSeenMillis > 0L) {
+                                "آخر ظهور ${SimpleDateFormat("HH:mm • dd/MM", Locale.getDefault()).format(Date(peerLastSeenMillis))}"
+                            } else {
+                                peerPhone
+                            }
+                        }
                         Text(
                             text = when {
                                 isPeerBlocked -> "محظور"
                                 isPeerTyping -> "يكتب الآن..."
                                 isPeerOnline -> "متصل الآن • E2EE"
-                                else -> peerPhone
+                                else -> offlineLabel
                             },
                             color = when {
                                 isPeerBlocked -> RejectRed
@@ -280,6 +278,9 @@ fun ChatScreen(
                 }
             }
         }
+
+        // Live Internet Health Banner
+        ConnectivityStatusBanner(status = internetStatus, pingMs = serverPingMs)
 
         // Pinned Message Banner
         if (pinnedMsg != null) {
@@ -366,6 +367,7 @@ fun ChatScreen(
             items(paginatedMessages, key = { it.id }) { msg ->
                 WaslMessageBubble(
                     message = msg,
+                    fontScale = fontScale,
                     isPlayingVoice = playingVoiceMsgId == msg.id,
                     onLongPress = { actionTargetMsg = msg },
                     onTogglePlayVoice = { onTogglePlayVoice(msg.id, msg.text) }
@@ -659,6 +661,7 @@ private fun MessageActionItem(
 @Composable
 private fun WaslMessageBubble(
     message: DirectMessage,
+    fontScale: Float,
     isPlayingVoice: Boolean,
     onLongPress: () -> Unit,
     onTogglePlayVoice: () -> Unit
@@ -691,24 +694,32 @@ private fun WaslMessageBubble(
                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                     if (!message.replyToPreview.isNullOrBlank()) {
                         Surface(
-                            color = Color.Black.copy(alpha = 0.18f),
-                            shape = RoundedCornerShape(8.dp),
+                            color = Color.Black.copy(alpha = 0.2f),
+                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
                         ) {
-                            Text(
-                                text = message.replyToPreview,
-                                color = colors.accent,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.dp)
+                                        .height(26.dp)
+                                        .background(colors.accent)
+                                )
+                                Text(
+                                    text = message.replyToPreview,
+                                    color = colors.accent,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
                         }
                     }
 
                     when (message.kind) {
                         MessageKind.TEXT -> {
-                            Text(text = message.text, color = colors.textPrimary, fontSize = 15.sp)
+                            Text(text = message.text, color = colors.textPrimary, fontSize = (15f * fontScale).sp)
                         }
                         MessageKind.VOICE -> {
                             Row(

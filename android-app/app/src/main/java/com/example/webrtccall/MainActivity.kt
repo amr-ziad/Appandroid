@@ -49,6 +49,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val profilePhotoPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.addProfilePhoto(uri)
+        }
+    }
+
     private val contactsPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -142,11 +150,11 @@ class MainActivity : ComponentActivity() {
                     state.openChatPeerPhone != null -> {
                         val peerPhone = state.openChatPeerPhone!!
                         val normPeer = CallStorage.normalizePhone(peerPhone)
-                        val isOnline = state.onlineUsers.any {
-                            CallStorage.normalizePhone(it.userId) == normPeer && it.isOnline
+                        val matchedPeer = state.onlineUsers.firstOrNull {
+                            CallStorage.normalizePhone(it.userId) == normPeer
                         }
+                        val isOnline = matchedPeer?.isOnline == true
                         val isTyping = normPeer in state.typingPeers
-
                         val isBlocked = normPeer in state.blockedPhones
 
                         BackHandler { viewModel.closeChat() }
@@ -154,6 +162,11 @@ class MainActivity : ComponentActivity() {
                         ChatScreen(
                             peerPhone = peerPhone,
                             peerName = state.openChatPeerName,
+                            peerAvatarBase64 = matchedPeer?.avatarBase64,
+                            peerLastSeenMillis = matchedPeer?.lastSeenMillis ?: 0L,
+                            internetStatus = state.internetStatus,
+                            serverPingMs = state.serverPingMs,
+                            fontScale = state.chatFontScale,
                             isPeerOnline = isOnline,
                             isPeerTyping = isTyping,
                             isPeerBlocked = isBlocked,
@@ -293,6 +306,39 @@ class MainActivity : ComponentActivity() {
                             },
                             onUnblockUser = { phone ->
                                 viewModel.unblockUser(phone)
+                            },
+                            onPickProfilePhoto = {
+                                profilePhotoPickerLauncher.launch("image/*")
+                            },
+                            onSelectActivePhoto = { id ->
+                                viewModel.selectActiveProfilePhoto(id)
+                            },
+                            onDeleteProfilePhoto = { id ->
+                                viewModel.deleteProfilePhoto(id)
+                            },
+                            onUpdateProfileInfo = { name, username, bio ->
+                                viewModel.updateProfileInfo(name, username, bio)
+                            },
+                            onSetPhotoVisibility = { v ->
+                                viewModel.setPhotoVisibility(v)
+                            },
+                            onSetLastSeenVisibility = { v ->
+                                viewModel.setLastSeenVisibility(v)
+                            },
+                            onSetPhoneVisibility = { v ->
+                                viewModel.setPhoneVisibility(v)
+                            },
+                            onSetCallVisibility = { v ->
+                                viewModel.setCallVisibility(v)
+                            },
+                            onToggleNotifications = {
+                                viewModel.toggleNotificationsEnabled()
+                            },
+                            onSetFontScale = { scale ->
+                                viewModel.setChatFontScale(scale)
+                            },
+                            onClearCache = {
+                                viewModel.clearTempCache()
                             },
                             onPreviewVoiceUi = {
                                 viewModel.launchVoiceUiDemo()

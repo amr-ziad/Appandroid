@@ -1,0 +1,832 @@
+package com.example.webrtccall.ui.screens
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.AddAPhoto
+import androidx.compose.material.icons.rounded.AlternateEmail
+import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Phone
+import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.Screenshot
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.webrtccall.media.ImageMediaHelper
+import com.example.webrtccall.model.CallUiState
+import com.example.webrtccall.model.ChatWallpaper
+import com.example.webrtccall.model.PrivacyVisibility
+import com.example.webrtccall.model.ProfilePhotoItem
+import com.example.webrtccall.ui.components.WaslAvatar
+import com.example.webrtccall.ui.theme.AcceptGreen
+import com.example.webrtccall.ui.theme.LocalWaslColors
+import com.example.webrtccall.ui.theme.RejectRed
+import com.example.webrtccall.ui.theme.WaslGold
+
+@Composable
+fun TelegramFullSettingsScreen(
+    state: CallUiState,
+    onPickProfilePhoto: () -> Unit,
+    onSelectActivePhoto: (String) -> Unit,
+    onDeleteProfilePhoto: (String) -> Unit,
+    onUpdateProfileInfo: (name: String, username: String, bio: String) -> Unit,
+    onSetPhotoVisibility: (PrivacyVisibility) -> Unit,
+    onSetLastSeenVisibility: (PrivacyVisibility) -> Unit,
+    onSetPhoneVisibility: (PrivacyVisibility) -> Unit,
+    onSetCallVisibility: (PrivacyVisibility) -> Unit,
+    onToggleNotifications: () -> Unit,
+    onToggleDarkTheme: () -> Unit,
+    onSelectWallpaper: (ChatWallpaper) -> Unit,
+    onSetFontScale: (Float) -> Unit,
+    onToggleScreenshotBlocked: () -> Unit,
+    onSetAppPin: (String?) -> Unit,
+    onUnblockUser: (String) -> Unit,
+    onClearCache: () -> Unit,
+    onPreviewVoiceUi: () -> Unit,
+    onLogout: () -> Unit
+) {
+    val colors = LocalWaslColors.current
+    val activePhotoRef = remember(state.profilePhotos, state.activeProfilePhotoId) {
+        state.profilePhotos.firstOrNull { it.id == state.activeProfilePhotoId }?.storedRef
+            ?: state.profilePhotos.firstOrNull()?.storedRef
+    }
+
+    var showEditProfileDialog by remember { mutableStateOf(false) }
+    var showPhotoGalleryDialog by remember { mutableStateOf(false) }
+    var showPrivacyDialog by remember { mutableStateOf(false) }
+    var showChatSettingsDialog by remember { mutableStateOf(false) }
+    var showPinDialog by remember { mutableStateOf(false) }
+    var showBlockedDialog by remember { mutableStateOf(false) }
+    var pinDraft by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // 1. Telegram-Style Profile Header with Floating Camera Button
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(24.dp))
+                .background(
+                    Brush.linearGradient(
+                        if (colors.isDark) listOf(Color(0xFF0E3440), Color(0xFF102438))
+                        else listOf(Color(0xFF0D9488), Color(0xFF0284C7))
+                    )
+                )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 22.dp, horizontal = 18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(contentAlignment = Alignment.BottomEnd) {
+                    Box(modifier = Modifier.clickable { showPhotoGalleryDialog = true }) {
+                        WaslAvatar(
+                            seed = state.localUserId,
+                            name = state.localUserName,
+                            size = 88.dp,
+                            avatarRef = activePhotoRef,
+                            borderBg = Color(0xFF0E3440)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(colors.primary)
+                            .border(2.dp, Color(0xFF0E3440), CircleShape)
+                            .clickable(onClick = onPickProfilePhoto),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PhotoCamera,
+                            contentDescription = "رفع صورة شخصية",
+                            tint = Color.White,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                Text(
+                    text = state.localUserName,
+                    color = Color.White,
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = buildString {
+                        append(state.localUserId)
+                        if (state.localUsername.isNotBlank()) append(" • @${state.localUsername}")
+                    },
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 13.sp
+                )
+                if (state.localBio.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = state.localBio,
+                        color = Color.White.copy(alpha = 0.78f),
+                        fontSize = 12.sp
+                    )
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color.White.copy(alpha = 0.14f),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable { showPhotoGalleryDialog = true }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.AddAPhoto, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("صوري (${state.profilePhotos.size})", color = Color.White, fontSize = 12.sp)
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color.White.copy(alpha = 0.14f),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable { showEditProfileDialog = true }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.Edit, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("تعديل الملف", color = Color.White, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Account Info Card (Like Telegram's "الحساب" Block)
+        SettingsGroupCard(title = "الحساب") {
+            TelegramSettingsRow(
+                icon = Icons.Rounded.Phone,
+                iconBg = Color(0xFF10B981),
+                title = state.localUserId,
+                subtitle = "رقم الجوال (اضغط لتغيير من يراه)",
+                onClick = { showPrivacyDialog = true }
+            )
+            HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
+            TelegramSettingsRow(
+                icon = Icons.Rounded.AlternateEmail,
+                iconBg = Color(0xFF0EA5E9),
+                title = if (state.localUsername.isNotBlank()) "@${state.localUsername}" else "لا يوجد اسم مستخدم",
+                subtitle = "اسم المستخدم",
+                onClick = { showEditProfileDialog = true }
+            )
+            HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
+            TelegramSettingsRow(
+                icon = Icons.Rounded.Info,
+                iconBg = Color(0xFF8B5CF6),
+                title = state.localBio.ifBlank { "أضف نبذة تعريفية عنك..." },
+                subtitle = "النبذة التعريفية (Bio)",
+                onClick = { showEditProfileDialog = true }
+            )
+        }
+
+        // 3. Main Telegram Settings Block
+        SettingsGroupCard(title = "الإعدادات") {
+            TelegramSettingsRow(
+                icon = Icons.Rounded.Lock,
+                iconBg = Color(0xFF64748B),
+                title = "الخصوصية والأمان",
+                subtitle = "الصورة: ${state.photoVisibility.labelAr} • الظهور: ${state.lastSeenVisibility.labelAr}",
+                onClick = { showPrivacyDialog = true }
+            )
+            HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
+            TelegramSettingsRow(
+                icon = Icons.Rounded.Notifications,
+                iconBg = Color(0xFFEF4444),
+                title = "الإشعارات والأصوات",
+                subtitle = if (state.notificationsEnabled) "مفعّلة • الخدمة الخلفية نشطة" else "مكتومة",
+                trailing = {
+                    Switch(checked = state.notificationsEnabled, onCheckedChange = { onToggleNotifications() })
+                },
+                onClick = onToggleNotifications
+            )
+            HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
+            TelegramSettingsRow(
+                icon = Icons.Rounded.Palette,
+                iconBg = Color(0xFF06B6D4),
+                title = "إعدادات المحادثات والمظهر",
+                subtitle = "${if (state.isDarkTheme) "داكن" else "فاتح"} • خلفية ${state.chatWallpaper.labelAr}",
+                onClick = { showChatSettingsDialog = true }
+            )
+            HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
+            TelegramSettingsRow(
+                icon = Icons.Rounded.Storage,
+                iconBg = Color(0xFF22C55E),
+                title = "البيانات والتخزين",
+                subtitle = "مسح الملفات المؤقتة والكاش",
+                onClick = onClearCache
+            )
+            HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
+            TelegramSettingsRow(
+                icon = Icons.Rounded.Devices,
+                iconBg = Color(0xFFF59E0B),
+                title = "الأجهزة وحالة التشفير",
+                subtitle = "AndroidKeyStore • ECDH P-256 + AES-256-GCM",
+                onClick = onPreviewVoiceUi
+            )
+        }
+
+        // 4. Quick Security Toggles Card
+        SettingsGroupCard(title = "حماية سريعة") {
+            TelegramSettingsRow(
+                icon = Icons.Rounded.Key,
+                iconBg = WaslGold,
+                title = "قفل رمز المرور (PIN)",
+                subtitle = if (state.isAppLockEnabled) "مفعّل (PBKDF2 100k + حماية التخمين)" else "غير مفعّل",
+                onClick = {
+                    if (state.isAppLockEnabled) onSetAppPin(null)
+                    else {
+                        pinDraft = ""
+                        showPinDialog = true
+                    }
+                }
+            )
+            HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
+            TelegramSettingsRow(
+                icon = Icons.Rounded.Screenshot,
+                iconBg = Color(0xFF6366F1),
+                title = "منع لقطات الشاشة (FLAG_SECURE)",
+                subtitle = if (state.isScreenshotBlocked) "مفعّل — التصوير محجوب" else "غير مفعّل",
+                trailing = {
+                    Switch(checked = state.isScreenshotBlocked, onCheckedChange = { onToggleScreenshotBlocked() })
+                },
+                onClick = onToggleScreenshotBlocked
+            )
+            HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
+            TelegramSettingsRow(
+                icon = Icons.Rounded.Block,
+                iconBg = RejectRed,
+                title = "المستخدمون المحظورون",
+                subtitle = "${state.blockedPhones.size} مستخدم",
+                onClick = { showBlockedDialog = true }
+            )
+        }
+
+        OutlinedButton(
+            onClick = onPreviewVoiceUi,
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+            shape = RoundedCornerShape(14.dp)
+        ) {
+            Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = colors.accent)
+            Spacer(Modifier.width(8.dp))
+            Text("معاينة شاشة المكالمة الصوتية", color = colors.accent)
+        }
+
+        Button(
+            onClick = onLogout,
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = RejectRed.copy(alpha = 0.16f))
+        ) {
+            Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, tint = RejectRed)
+            Spacer(Modifier.width(8.dp))
+            Text("تسجيل الخروج من الحساب", color = RejectRed, fontWeight = FontWeight.Bold)
+        }
+
+        Spacer(Modifier.height(10.dp))
+    }
+
+    // --- Dialog 1: Multi-Photo Profile Gallery (Upload, Choose Active, Delete) ---
+    if (showPhotoGalleryDialog) {
+        ProfilePhotosGalleryDialog(
+            photos = state.profilePhotos,
+            activePhotoId = state.activeProfilePhotoId,
+            photoVisibility = state.photoVisibility,
+            onDismiss = { showPhotoGalleryDialog = false },
+            onAddPhoto = {
+                showPhotoGalleryDialog = false
+                onPickProfilePhoto()
+            },
+            onSelectActive = onSelectActivePhoto,
+            onDeletePhoto = onDeleteProfilePhoto,
+            onChangeVisibility = onSetPhotoVisibility
+        )
+    }
+
+    // --- Dialog 2: Edit Profile (Name, @username, Bio) ---
+    if (showEditProfileDialog) {
+        var nameDraft by remember { mutableStateOf(state.localUserName) }
+        var userDraft by remember { mutableStateOf(state.localUsername) }
+        var bioDraft by remember { mutableStateOf(state.localBio) }
+
+        AlertDialog(
+            onDismissRequest = { showEditProfileDialog = false },
+            containerColor = colors.surface,
+            title = { Text("تعديل الملف الشخصي", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = nameDraft,
+                        onValueChange = { nameDraft = it },
+                        label = { Text("الاسم") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = userDraft,
+                        onValueChange = { userDraft = it.filter { ch -> ch.isLetterOrDigit() || ch == '_' } },
+                        label = { Text("اسم المستخدم (@username)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = bioDraft,
+                        onValueChange = { if (it.length <= 140) bioDraft = it },
+                        label = { Text("النبذة التعريفية (Bio)") },
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (nameDraft.trim().isNotEmpty()) {
+                            onUpdateProfileInfo(nameDraft.trim(), userDraft.trim(), bioDraft.trim())
+                            showEditProfileDialog = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                ) {
+                    Text("حفظ", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditProfileDialog = false }) {
+                    Text("إلغاء", color = colors.textSecondary)
+                }
+            }
+        )
+    }
+
+    // --- Dialog 3: Telegram Privacy & Visibility Controls ---
+    if (showPrivacyDialog) {
+        AlertDialog(
+            onDismissRequest = { showPrivacyDialog = false },
+            containerColor = colors.surface,
+            title = { Text("الخصوصية ومن يرى بياناتك", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    PrivacySelectorBlock(
+                        icon = Icons.Rounded.Person,
+                        title = "من يرى صورتي الشخصية؟",
+                        selected = state.photoVisibility,
+                        onSelect = onSetPhotoVisibility
+                    )
+                    PrivacySelectorBlock(
+                        icon = Icons.Rounded.Visibility,
+                        title = "من يرى آخر ظهور ومتصل الآن؟",
+                        selected = state.lastSeenVisibility,
+                        onSelect = onSetLastSeenVisibility
+                    )
+                    PrivacySelectorBlock(
+                        icon = Icons.Rounded.Phone,
+                        title = "من يرى رقم جوالي؟",
+                        selected = state.phoneVisibility,
+                        onSelect = onSetPhoneVisibility
+                    )
+                    PrivacySelectorBlock(
+                        icon = Icons.Rounded.Call,
+                        title = "من يستطيع الاتصال بي؟",
+                        selected = state.callVisibility,
+                        onSelect = onSetCallVisibility
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { showPrivacyDialog = false },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                ) {
+                    Text("تم الحفظ", color = Color.White)
+                }
+            }
+        )
+    }
+
+    // --- Dialog 4: Chat Appearance Settings ---
+    if (showChatSettingsDialog) {
+        AlertDialog(
+            onDismissRequest = { showChatSettingsDialog = false },
+            containerColor = colors.surface,
+            title = { Text("إعدادات المحادثات والمظهر", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.DarkMode, null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("الوضع الليلي", color = colors.textPrimary, fontSize = 14.sp)
+                        }
+                        Switch(checked = state.isDarkTheme, onCheckedChange = { onToggleDarkTheme() })
+                    }
+                    Text("خلفية المحادثات", color = colors.textSecondary, fontSize = 12.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ChatWallpaper.entries.forEach { wp ->
+                            FilterChip(
+                                selected = state.chatWallpaper == wp,
+                                onClick = { onSelectWallpaper(wp) },
+                                label = { Text(wp.labelAr, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                    Text("حجم الخط", color = colors.textSecondary, fontSize = 12.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(0.9f to "صغير", 1.0f to "متوسط", 1.15f to "كبير").forEach { (scale, label) ->
+                            FilterChip(
+                                selected = state.chatFontScale == scale,
+                                onClick = { onSetFontScale(scale) },
+                                label = { Text(label, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showChatSettingsDialog = false }) {
+                    Text("إغلاق", color = colors.accent)
+                }
+            }
+        )
+    }
+
+    // --- Dialog 5: PIN Setup ---
+    if (showPinDialog) {
+        AlertDialog(
+            onDismissRequest = { showPinDialog = false },
+            containerColor = colors.surface,
+            title = { Text("تعيين رمز قفل (4 أرقام)", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = pinDraft,
+                    onValueChange = { if (it.length <= 4 && it.all { c -> c.isDigit() }) pinDraft = it },
+                    label = { Text("أدخل 4 أرقام") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (pinDraft.length == 4) {
+                            onSetAppPin(pinDraft)
+                            showPinDialog = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                ) {
+                    Text("حفظ القفل", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPinDialog = false }) {
+                    Text("إلغاء", color = colors.textSecondary)
+                }
+            }
+        )
+    }
+
+    // --- Dialog 6: Blocked Users ---
+    if (showBlockedDialog) {
+        AlertDialog(
+            onDismissRequest = { showBlockedDialog = false },
+            containerColor = colors.surface,
+            title = { Text("المستخدمون المحظورون", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                if (state.blockedPhones.isEmpty()) {
+                    Text("لا يوجد مستخدمون محظورون حاليًا.", color = colors.textSecondary, fontSize = 13.sp)
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        state.blockedPhones.forEach { phone ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(phone, color = colors.textPrimary, fontSize = 14.sp)
+                                TextButton(onClick = { onUnblockUser(phone) }) {
+                                    Text("إلغاء الحظر", color = colors.accent)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showBlockedDialog = false }) {
+                    Text("إغلاق", color = colors.accent)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ProfilePhotosGalleryDialog(
+    photos: List<ProfilePhotoItem>,
+    activePhotoId: String?,
+    photoVisibility: PrivacyVisibility,
+    onDismiss: () -> Unit,
+    onAddPhoto: () -> Unit,
+    onSelectActive: (String) -> Unit,
+    onDeletePhoto: (String) -> Unit,
+    onChangeVisibility: (PrivacyVisibility) -> Unit
+) {
+    val colors = LocalWaslColors.current
+    val context = LocalContext.current
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surface,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("صور الملف الشخصي", color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                TextButton(onClick = onAddPhoto) {
+                    Icon(Icons.Rounded.AddAPhoto, null, tint = colors.accent, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("رفع صورة", color = colors.accent, fontSize = 12.sp)
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (photos.isEmpty()) {
+                    Text(
+                        text = "لم ترفع أي صورة شخصية بعد. اضغط «رفع صورة» لإضافة صورتك الأولى، ويمكنك رفع عدة صور واختيار أيها تظهر للآخرين.",
+                        color = colors.textSecondary,
+                        fontSize = 13.sp
+                    )
+                } else {
+                    Text("اختر الصورة التي تريد إظهارها كصورة رئيسية:", color = colors.textSecondary, fontSize = 12.sp)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(photos, key = { it.id }) { item ->
+                            val isActive = item.id == activePhotoId
+                            val bmp = remember(item.id, item.storedRef) {
+                                ImageMediaHelper.decodeMediaToBitmap(context, "pf_${item.id}", item.storedRef)
+                            }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(84.dp)
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .border(
+                                            width = if (isActive) 3.dp else 1.dp,
+                                            color = if (isActive) AcceptGreen else colors.divider,
+                                            shape = RoundedCornerShape(18.dp)
+                                        )
+                                        .clickable { onSelectActive(item.id) }
+                                ) {
+                                    if (bmp != null) {
+                                        Image(
+                                            bitmap = bmp.asImageBitmap(),
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                    if (isActive) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CheckCircle,
+                                            contentDescription = "الصورة النشطة",
+                                            tint = AcceptGreen,
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(4.dp)
+                                                .size(20.dp)
+                                        )
+                                    }
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = if (isActive) "نشطة" else "تعيين",
+                                        color = if (isActive) AcceptGreen else colors.accent,
+                                        fontSize = 11.sp,
+                                        modifier = Modifier
+                                            .clickable { onSelectActive(item.id) }
+                                            .padding(4.dp)
+                                    )
+                                    IconButton(
+                                        onClick = { onDeletePhoto(item.id) },
+                                        modifier = Modifier.size(26.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Delete, contentDescription = "حذف", tint = RejectRed, modifier = Modifier.size(15.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = colors.divider)
+                PrivacySelectorBlock(
+                    icon = Icons.Rounded.Visibility,
+                    title = "من يستطيع رؤية صورتك الشخصية؟",
+                    selected = photoVisibility,
+                    onSelect = onChangeVisibility
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+            ) {
+                Text("تم", color = Color.White)
+            }
+        }
+    )
+}
+
+@Composable
+private fun PrivacySelectorBlock(
+    icon: ImageVector,
+    title: String,
+    selected: PrivacyVisibility,
+    onSelect: (PrivacyVisibility) -> Unit
+) {
+    val colors = LocalWaslColors.current
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, tint = colors.accent, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(title, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            PrivacyVisibility.entries.forEach { option ->
+                FilterChip(
+                    selected = selected == option,
+                    onClick = { onSelect(option) },
+                    label = { Text(option.labelAr, fontSize = 11.sp) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsGroupCard(
+    title: String,
+    content: @Composable () -> Unit
+) {
+    val colors = LocalWaslColors.current
+    Card(
+        colors = CardDefaults.cardColors(containerColor = colors.surface),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(vertical = 8.dp)) {
+            Text(
+                text = title,
+                color = colors.accent,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+            )
+            content()
+        }
+    }
+}
+
+@Composable
+private fun TelegramSettingsRow(
+    icon: ImageVector,
+    iconBg: Color,
+    title: String,
+    subtitle: String,
+    trailing: (@Composable () -> Unit)? = null,
+    onClick: () -> Unit
+) {
+    val colors = LocalWaslColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(iconBg),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+            Text(subtitle, color = colors.textSecondary, fontSize = 11.sp, maxLines = 1)
+        }
+        if (trailing != null) {
+            trailing()
+        } else {
+            Icon(Icons.Rounded.ChevronLeft, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(20.dp))
+        }
+    }
+}

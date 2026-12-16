@@ -1,6 +1,10 @@
 package com.example.webrtccall.service
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.util.Base64
 import android.util.Log
 import com.example.webrtccall.data.CallStorage
 import com.example.webrtccall.data.EncryptedMediaStore
@@ -8,6 +12,7 @@ import com.example.webrtccall.model.CallType
 import com.example.webrtccall.model.ChatRoom
 import com.example.webrtccall.model.DirectMessage
 import com.example.webrtccall.model.IncomingCallInfo
+import com.example.webrtccall.model.InternetStatus
 import com.example.webrtccall.model.MessageKind
 import com.example.webrtccall.model.OnlineUser
 import com.example.webrtccall.model.PollOptionItem
@@ -17,11 +22,14 @@ import com.example.webrtccall.signaling.SignalingClient
 import java.net.URLEncoder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.webrtc.IceCandidate
@@ -78,8 +86,118 @@ object AppConnectionManager {
     private val _isConnected = MutableStateFlow(false)
     val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
+    private val _internetStatus = MutableStateFlow(InternetStatus.CONNECTING)
+    val internetStatus: StateFlow<InternetStatus> = _internetStatus.asStateFlow()
+
+    private val _serverPingMs = MutableStateFlow<Int?>(null)
+    val serverPingMs: StateFlow<Int?> = _serverPingMs.asStateFlow()
+
     private val _onlineUsers = MutableStateFlow<List<OnlineUser>>(emptyList())
     val onlineUsers: StateFlow<List<OnlineUser>> = _onlineUsers.asStateFlow()
+
+    private var pingJob: Job? = null
+    private var networkCallbackRegistered = false
+    @Volatile
+    private var hasSystemInternet = true
+
+    private data class PendingOutgoingMessage(
+        val id: String,
+        val toUserId: String,
+        val plainText: String,
+        val timestamp: Long,
+        val kind: MessageKind,
+        val replyToId: String?,
+        val replyToPreview: String?,
+        val expiresAt: Long?,
+        val durationSec: Int
+    )
+
+    private val pendingOutgoingQueue = java.util.Collections.synchronizedList(mutableListOf<PendingOutgoingMessage>())
+
+    private fun startNetworkHealthWatcher(ctx: Context) {
+        if (networkCallbackRegistered) return
+        runCatching {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val activeCaps = cm.getNetworkCapabilities(cm.activeNetwork)
+            hasSystemInternet = activeCaps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+            if (!hasSystemInternet) {
+                _internetStatus.value = InternetStatus.NO_INTERNET
+                _serverPingMs.value = null
+            }
+
+            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    hasSystemInternet = true
+                    if (_isConnected.value) {
+                        signalingClient?.sendHealthPing()
+                    } else {
+                        _internetStatus.value = InternetStatus.CONNECTING
+                        ensureConnected(ctx)
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    val active = cm.activeNetwork
+                    val stillOnline = active != null &&
+                        cm.getNetworkCapabilities(active)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+                    hasSystemInternet = stillOnline
+                    if (!stillOnline) {
+                        _internetStatus.value = InternetStatus.NO_INTERNET
+                        _serverPingMs.value = null
+                    }
+                }
+
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    val hasNet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    hasSystemInternet = hasNet
+                    if (!hasNet) {
+                        _internetStatus.value = InternetStatus.NO_INTERNET
+                        _serverPingMs.value = null
+                    } else if (_isConnected.value) {
+                        val downKbps = caps.linkDownstreamBandwidthKbps
+                        if (downKbps in 1..300) {
+                            _internetStatus.value = InternetStatus.WEAK
+                        }
+                    }
+                }
+            })
+            networkCallbackRegistered = true
+        }
+    }
+
+    private fun startPingMonitor() {
+        pingJob?.cancel()
+        pingJob = scope.launch {
+            while (isActive) {
+                if (signalingClient?.isConnected() == true) {
+                    signalingClient?.sendHealthPing()
+                }
+                delay(12_000L)
+            }
+        }
+    }
+
+    private fun flushPendingOutgoingQueue(ctx: Context) {
+        val snapshot = synchronized(pendingOutgoingQueue) {
+            val copy = pendingOutgoingQueue.toList()
+            pendingOutgoingQueue.clear()
+            copy
+        }
+        snapshot.forEach { item ->
+            sendEncryptedDirectMessage(
+                context = ctx,
+                id = item.id,
+                toUserId = item.toUserId,
+                plainText = item.plainText,
+                timestamp = item.timestamp,
+                kind = item.kind,
+                replyToId = item.replyToId,
+                replyToPreview = item.replyToPreview,
+                expiresAt = item.expiresAt,
+                durationSec = item.durationSec
+            )
+        }
+    }
 
     private val _typingPeers = MutableStateFlow<Set<String>>(emptySet())
     val typingPeers: StateFlow<Set<String>> = _typingPeers.asStateFlow()
@@ -100,8 +218,13 @@ object AppConnectionManager {
     fun ensureConnected(context: Context, forceReconnect: Boolean = false) {
         val ctx = context.applicationContext
         appContext = ctx
+        startNetworkHealthWatcher(ctx)
         val storage = CallStorage(ctx)
         if (!storage.isLoggedIn()) return
+
+        if (hasSystemInternet && !isSocketConnected()) {
+            _internetStatus.value = InternetStatus.CONNECTING
+        }
 
         val phone = storage.getUserId()
         val name = storage.getUserName().ifBlank { phone }
@@ -136,9 +259,33 @@ object AppConnectionManager {
                 override fun onConnectionChanged(connected: Boolean) {
                     _isConnected.value = connected
                     if (connected) {
+                        _internetStatus.value = InternetStatus.GOOD
+                        signalingClient?.sendHealthPing()
+                        startPingMonitor()
+                        syncLocalProfileToServer(ctx)
                         val knownPhones = storage.getAllKnownPeerPhones()
                         if (knownPhones.isNotEmpty()) {
                             signalingClient?.sendSyncContacts(knownPhones)
+                        }
+                        flushPendingOutgoingQueue(ctx)
+                    } else {
+                        pingJob?.cancel()
+                        _serverPingMs.value = null
+                        _internetStatus.value = if (hasSystemInternet) {
+                            InternetStatus.CONNECTING
+                        } else {
+                            InternetStatus.NO_INTERNET
+                        }
+                    }
+                }
+
+                override fun onHealthPongReceived(rttMs: Int) {
+                    _serverPingMs.value = rttMs
+                    if (_isConnected.value && hasSystemInternet) {
+                        _internetStatus.value = if (rttMs > 450) {
+                            InternetStatus.WEAK
+                        } else {
+                            InternetStatus.GOOD
                         }
                     }
                 }
@@ -278,7 +425,7 @@ object AppConnectionManager {
                     if (isViewingChat) {
                         storage.markThreadRead(normFrom)
                         signalingClient?.sendMessageRead(normFrom, id)
-                    } else if (!storage.isPhoneMuted(normFrom)) {
+                    } else if (storage.isNotificationsEnabled() && !storage.isPhoneMuted(normFrom)) {
                         val notifBody = when (msgKind) {
                             MessageKind.VOICE -> "🎤 رسالة صوتية (${durationSec} ث)"
                             MessageKind.IMAGE -> "🖼️ صورة مشفّرة"
@@ -417,6 +564,12 @@ object AppConnectionManager {
         durationSec: Int = 0
     ) {
         val normTo = CallStorage.normalizePhone(toUserId)
+        if (signalingClient?.isConnected() != true) {
+            pendingOutgoingQueue.add(
+                PendingOutgoingMessage(id, normTo, plainText, timestamp, kind, replyToId, replyToPreview, expiresAt, durationSec)
+            )
+            return
+        }
         val crypto = getCrypto(context)
         val encrypted = crypto.encryptForPeer(normTo, plainText)
         val encryptedReply = replyToPreview?.let { crypto.encryptForPeer(normTo, it) }
@@ -451,6 +604,29 @@ object AppConnectionManager {
 
     fun sendReactMessage(toUserId: String, messageId: String, emoji: String) {
         signalingClient?.sendReactMessage(CallStorage.normalizePhone(toUserId), messageId, emoji)
+    }
+
+    fun syncLocalProfileToServer(context: Context) {
+        val ctx = context.applicationContext
+        val storage = CallStorage(ctx)
+        if (!storage.isLoggedIn()) return
+        val photos = storage.loadProfilePhotos()
+        val activeId = storage.getActiveProfilePhotoId()
+        val activeRef = photos.firstOrNull { it.id == activeId }?.storedRef ?: photos.firstOrNull()?.storedRef
+        val activeBase64 = activeRef?.let { ref ->
+            EncryptedMediaStore.readDecryptedBytes(ctx, ref)?.let { bytes ->
+                Base64.encodeToString(bytes, Base64.NO_WRAP)
+            }
+        }
+        signalingClient?.sendUpdateProfile(
+            name = storage.getUserName(),
+            username = storage.getUsername(),
+            bio = storage.getBio(),
+            activePhotoBase64 = activeBase64,
+            photoVisibility = storage.getPhotoVisibility().raw,
+            lastSeenVisibility = storage.getLastSeenVisibility().raw,
+            callVisibility = storage.getCallVisibility().raw
+        )
     }
 
     fun sendSyncContacts(phones: List<String>) {
