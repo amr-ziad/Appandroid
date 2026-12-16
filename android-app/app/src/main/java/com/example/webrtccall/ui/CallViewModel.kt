@@ -90,6 +90,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
     private var statsJob: Job? = null
     private var ringTimeoutJob: Job? = null
     private var typingStopJob: Job? = null
+    private var lastTypingSentAt: Long = 0L
     private val pendingIceCandidates = Collections.synchronizedList(mutableListOf<IceCandidate>())
 
     @Volatile
@@ -876,13 +877,22 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onChatTextTyping(hasText: Boolean) {
         val peerPhone = _uiState.value.openChatPeerPhone ?: return
-        AppConnectionManager.sendTyping(peerPhone, hasText)
-        typingStopJob?.cancel()
+        val now = System.currentTimeMillis()
         if (hasText) {
+            if (now - lastTypingSentAt >= 1200L) {
+                lastTypingSentAt = now
+                AppConnectionManager.sendTyping(peerPhone, true)
+            }
+            typingStopJob?.cancel()
             typingStopJob = viewModelScope.launch {
                 delay(2500L)
+                lastTypingSentAt = 0L
                 AppConnectionManager.sendTyping(peerPhone, false)
             }
+        } else {
+            typingStopJob?.cancel()
+            lastTypingSentAt = 0L
+            AppConnectionManager.sendTyping(peerPhone, false)
         }
     }
 

@@ -126,6 +126,7 @@ fun ChatScreen(
     var replyingTo by remember { mutableStateOf<DirectMessage?>(null) }
     var editingMsg by remember { mutableStateOf<DirectMessage?>(null) }
     var actionTargetMsg by remember { mutableStateOf<DirectMessage?>(null) }
+    var visibleLimit by remember(peerPhone) { mutableStateOf(40) }
 
     val listState = rememberLazyListState()
 
@@ -133,6 +134,10 @@ fun ChatScreen(
         val q = inChatQuery.trim()
         if (q.isEmpty()) messages
         else messages.filter { it.kind == MessageKind.TEXT && it.text.contains(q, ignoreCase = true) }
+    }
+    val paginatedMessages = remember(displayedMessages, visibleLimit) {
+        if (displayedMessages.size <= visibleLimit) displayedMessages
+        else displayedMessages.takeLast(visibleLimit)
     }
     val pinnedMsg = remember(messages, pinnedMessageId) {
         messages.firstOrNull { it.id == pinnedMessageId }
@@ -343,7 +348,21 @@ fun ChatScreen(
                 }
             }
 
-            items(displayedMessages, key = { it.id }) { msg ->
+            if (displayedMessages.size > visibleLimit) {
+                item(key = "load_older") {
+                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        TextButton(onClick = { visibleLimit += 40 }) {
+                            Text(
+                                text = "تحميل رسائل أقدم (${displayedMessages.size - visibleLimit})",
+                                color = colors.accent,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+            }
+
+            items(paginatedMessages, key = { it.id }) { msg ->
                 WaslMessageBubble(
                     message = msg,
                     isPlayingVoice = playingVoiceMsgId == msg.id,
@@ -719,8 +738,8 @@ private fun WaslMessageBubble(
                             }
                         }
                         MessageKind.IMAGE -> {
-                            val bmp = remember(message.id, message.text) {
-                                ImageMediaHelper.decodeBase64ToBitmap(message.text)
+                            val bmp = remember(message.id) {
+                                ImageMediaHelper.decodeBase64ToBitmap(message.id, message.text)
                             }
                             if (bmp != null) {
                                 Image(

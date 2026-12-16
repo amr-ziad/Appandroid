@@ -4,14 +4,21 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.util.Base64
+import android.util.LruCache
 import java.io.ByteArrayOutputStream
 
 /**
- * Compresses selected gallery images into compact Base64 JPEG payloads
- * before Per-Device E2EE encryption, and decodes decrypted Base64 into Bitmaps.
+ * Compresses selected gallery images into compact WebP Base64 payloads
+ * (25-35% smaller than JPEG for slow networks) before Per-Device E2EE encryption,
+ * and caches decoded Bitmaps in a 16MB LruCache to prevent scroll jank.
  */
 object ImageMediaHelper {
+
+    private val bitmapCache = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
 
     fun compressUriToBase64(context: Context, uri: Uri, maxDim: Int = 720): String? {
         return runCatching {
@@ -36,8 +43,15 @@ object ImageMediaHelper {
                 original
             }
 
+            val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Bitmap.CompressFormat.WEBP_LOSSY
+            } else {
+                @Suppress("DEPRECATION")
+                Bitmap.CompressFormat.WEBP
+            }
+
             val baos = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, 68, baos)
+            scaled.compress(format, 70, baos)
             if (scaled !== original) scaled.recycle()
             original.recycle()
 
@@ -45,10 +59,13 @@ object ImageMediaHelper {
         }.getOrNull()
     }
 
-    fun decodeBase64ToBitmap(base64: String): Bitmap? {
+    fun decodeBase64ToBitmap(cacheKey: String, base64: String): Bitmap? {
+        bitmapCache.get(cacheKey)?.let { return it }
         return runCatching {
             val bytes = Base64.decode(base64, Base64.NO_WRAP)
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.also { bmp ->
+                bitmapCache.put(cacheKey, bmp)
+            }
         }.getOrNull()
     }
 }

@@ -112,12 +112,24 @@ class CallStorage(context: Context) {
 
     fun isPhoneMuted(phone: String): Boolean = normalizePhone(phone) in getMutedPhones()
 
-    // --- Direct Chat Messages Persistence ---
+    // --- Direct Chat Messages Persistence (Write-Through In-Memory Cache) ---
 
     @Synchronized
     fun loadAllMessages(): List<DirectMessage> {
-        val raw = prefs.getString(KEY_DIRECT_MESSAGES, null) ?: return emptyList()
         val now = System.currentTimeMillis()
+        val cached = cachedMessages
+        if (cached != null) {
+            return if (cached.any { it.expiresAtMillis != null && it.expiresAtMillis <= now }) {
+                val filtered = cached.filter { it.expiresAtMillis == null || it.expiresAtMillis > now }
+                saveAllMessages(filtered)
+                filtered
+            } else {
+                cached
+            }
+        }
+        val raw = prefs.getString(KEY_DIRECT_MESSAGES, null) ?: return emptyList<DirectMessage>().also {
+            cachedMessages = it
+        }
         return runCatching {
             val arr = JSONArray(raw)
             buildList {
@@ -146,7 +158,7 @@ class CallStorage(context: Context) {
                     )
                 }
             }
-        }.getOrDefault(emptyList())
+        }.getOrDefault(emptyList()).also { cachedMessages = it }
     }
 
     @Synchronized
@@ -268,7 +280,10 @@ class CallStorage(context: Context) {
     }
 
     private fun loadUnreadMap(): Map<String, Int> {
-        val raw = prefs.getString(KEY_UNREAD_MAP, null) ?: return emptyMap()
+        cachedUnreadMap?.let { return it }
+        val raw = prefs.getString(KEY_UNREAD_MAP, null) ?: return emptyMap<String, Int>().also {
+            cachedUnreadMap = it
+        }
         return runCatching {
             val obj = JSONObject(raw)
             buildMap {
@@ -278,16 +293,18 @@ class CallStorage(context: Context) {
                     put(k, obj.optInt(k, 0))
                 }
             }
-        }.getOrDefault(emptyMap())
+        }.getOrDefault(emptyMap()).also { cachedUnreadMap = it }
     }
 
     private fun saveUnreadMap(map: Map<String, Int>) {
+        cachedUnreadMap = map
         val obj = JSONObject()
         map.forEach { (k, v) -> obj.put(k, v) }
         prefs.edit().putString(KEY_UNREAD_MAP, obj.toString()).apply()
     }
 
     private fun saveAllMessages(messages: List<DirectMessage>) {
+        cachedMessages = messages
         val arr = JSONArray()
         messages.forEach { msg ->
             arr.put(
@@ -370,6 +387,11 @@ class CallStorage(context: Context) {
     }
 
     companion object {
+        @Volatile
+        private var cachedMessages: List<DirectMessage>? = null
+        @Volatile
+        private var cachedUnreadMap: Map<String, Int>? = null
+
         private const val PREFS_NAME = "webrtc_call_prefs"
         private const val KEY_USER_ID = "user_id"
         private const val KEY_USER_NAME = "user_name"

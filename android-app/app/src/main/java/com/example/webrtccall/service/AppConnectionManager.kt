@@ -27,6 +27,7 @@ import org.webrtc.IceCandidate
 import org.webrtc.SessionDescription
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Application-wide persistent Socket.IO connection manager.
@@ -54,6 +55,7 @@ object AppConnectionManager {
     private var signalingClient: SignalingClient? = null
     private var appContext: Context? = null
     private var cryptoManager: DeviceCryptoManager? = null
+    private val inFlightKeyLookups = ConcurrentHashMap.newKeySet<String>()
     private var currentPhone: String = ""
 
     fun getCrypto(context: Context): DeviceCryptoManager {
@@ -330,23 +332,28 @@ object AppConnectionManager {
             onReady(cached)
             return
         }
+        if (!inFlightKeyLookups.add(norm)) return
         scope.launch {
-            val fetched = runCatching {
-                val base = CallStorage(ctx).getServerUrl().trimEnd('/')
-                val encoded = URLEncoder.encode(norm, "UTF-8")
-                val conn = (URL("$base/api/keys/$encoded").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 5000
-                    readTimeout = 5000
+            try {
+                val fetched = runCatching {
+                    val base = CallStorage(ctx).getServerUrl().trimEnd('/')
+                    val encoded = URLEncoder.encode(norm, "UTF-8")
+                    val conn = (URL("$base/api/keys/$encoded").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 5000
+                        readTimeout = 5000
+                    }
+                    val text = conn.inputStream.bufferedReader().use { it.readText() }
+                    conn.disconnect()
+                    JSONObject(text).optString("publicKey").takeIf { it.isNotBlank() && it != "null" }
+                }.getOrNull()
+                if (!fetched.isNullOrBlank()) {
+                    crypto.savePeerPublicKey(norm, fetched)
                 }
-                val text = conn.inputStream.bufferedReader().use { it.readText() }
-                conn.disconnect()
-                JSONObject(text).optString("publicKey").takeIf { it.isNotBlank() && it != "null" }
-            }.getOrNull()
-            if (!fetched.isNullOrBlank()) {
-                crypto.savePeerPublicKey(norm, fetched)
+                onReady(fetched)
+            } finally {
+                inFlightKeyLookups.remove(norm)
             }
-            onReady(fetched)
         }
     }
 

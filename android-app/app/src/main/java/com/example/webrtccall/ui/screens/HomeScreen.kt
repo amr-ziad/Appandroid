@@ -185,6 +185,14 @@ fun HomeScreen(
         }
     }
 
+    val filteredDeviceContacts = remember(state.deviceContacts, state.searchQuery) {
+        val q = state.searchQuery.trim()
+        if (q.isEmpty()) state.deviceContacts
+        else state.deviceContacts.filter { c ->
+            c.name.contains(q, ignoreCase = true) || c.userId.contains(q, ignoreCase = true)
+        }
+    }
+
     Scaffold(
         containerColor = colors.bg,
         topBar = {
@@ -464,10 +472,6 @@ fun HomeScreen(
                                 Spacer(Modifier.height(6.dp))
                                 Text("جهات اتصال الهاتف", color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
-                            val filteredDeviceContacts = state.deviceContacts.filter { c ->
-                                val q = state.searchQuery.trim()
-                                q.isEmpty() || c.name.contains(q, ignoreCase = true) || c.userId.contains(q, ignoreCase = true)
-                            }
                             items(filteredDeviceContacts, key = { "dev_${it.userId}" }) { contact ->
                                 OnlineUserCard(
                                     user = contact,
@@ -478,7 +482,17 @@ fun HomeScreen(
                             }
                         }
 
-                        if (filteredUsers.isEmpty() && state.deviceContacts.isEmpty()) {
+                        if (!state.isSocketConnected && filteredUsers.isEmpty() && state.deviceContacts.isEmpty()) {
+                            items(4, key = { "skeleton_$it" }) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(64.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(colors.surface.copy(alpha = 0.65f))
+                                )
+                            }
+                        } else if (filteredUsers.isEmpty() && state.deviceContacts.isEmpty()) {
                             item {
                                 EmptyStateBox(
                                     title = "لا يوجد متصلون حاليًا",

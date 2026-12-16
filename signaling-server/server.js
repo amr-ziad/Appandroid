@@ -3,6 +3,7 @@ const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const zlib = require("zlib");
 const express = require("express");
 const cors = require("cors");
 const { Server } = require("socket.io");
@@ -12,14 +13,55 @@ app.set("trust proxy", 1);
 app.use(cors());
 app.use(express.json({ limit: "2mb" }));
 
-// Security headers for HTTPS production deployments
-app.use((_req, res, next) => {
+// Security headers + Server-Timing + Gzip compression for JSON responses
+app.use((req, res, next) => {
+  const startedAt = process.hrtime.bigint();
   res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
   res.setHeader("Referrer-Policy", "no-referrer");
+
+  const origJson = res.json.bind(res);
+  res.json = (body) => {
+    const durationMs = Number(process.hrtime.bigint() - startedAt) / 1e6;
+    res.setHeader("Server-Timing", `app;dur=${durationMs.toFixed(2)}`);
+    const raw = JSON.stringify(body);
+    const acceptEnc = String(req.headers["accept-encoding"] || "");
+    if (acceptEnc.includes("gzip") && raw.length > 512) {
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Content-Encoding", "gzip");
+      res.setHeader("Vary", "Accept-Encoding");
+      return res.send(zlib.gzipSync(raw));
+    }
+    return origJson(body);
+  };
   next();
 });
+
+// Lightweight sliding-window Rate Limiter for REST endpoints (60 req/min per IP)
+const restRateMap = new Map();
+app.use((req, res, next) => {
+  if (req.path === "/health") return next();
+  const ip = req.ip || req.socket.remoteAddress || "unknown";
+  const now = Date.now();
+  const entry = restRateMap.get(ip) || { count: 0, resetAt: now + 60_000 };
+  if (now > entry.resetAt) {
+    entry.count = 0;
+    entry.resetAt = now + 60_000;
+  }
+  entry.count += 1;
+  restRateMap.set(ip, entry);
+  if (entry.count > 60) {
+    return res.status(429).json({ ok: false, error: "Too many requests" });
+  }
+  next();
+});
+setInterval(() => {
+  const now = Date.now();
+  for (const [ip, entry] of restRateMap.entries()) {
+    if (now > entry.resetAt) restRateMap.delete(ip);
+  }
+}, 120_000).unref();
 
 const JWT_SECRET = process.env.JWT_SECRET || "";
 const DATA_DIR = path.join(__dirname, "data");
@@ -97,9 +139,24 @@ function loadStore() {
   return { fcmTokens: {}, callLogs: [], offlineMessages: {}, userProfiles: {}, publicKeys: {}, blockedUsers: {}, rooms: {} };
 }
 
+let saveTimer = null;
+let isSaving = false;
+let pendingSave = false;
+
 function saveStore() {
+  if (saveTimer) return;
+  saveTimer = setTimeout(flushStoreAsync, 1500);
+}
+
+async function flushStoreAsync() {
+  saveTimer = null;
+  if (isSaving) {
+    pendingSave = true;
+    return;
+  }
+  isSaving = true;
   try {
-    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+    await fs.promises.mkdir(DATA_DIR, { recursive: true });
     const payload = {
       fcmTokens: Object.fromEntries(fcmTokens.entries()),
       callLogs: callLogs.slice(0, 200),
@@ -111,9 +168,17 @@ function saveStore() {
       ),
       rooms: Object.fromEntries(rooms.entries()),
     };
-    fs.writeFileSync(STORE_PATH, JSON.stringify(payload, null, 2));
+    const tmpPath = `${STORE_PATH}.tmp`;
+    await fs.promises.writeFile(tmpPath, JSON.stringify(payload));
+    await fs.promises.rename(tmpPath, STORE_PATH);
   } catch (e) {
     console.warn("[Store] Could not persist store.json:", e.message);
+  } finally {
+    isSaving = false;
+    if (pendingSave) {
+      pendingSave = false;
+      saveStore();
+    }
   }
 }
 
@@ -288,6 +353,7 @@ const server = http.createServer(app);
 const io = new Server(server, {
   cors: { origin: "*" },
   maxHttpBufferSize: 2 * 1024 * 1024, // 2MB for E2EE voice notes & compressed images
+  perMessageDeflate: { threshold: 1024 }, // Only compress payloads > 1KB to keep ICE/typing ultra-low-latency
   pingTimeout: 20000,
   pingInterval: 10000,
 });
