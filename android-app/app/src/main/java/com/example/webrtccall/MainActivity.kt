@@ -142,7 +142,9 @@ class MainActivity : ComponentActivity() {
                     state.openChatPeerPhone != null -> {
                         val peerPhone = state.openChatPeerPhone!!
                         val normPeer = CallStorage.normalizePhone(peerPhone)
-                        val isOnline = state.onlineUsers.any { CallStorage.normalizePhone(it.userId) == normPeer }
+                        val isOnline = state.onlineUsers.any {
+                            CallStorage.normalizePhone(it.userId) == normPeer && it.isOnline
+                        }
                         val isTyping = normPeer in state.typingPeers
 
                         val isBlocked = normPeer in state.blockedPhones
@@ -261,6 +263,9 @@ class MainActivity : ComponentActivity() {
                             },
                             onSyncDeviceContacts = {
                                 contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                            },
+                            onAddContact = { phone, name ->
+                                viewModel.addContactByPhone(phone, name)
                             },
                             onStartCall = { user, type ->
                                 viewModel.startOutgoingCall(user, type)

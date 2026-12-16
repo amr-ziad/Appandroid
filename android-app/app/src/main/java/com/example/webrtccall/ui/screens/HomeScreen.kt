@@ -124,6 +124,7 @@ fun HomeScreen(
     onToggleMuteChat: (String) -> Unit,
     onOpenSavedMessages: () -> Unit,
     onSyncDeviceContacts: () -> Unit,
+    onAddContact: (phone: String, name: String) -> Unit,
     onStartCall: (OnlineUser, CallType) -> Unit,
     onCallFromHistory: (CallHistoryItem, CallType) -> Unit,
     onClearHistory: () -> Unit,
@@ -148,6 +149,7 @@ fun HomeScreen(
 
     var isSearchVisible by remember { mutableStateOf(false) }
     var showNewChatDialog by remember { mutableStateOf(false) }
+    var showAddContactDialog by remember { mutableStateOf(false) }
     var threadOptionsTarget by remember { mutableStateOf<ChatThread?>(null) }
 
     val filteredUsers = remember(state.onlineUsers, state.searchQuery) {
@@ -435,6 +437,9 @@ fun HomeScreen(
                 }
 
                 AppTab.CONTACTS -> {
+                    val onlineContacts = remember(filteredUsers) { filteredUsers.filter { it.isOnline } }
+                    val offlineContacts = remember(filteredUsers) { filteredUsers.filter { !it.isOnline } }
+
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxSize()
@@ -442,22 +447,45 @@ fun HomeScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         item {
-                            OutlinedButton(
-                                onClick = onSyncDeviceContacts,
-                                modifier = Modifier.fillMaxWidth().height(44.dp),
-                                shape = RoundedCornerShape(14.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Rounded.Contacts, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text("مزامنة جهات اتصال الهاتف (${state.deviceContacts.size})", color = colors.accent, fontSize = 13.sp)
+                                OutlinedButton(
+                                    onClick = onSyncDeviceContacts,
+                                    modifier = Modifier.weight(1f).height(44.dp),
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Contacts, contentDescription = null, tint = colors.accent, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("مزامنة المنضمين", color = colors.accent, fontSize = 12.sp, maxLines = 1)
+                                }
+                                Button(
+                                    onClick = { showAddContactDialog = true },
+                                    modifier = Modifier.weight(1f).height(44.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                                ) {
+                                    Text("+ إضافة رقم", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
 
-                        if (filteredUsers.isNotEmpty()) {
+                        if (state.syncedPhonebookCount > 0) {
                             item {
-                                Text("متصلون الآن (${filteredUsers.size})", color = AcceptGreen, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = "تم فحص ${state.syncedPhonebookCount} رقم — يظهر أدناه المنضمون إلى وَصل فقط (${filteredUsers.size})",
+                                    color = colors.textSecondary,
+                                    fontSize = 11.sp
+                                )
                             }
-                            items(filteredUsers, key = { "online_${it.userId}" }) { user ->
+                        }
+
+                        if (onlineContacts.isNotEmpty()) {
+                            item {
+                                Text("متصلون الآن (${onlineContacts.size})", color = AcceptGreen, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            items(onlineContacts, key = { "online_${it.userId}" }) { user ->
                                 OnlineUserCard(
                                     user = user,
                                     onChat = { onOpenChat(user.userId, user.name) },
@@ -467,22 +495,22 @@ fun HomeScreen(
                             }
                         }
 
-                        if (state.deviceContacts.isNotEmpty()) {
+                        if (offlineContacts.isNotEmpty()) {
                             item {
-                                Spacer(Modifier.height(6.dp))
-                                Text("جهات اتصال الهاتف", color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Spacer(Modifier.height(4.dp))
+                                Text("غير متصلين • على وَصل (${offlineContacts.size})", color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
-                            items(filteredDeviceContacts, key = { "dev_${it.userId}" }) { contact ->
+                            items(offlineContacts, key = { "offline_${it.userId}" }) { user ->
                                 OnlineUserCard(
-                                    user = contact,
-                                    onChat = { onOpenChat(contact.userId, contact.name) },
-                                    onAudioCall = { onStartCall(contact, CallType.AUDIO) },
-                                    onVideoCall = { onStartCall(contact, CallType.VIDEO) }
+                                    user = user,
+                                    onChat = { onOpenChat(user.userId, user.name) },
+                                    onAudioCall = { onStartCall(user, CallType.AUDIO) },
+                                    onVideoCall = { onStartCall(user, CallType.VIDEO) }
                                 )
                             }
                         }
 
-                        if (!state.isSocketConnected && filteredUsers.isEmpty() && state.deviceContacts.isEmpty()) {
+                        if (!state.isSocketConnected && filteredUsers.isEmpty()) {
                             items(4, key = { "skeleton_$it" }) {
                                 Box(
                                     modifier = Modifier
@@ -492,11 +520,11 @@ fun HomeScreen(
                                         .background(colors.surface.copy(alpha = 0.65f))
                                 )
                             }
-                        } else if (filteredUsers.isEmpty() && state.deviceContacts.isEmpty()) {
+                        } else if (filteredUsers.isEmpty()) {
                             item {
                                 EmptyStateBox(
-                                    title = "لا يوجد متصلون حاليًا",
-                                    subtitle = "اضغط «مزامنة جهات اتصال الهاتف» أو زر (+) لبدء محادثة بأي رقم جوال."
+                                    title = "لا توجد جهات اتصال منضمة بعد",
+                                    subtitle = "خصوصيتك محمية: لا يظهر الغرباء أبدًا. اضغط «مزامنة المنضمين» أو «+ إضافة رقم» لإظهار معارفك المسجلين في وَصل فقط."
                                 )
                             }
                         }
@@ -533,6 +561,53 @@ fun HomeScreen(
             onCreateRoom = { name, isChannel ->
                 showNewChatDialog = false
                 onCreateRoom(name, isChannel)
+            }
+        )
+    }
+
+    if (showAddContactDialog) {
+        var newPhone by remember { mutableStateOf("+970") }
+        var newName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showAddContactDialog = false },
+            containerColor = colors.surface,
+            title = { Text("إضافة جهة اتصال", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = newName,
+                        onValueChange = { newName = it },
+                        label = { Text("الاسم") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = newPhone,
+                        onValueChange = { newPhone = it },
+                        label = { Text("رقم الجوال مع المقدمة") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (newPhone.length >= 7) {
+                            onAddContact(newPhone, newName)
+                            showAddContactDialog = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                ) {
+                    Text("إضافة وفحص", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddContactDialog = false }) {
+                    Text("إلغاء", color = colors.textSecondary)
+                }
             }
         )
     }
@@ -823,8 +898,21 @@ private fun OnlineUserCard(
     onAudioCall: () -> Unit,
     onVideoCall: () -> Unit
 ) {
+    val colors = LocalWaslColors.current
+    val statusText = remember(user.isOnline, user.inCall, user.lastSeenMillis) {
+        when {
+            user.inCall -> "في مكالمة حاليًا"
+            user.isOnline -> "متصل الآن"
+            user.lastSeenMillis > 0L -> {
+                val fmt = SimpleDateFormat("HH:mm • dd/MM", Locale.getDefault())
+                "آخر ظهور ${fmt.format(Date(user.lastSeenMillis))}"
+            }
+            else -> "غير متصل • مسجّل في وَصل"
+        }
+    }
+
     Card(
-        colors = CardDefaults.cardColors(containerColor = CardDark),
+        colors = CardDefaults.cardColors(containerColor = colors.card),
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -843,7 +931,7 @@ private fun OnlineUserCard(
                         modifier = Modifier
                             .size(44.dp)
                             .clip(CircleShape)
-                            .background(TgBlue),
+                            .background(colors.primary),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -855,18 +943,23 @@ private fun OnlineUserCard(
                     }
                     Box(
                         modifier = Modifier
-                            .size(11.dp)
+                            .size(12.dp)
                             .align(Alignment.BottomEnd)
                             .clip(CircleShape)
-                            .background(AcceptGreen)
+                            .background(if (user.isOnline) AcceptGreen else colors.textSecondary)
+                            .border(2.dp, colors.card, CircleShape)
                     )
                 }
                 Spacer(Modifier.width(12.dp))
                 Column {
-                    Text(user.name, color = TextPrimary, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    Text(user.name, color = colors.textPrimary, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     Text(
-                        text = if (user.inCall) "في مكالمة" else user.userId,
-                        color = if (user.inCall) Color(0xFFFBBF24) else TextSecondary,
+                        text = statusText,
+                        color = when {
+                            user.inCall -> WaslGold
+                            user.isOnline -> AcceptGreen
+                            else -> colors.textSecondary
+                        },
                         fontSize = 12.sp
                     )
                 }

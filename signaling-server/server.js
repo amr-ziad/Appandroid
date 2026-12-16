@@ -220,6 +220,48 @@ const blockedUsers = new Map(
   Object.entries(persisted.blockedUsers || {}).map(([k, arr]) => [k, new Set(Array.isArray(arr) ? arr : [])])
 );
 const rooms = new Map(Object.entries(persisted.rooms || {})); // roomId -> { id, name, isChannel, ownerPhone, members, messages }
+const userContactWatchers = new Map(); // userId -> Set<phone> (only contacts this user synced/added)
+
+function buildContactPresence(phone, fallbackName) {
+  const onlineInfo = connectedUsers.get(phone);
+  const profile = userProfiles.get(phone);
+  if (!onlineInfo && !profile) return null; // Not registered on Wasl!
+  return {
+    userId: phone,
+    name: fallbackName || onlineInfo?.name || profile?.name || phone,
+    isOnline: Boolean(onlineInfo),
+    inCall: Boolean(onlineInfo?.inCall),
+    lastSeen: onlineInfo ? Date.now() : (profile?.lastSeen || 0),
+    publicKey: publicKeys.get(phone) || null,
+  };
+}
+
+function sendScopedContactsTo(userId, targetSocket) {
+  const watched = userContactWatchers.get(userId);
+  if (!watched || watched.size === 0) {
+    targetSocket.emit("contacts-presence", []);
+    return;
+  }
+  const matched = [];
+  for (const phone of watched) {
+    if (phone === userId) continue;
+    const item = buildContactPresence(phone, null);
+    if (item) matched.push(item);
+  }
+  targetSocket.emit("contacts-presence", matched);
+}
+
+// Privacy-first presence broadcast: notifies ONLY users who have `changedUserId` in their contacts!
+function notifyWatchersOfPresence(changedUserId) {
+  const presence = buildContactPresence(changedUserId, null);
+  for (const [watcherId, watcherInfo] of connectedUsers.entries()) {
+    if (watcherId === changedUserId) continue;
+    const watched = userContactWatchers.get(watcherId);
+    if (watched && watched.has(changedUserId) && presence) {
+      io.to(watcherInfo.socketId).emit("presence-update", presence);
+    }
+  }
+}
 
 function emitUserRooms(userId, targetSocket) {
   const userRooms = Array.from(rooms.values())
@@ -383,14 +425,11 @@ io.use((socket, next) => {
 });
 
 function broadcastOnlineUsers() {
-  const users = Array.from(connectedUsers.entries()).map(([userId, info]) => ({
-    userId,
-    name: info.name,
-    inCall: info.inCall,
-    online: true,
-    publicKey: publicKeys.get(userId) || null,
-  }));
-  io.emit("online-users", users);
+  // Deprecated global broadcast replaced by privacy-first per-contact presence updates
+  for (const [uid, info] of connectedUsers.entries()) {
+    const s = io.sockets.sockets.get(info.socketId);
+    if (s) sendScopedContactsTo(uid, s);
+  }
 }
 
 async function sendChatMessagePush(recipientId, msg) {
@@ -491,7 +530,8 @@ io.on("connection", (socket) => {
     }
     saveStore();
     console.log(`[Register] ${userId} (${displayName}) [E2EE:${Boolean(publicKeys.get(userId))}]`);
-    broadcastOnlineUsers();
+    notifyWatchersOfPresence(userId);
+    sendScopedContactsTo(userId, socket);
     emitUserRooms(userId, socket);
 
     // Deliver any queued offline messages immediately
@@ -503,6 +543,19 @@ io.on("connection", (socket) => {
       offlineMessages.delete(userId);
       saveStore();
     }
+  });
+
+  // Privacy-first Contact Sync: intersects submitted phone numbers with registered Wasl users ONLY
+  socket.on("sync-contacts", ({ phones }) => {
+    const userId = socket.data.userId;
+    if (!userId || !Array.isArray(phones) || !allowSocketAction()) return;
+    const cleanSet = userContactWatchers.get(userId) || new Set();
+    for (const raw of phones.slice(0, 500)) {
+      const p = String(raw || "").trim();
+      if (p && p !== userId) cleanSet.add(p);
+    }
+    userContactWatchers.set(userId, cleanSet);
+    sendScopedContactsTo(userId, socket);
   });
 
   socket.on("block-user", ({ targetUserId }) => {
@@ -884,7 +937,7 @@ io.on("connection", (socket) => {
         }
       }
       console.log(`[Disconnect] ${userId}`);
-      broadcastOnlineUsers();
+      notifyWatchersOfPresence(userId);
     }
   });
 });

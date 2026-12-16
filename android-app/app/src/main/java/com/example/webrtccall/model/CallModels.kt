@@ -152,7 +152,9 @@ data class CallHistoryItem(
 data class OnlineUser(
     val userId: String,
     val name: String,
+    val isOnline: Boolean = true,
     val inCall: Boolean = false,
+    val lastSeenMillis: Long = 0L,
     val publicKey: String? = null
 )
 
@@ -194,6 +196,7 @@ data class CallUiState(
     val isRecordingVoice: Boolean = false,
     val playingVoiceMsgId: String? = null,
     val deviceContacts: List<OnlineUser> = emptyList(),
+    val syncedPhonebookCount: Int = 0,
     val typingPeers: Set<String> = emptySet(),
     val callHistory: List<CallHistoryItem> = emptyList(),
     val phase: CallPhase = CallPhase.IDLE,

@@ -112,6 +112,51 @@ class CallStorage(context: Context) {
 
     fun isPhoneMuted(phone: String): Boolean = normalizePhone(phone) in getMutedPhones()
 
+    // --- Saved Contacts Book (Phonebook Sync + Manually Added Contacts) ---
+
+    @Synchronized
+    fun getSavedContactsMap(): Map<String, String> {
+        val raw = prefs.getString(KEY_SAVED_CONTACTS, null) ?: return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            buildMap {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    put(k, obj.optString(k, k))
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    @Synchronized
+    fun mergeSavedContacts(entries: Map<String, String>): Map<String, String> {
+        val merged = getSavedContactsMap().toMutableMap()
+        entries.forEach { (rawPhone, name) ->
+            val norm = normalizePhone(rawPhone)
+            if (norm.length >= 7) {
+                merged[norm] = name.trim().ifBlank { merged[norm] ?: norm }
+            }
+        }
+        val obj = JSONObject()
+        merged.forEach { (k, v) -> obj.put(k, v) }
+        prefs.edit().putString(KEY_SAVED_CONTACTS, obj.toString()).apply()
+        return merged
+    }
+
+    @Synchronized
+    fun addSavedContact(phone: String, name: String): Map<String, String> =
+        mergeSavedContacts(mapOf(phone to name))
+
+    fun getAllKnownPeerPhones(): List<String> {
+        val fromContacts = getSavedContactsMap().keys
+        val fromMessages = loadAllMessages().map { normalizePhone(it.peerPhone) }
+        val fromCalls = loadCallHistory().map { normalizePhone(it.remoteUserId) }
+        return (fromContacts + fromMessages + fromCalls)
+            .filter { it.length >= 7 && it != getUserId() }
+            .distinct()
+    }
+
     // --- Direct Chat Messages Persistence (Write-Through In-Memory Cache) ---
 
     @Synchronized
@@ -406,6 +451,7 @@ class CallStorage(context: Context) {
         private const val KEY_BLOCKED_PHONES = "blocked_phones"
         private const val KEY_ARCHIVED_PHONES = "archived_phones"
         private const val KEY_MUTED_PHONES = "muted_phones"
+        private const val KEY_SAVED_CONTACTS = "saved_contacts_map"
         private const val KEY_PIN_PREFIX = "pinned_msg_"
         private const val MAX_HISTORY_ITEMS = 50
         private const val MAX_MESSAGES = 500

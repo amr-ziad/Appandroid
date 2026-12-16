@@ -135,15 +135,47 @@ object AppConnectionManager {
             listener = object : SignalingClient.Listener {
                 override fun onConnectionChanged(connected: Boolean) {
                     _isConnected.value = connected
+                    if (connected) {
+                        val knownPhones = storage.getAllKnownPeerPhones()
+                        if (knownPhones.isNotEmpty()) {
+                            signalingClient?.sendSyncContacts(knownPhones)
+                        }
+                    }
                 }
 
                 override fun onOnlineUsersUpdated(users: List<OnlineUser>) {
-                    users.forEach { u ->
-                        if (!u.publicKey.isNullOrBlank()) {
-                            crypto.savePeerPublicKey(CallStorage.normalizePhone(u.userId), u.publicKey)
+                    val savedNames = storage.getSavedContactsMap()
+                    val resolved = users
+                        .filter { it.userId != phone }
+                        .map { u ->
+                            val norm = CallStorage.normalizePhone(u.userId)
+                            if (!u.publicKey.isNullOrBlank()) {
+                                crypto.savePeerPublicKey(norm, u.publicKey)
+                            }
+                            u.copy(name = savedNames[norm]?.takeIf { it.isNotBlank() } ?: u.name)
                         }
+                        .sortedWith(
+                            compareByDescending<OnlineUser> { it.isOnline }
+                                .thenByDescending { it.lastSeenMillis }
+                        )
+                    _onlineUsers.value = resolved
+                }
+
+                override fun onPresenceUpdated(user: OnlineUser) {
+                    if (user.userId == phone) return
+                    val norm = CallStorage.normalizePhone(user.userId)
+                    if (!user.publicKey.isNullOrBlank()) {
+                        crypto.savePeerPublicKey(norm, user.publicKey)
                     }
-                    _onlineUsers.value = users.filter { it.userId != phone }
+                    val savedNames = storage.getSavedContactsMap()
+                    val updatedUser = user.copy(name = savedNames[norm]?.takeIf { it.isNotBlank() } ?: user.name)
+                    _onlineUsers.update { current ->
+                        val without = current.filterNot { CallStorage.normalizePhone(it.userId) == norm }
+                        (without + updatedUser).sortedWith(
+                            compareByDescending<OnlineUser> { it.isOnline }
+                                .thenByDescending { it.lastSeenMillis }
+                        )
+                    }
                 }
 
                 override fun onIncomingCall(info: IncomingCallInfo) {
@@ -419,6 +451,10 @@ object AppConnectionManager {
 
     fun sendReactMessage(toUserId: String, messageId: String, emoji: String) {
         signalingClient?.sendReactMessage(CallStorage.normalizePhone(toUserId), messageId, emoji)
+    }
+
+    fun sendSyncContacts(phones: List<String>) {
+        signalingClient?.sendSyncContacts(phones)
     }
 
     fun sendBlockUser(targetUserId: String) {

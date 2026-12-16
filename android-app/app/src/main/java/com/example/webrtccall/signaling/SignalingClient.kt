@@ -21,6 +21,7 @@ class SignalingClient(
     interface Listener {
         fun onConnectionChanged(connected: Boolean)
         fun onOnlineUsersUpdated(users: List<OnlineUser>)
+        fun onPresenceUpdated(user: OnlineUser)
         fun onIncomingCall(info: IncomingCallInfo)
         fun onCallAccepted(callId: String, calleeId: String)
         fun onCallRejected(callId: String, reason: String)
@@ -94,19 +95,28 @@ class SignalingClient(
                     listener.onConnectionChanged(false)
                 }
 
+                on("contacts-presence") { args ->
+                    val arr = args.firstOrNull() as? JSONArray ?: return@on
+                    val users = buildList {
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            add(parsePresenceUser(obj))
+                        }
+                    }
+                    listener.onOnlineUsersUpdated(users)
+                }
+
+                on("presence-update") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    listener.onPresenceUpdated(parsePresenceUser(obj))
+                }
+
                 on("online-users") { args ->
                     val arr = args.firstOrNull() as? JSONArray ?: return@on
                     val users = buildList {
                         for (i in 0 until arr.length()) {
                             val obj = arr.optJSONObject(i) ?: continue
-                            add(
-                                OnlineUser(
-                                    userId = obj.optString("userId"),
-                                    name = obj.optString("name"),
-                                    inCall = obj.optBoolean("inCall", false),
-                                    publicKey = obj.optString("publicKey").takeIf { it.isNotBlank() && it != "null" }
-                                )
-                            )
+                            add(parsePresenceUser(obj))
                         }
                     }
                     listener.onOnlineUsersUpdated(users)
@@ -477,6 +487,22 @@ class SignalingClient(
             put("lastMessageId", lastMessageId)
         })
     }
+
+    fun sendSyncContacts(phones: List<String>) {
+        if (phones.isEmpty()) return
+        socket?.emit("sync-contacts", JSONObject().apply {
+            put("phones", JSONArray(phones))
+        })
+    }
+
+    private fun parsePresenceUser(obj: JSONObject): OnlineUser = OnlineUser(
+        userId = obj.optString("userId"),
+        name = obj.optString("name"),
+        isOnline = obj.optBoolean("isOnline", obj.optBoolean("online", true)),
+        inCall = obj.optBoolean("inCall", false),
+        lastSeenMillis = obj.optLong("lastSeen", 0L),
+        publicKey = obj.optString("publicKey").takeIf { it.isNotBlank() && it != "null" }
+    )
 
     fun sendBlockUser(targetUserId: String) {
         socket?.emit("block-user", JSONObject().apply { put("targetUserId", targetUserId) })

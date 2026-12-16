@@ -354,7 +354,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 }
-                val onlinePhones = users.map { CallStorage.normalizePhone(it.userId) }.toSet()
+                val onlinePhones = users.filter { it.isOnline }.map { CallStorage.normalizePhone(it.userId) }.toSet()
                 val onlineNames = users.associate { CallStorage.normalizePhone(it.userId) to it.name }
                 val threads = storage.buildChatThreads(onlinePhones, onlineNames, typing)
                 val openPeer = _uiState.value.openChatPeerPhone
@@ -564,6 +564,10 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.value.onlineUsers.firstOrNull { CallStorage.normalizePhone(it.userId) == norm }?.name ?: norm
         }
         AppConnectionManager.activeChatPeerPhone = norm
+        if (norm != CallStorage.normalizePhone(_uiState.value.localUserId)) {
+            storage.addSavedContact(norm, resolvedName)
+            AppConnectionManager.sendSyncContacts(listOf(norm))
+        }
         storage.markThreadRead(norm)
         AppConnectionManager.sendMessageRead(norm)
         val msgs = storage.loadMessagesForPeer(norm)
@@ -804,11 +808,18 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(selfDestructSeconds = seconds) }
     }
 
+    fun addContactByPhone(rawPhone: String, rawName: String) {
+        val norm = CallStorage.normalizePhone(rawPhone)
+        if (norm.length < 7) return
+        val name = rawName.trim().ifBlank { norm }
+        storage.addSavedContact(norm, name)
+        AppConnectionManager.sendSyncContacts(storage.getAllKnownPeerPhones())
+    }
+
     fun syncDeviceContacts() {
         viewModelScope.launch(Dispatchers.IO) {
-            val contacts = runCatching {
-                val list = mutableListOf<OnlineUser>()
-                val seen = mutableSetOf<String>()
+            val phoneMap = runCatching {
+                val map = linkedMapOf<String, String>()
                 val cursor = appContext.contentResolver.query(
                     ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
                     arrayOf(
@@ -822,17 +833,22 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 cursor?.use { c ->
                     val nameIdx = c.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
                     val numIdx = c.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
-                    while (c.moveToNext() && list.size < 150) {
+                    while (c.moveToNext() && map.size < 400) {
                         val name = c.getString(nameIdx).orEmpty().trim()
                         val phone = CallStorage.normalizePhone(c.getString(numIdx).orEmpty())
-                        if (phone.length >= 7 && seen.add(phone)) {
-                            list.add(OnlineUser(userId = phone, name = name.ifBlank { phone }))
+                        if (phone.length >= 7 && phone != storage.getUserId()) {
+                            map.putIfAbsent(phone, name.ifBlank { phone })
                         }
                     }
                 }
-                list
-            }.getOrDefault(emptyList())
-            _uiState.update { it.copy(deviceContacts = contacts) }
+                map
+            }.getOrDefault(emptyMap())
+
+            if (phoneMap.isNotEmpty()) {
+                storage.mergeSavedContacts(phoneMap)
+                AppConnectionManager.sendSyncContacts(storage.getAllKnownPeerPhones())
+            }
+            _uiState.update { it.copy(syncedPhonebookCount = phoneMap.size) }
         }
     }
 
