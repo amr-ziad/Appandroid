@@ -24,20 +24,31 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Comment
+import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Campaign
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.Poll
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -99,6 +110,15 @@ fun RoomScreen(
     onToggleAdmin: (phone: String) -> Unit = {},
     onUpdateRoomInfo: (name: String, description: String) -> Unit = { _, _ -> },
     onUpdateRoomSettings: (slowModeSec: Int, protectContent: Boolean) -> Unit = { _, _ -> },
+    onUpdateRoomPermissions: (allowMedia: Boolean, allowPolls: Boolean, signMessages: Boolean, requireApproval: Boolean) -> Unit = { _, _, _, _ -> },
+    onToggleMuteMember: (phone: String) -> Unit = {},
+    onRevokeInviteCode: () -> Unit = {},
+    onHandleJoinRequest: (phone: String, approve: Boolean) -> Unit = { _, _ -> },
+    onPinRoomMessage: (messageId: String?) -> Unit = {},
+    onDeleteRoomMessage: (messageId: String) -> Unit = {},
+    onReactRoomMessage: (messageId: String, emoji: String) -> Unit = { _, _ -> },
+    onAddRoomComment: (messageId: String, text: String) -> Unit = { _, _ -> },
+    onLeaveOrDeleteRoom: () -> Unit = {},
     onAddTopic: (topicName: String) -> Unit = {},
     onStartGroupCall: (CallType) -> Unit = {}
 ) {
@@ -109,10 +129,19 @@ fun RoomScreen(
     var showPollDialog by remember { mutableStateOf(false) }
     var showManageDialog by remember { mutableStateOf(false) }
     var showAttachDialog by remember { mutableStateOf(false) }
+    var showAuditLogDialog by remember { mutableStateOf(false) }
+    var selectedMsgForAction by remember { mutableStateOf<RoomMessage?>(null) }
+    var commentTargetMsg by remember { mutableStateOf<RoomMessage?>(null) }
 
     val isOwner = room.ownerPhone == myPhone
     val isAdmin = isOwner || myPhone in room.admins
-    val canPost = !room.isChannel || isAdmin
+    val isMutedMe = !isAdmin && myPhone in room.mutedMembers
+    val canPost = (!room.isChannel || isAdmin) && !isMutedMe
+    val canAttach = isAdmin || room.allowMemberMedia
+    val canPoll = isAdmin || room.allowMemberPolls
+    val pinnedMsg = remember(room.messages, room.pinnedMessageId) {
+        room.messages.firstOrNull { it.id == room.pinnedMessageId }
+    }
     val topicMessages = remember(room.messages, activeTopic, room.topics) {
         if (room.topics.size <= 1) room.messages
         else room.messages.filter { it.topicName == activeTopic || (activeTopic == "عام" && it.topicName.isBlank()) }
@@ -158,7 +187,7 @@ fun RoomScreen(
                     Text(
                         text = if (room.description.isNotBlank()) room.description
                         else if (room.isChannel) "قناة بث • ${room.memberCount} مشترك"
-                        else "مجموعة • ${room.memberCount} عضو",
+                        else "مجموعة مشفّرة E2EE • ${room.memberCount} عضو",
                         color = colors.textSecondary,
                         fontSize = 11.sp,
                         maxLines = 1,
@@ -173,7 +202,7 @@ fun RoomScreen(
                         Icon(Icons.Rounded.Videocam, contentDescription = "مكالمة جماعية فيديو", tint = colors.accent)
                     }
                 }
-                if (canPost) {
+                if (canPost && canPoll) {
                     IconButton(onClick = { showPollDialog = true }) {
                         Icon(Icons.Rounded.Poll, contentDescription = "استطلاع رأي", tint = WaslGold)
                     }
@@ -215,6 +244,28 @@ fun RoomScreen(
             }
         }
 
+        // Pinned Message Banner in Room
+        if (pinnedMsg != null) {
+            Surface(color = colors.surface.copy(alpha = 0.94f), modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.PushPin, null, tint = WaslGold, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("مثبّت في الأعلى", color = WaslGold, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text(pinnedMsg.text.ifBlank { pinnedMsg.pollQuestion ?: "مرفق" }, color = colors.textPrimary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (isAdmin) {
+                        IconButton(onClick = { onPinRoomMessage(null) }, modifier = Modifier.size(26.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = "إلغاء التثبيت", tint = colors.textSecondary, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+        }
+
         LazyColumn(
             modifier = Modifier
                 .weight(1f)
@@ -227,7 +278,10 @@ fun RoomScreen(
                     message = msg,
                     isFromMe = msg.senderPhone == myPhone,
                     myPhone = myPhone,
-                    onVote = { optIdx -> onVotePoll(msg.id, optIdx) }
+                    isChannel = room.isChannel,
+                    onVote = { optIdx -> onVotePoll(msg.id, optIdx) },
+                    onTapMessage = { selectedMsgForAction = msg },
+                    onOpenComments = { commentTargetMsg = msg }
                 )
             }
         }
@@ -238,8 +292,10 @@ fun RoomScreen(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = { showAttachDialog = true }) {
-                        Icon(Icons.Rounded.AttachFile, contentDescription = "إرفاق صورة أو ملف", tint = colors.accent)
+                    if (canAttach) {
+                        IconButton(onClick = { showAttachDialog = true }) {
+                            Icon(Icons.Rounded.AttachFile, contentDescription = "إرفاق صورة أو ملف", tint = colors.accent)
+                        }
                     }
                     OutlinedTextField(
                         value = draft,
@@ -280,7 +336,11 @@ fun RoomScreen(
         } else {
             Surface(color = colors.surface, modifier = Modifier.fillMaxWidth()) {
                 Box(modifier = Modifier.fillMaxWidth().padding(14.dp), contentAlignment = Alignment.Center) {
-                    Text("النشر في هذه القناة مخصص للمشرفين فقط", color = colors.textSecondary, fontSize = 12.sp)
+                    Text(
+                        text = if (isMutedMe) "تم تقييدك مؤقتًا من الكتابة بواسطة المشرف" else "النشر في هذه القناة مخصص للمشرفين فقط",
+                        color = if (isMutedMe) RejectRed else colors.textSecondary,
+                        fontSize = 12.sp
+                    )
                 }
             }
         }
@@ -342,28 +402,48 @@ fun RoomScreen(
         var newTopicName by remember { mutableStateOf("") }
         var slowSec by remember(room.slowModeSeconds) { mutableStateOf(room.slowModeSeconds) }
         var protect by remember(room.protectContent) { mutableStateOf(room.protectContent) }
+        var allowMedia by remember(room.allowMemberMedia) { mutableStateOf(room.allowMemberMedia) }
+        var allowPolls by remember(room.allowMemberPolls) { mutableStateOf(room.allowMemberPolls) }
+        var signMsgs by remember(room.signChannelMessages) { mutableStateOf(room.signChannelMessages) }
+        var reqApproval by remember(room.requireJoinApproval) { mutableStateOf(room.requireJoinApproval) }
 
         AlertDialog(
             onDismissRequest = { showManageDialog = false },
             containerColor = colors.surface,
             title = { Text("إدارة ${if (room.isChannel) "القناة" else "المجموعة"}", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     if (room.inviteCode.isNotBlank()) {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = colors.bg,
-                            modifier = Modifier.fillMaxWidth().clickable {
-                                clipboard.setText(AnnotatedString(room.inviteCode))
-                            }
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
                                 modifier = Modifier.padding(10.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("رمز الدعوة: ${room.inviteCode}", color = WaslGold, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                Text("اضغط للنسخ", color = colors.accent, fontSize = 11.sp)
+                                Text(
+                                    text = "رمز الدعوة: ${room.inviteCode}",
+                                    color = WaslGold,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.clickable { clipboard.setText(AnnotatedString(room.inviteCode)) }
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    TextButton(onClick = { clipboard.setText(AnnotatedString(room.inviteCode)) }) {
+                                        Text("نسخ", color = colors.accent, fontSize = 11.sp)
+                                    }
+                                    if (isAdmin) {
+                                        IconButton(onClick = onRevokeInviteCode, modifier = Modifier.size(28.dp)) {
+                                            Icon(Icons.Rounded.Refresh, contentDescription = "تجديد الرمز", tint = RejectRed, modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -419,6 +499,54 @@ fun RoomScreen(
                                 onUpdateRoomSettings(slowSec, it)
                             })
                         }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("السماح بالوسائط والملفات للأعضاء", color = colors.textPrimary, fontSize = 12.sp)
+                            Switch(checked = allowMedia, onCheckedChange = {
+                                allowMedia = it
+                                onUpdateRoomPermissions(it, allowPolls, signMsgs, reqApproval)
+                            })
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("السماح بالاستطلاعات للأعضاء", color = colors.textPrimary, fontSize = 12.sp)
+                            Switch(checked = allowPolls, onCheckedChange = {
+                                allowPolls = it
+                                onUpdateRoomPermissions(allowMedia, it, signMsgs, reqApproval)
+                            })
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("طلب موافقة المشرف عند الانضمام بالرمز", color = colors.textPrimary, fontSize = 12.sp)
+                            Switch(checked = reqApproval, onCheckedChange = {
+                                reqApproval = it
+                                onUpdateRoomPermissions(allowMedia, allowPolls, signMsgs, it)
+                            })
+                        }
+                        if (room.isChannel) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("توقيع اسم المشرف على المنشورات", color = colors.textPrimary, fontSize = 12.sp)
+                                Switch(checked = signMsgs, onCheckedChange = {
+                                    signMsgs = it
+                                    onUpdateRoomPermissions(allowMedia, allowPolls, it, reqApproval)
+                                })
+                            }
+                        }
+                        if (room.pendingRequests.isNotEmpty()) {
+                            HorizontalDivider(color = colors.divider)
+                            Text("طلبات انضمام معلّقة (${room.pendingRequests.size})", color = WaslGold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            room.pendingRequests.forEach { reqPhone ->
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Text(reqPhone, color = colors.textPrimary, fontSize = 12.sp)
+                                    Row {
+                                        TextButton(onClick = { onHandleJoinRequest(reqPhone, true) }) { Text("قبول", color = AcceptGreen, fontSize = 11.sp) }
+                                        TextButton(onClick = { onHandleJoinRequest(reqPhone, false) }) { Text("رفض", color = RejectRed, fontSize = 11.sp) }
+                                    }
+                                }
+                            }
+                        }
+                        TextButton(onClick = { showAuditLogDialog = true }) {
+                            Icon(Icons.Rounded.History, null, tint = colors.accent, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("سجل أحداث المشرفين (${room.recentActions.size})", color = colors.accent, fontSize = 12.sp)
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -471,49 +599,76 @@ fun RoomScreen(
                     }
 
                     Text("الأعضاء (${room.members.size})", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    LazyColumn(modifier = Modifier.heightIn(max = 180.dp)) {
-                        items(room.members, key = { it }) { member ->
-                            val memberIsOwner = member == room.ownerPhone
-                            val memberIsAdmin = memberIsOwner || member in room.admins
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(member, color = colors.textPrimary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(
-                                        text = when {
-                                            memberIsOwner -> "المالك"
-                                            memberIsAdmin -> "مشرف"
-                                            else -> "عضو"
-                                        },
-                                        color = if (memberIsAdmin) WaslGold else colors.textSecondary,
-                                        fontSize = 11.sp
+                    room.members.forEach { member ->
+                        val memberIsOwner = member == room.ownerPhone
+                        val memberIsAdmin = memberIsOwner || member in room.admins
+                        val memberIsMuted = member in room.mutedMembers
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(member, color = colors.textPrimary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    text = when {
+                                        memberIsOwner -> "المالك"
+                                        memberIsAdmin -> "مشرف"
+                                        memberIsMuted -> "مقيّد (مكتوم)"
+                                        else -> "عضو"
+                                    },
+                                    color = when {
+                                        memberIsMuted -> RejectRed
+                                        memberIsAdmin -> WaslGold
+                                        else -> colors.textSecondary
+                                    },
+                                    fontSize = 11.sp
+                                )
+                            }
+                            if (isAdmin && !memberIsOwner) {
+                                IconButton(onClick = { onToggleMuteMember(member) }, modifier = Modifier.size(30.dp)) {
+                                    Icon(
+                                        Icons.Rounded.MicOff,
+                                        contentDescription = "كتم/فك كتم",
+                                        tint = if (memberIsMuted) RejectRed else colors.textSecondary,
+                                        modifier = Modifier.size(17.dp)
                                     )
                                 }
-                                if (isOwner && !memberIsOwner) {
-                                    IconButton(onClick = { onToggleAdmin(member) }, modifier = Modifier.size(32.dp)) {
-                                        Icon(
-                                            Icons.Rounded.AdminPanelSettings,
-                                            contentDescription = "ترقية/إزالة مشرف",
-                                            tint = if (memberIsAdmin) WaslGold else colors.textSecondary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
+                            }
+                            if (isOwner && !memberIsOwner) {
+                                IconButton(onClick = { onToggleAdmin(member) }, modifier = Modifier.size(30.dp)) {
+                                    Icon(
+                                        Icons.Rounded.AdminPanelSettings,
+                                        contentDescription = "ترقية/إزالة مشرف",
+                                        tint = if (memberIsAdmin) WaslGold else colors.textSecondary,
+                                        modifier = Modifier.size(17.dp)
+                                    )
                                 }
-                                if (isAdmin && !memberIsOwner) {
-                                    IconButton(onClick = { onRemoveMember(member) }, modifier = Modifier.size(32.dp)) {
-                                        Icon(
-                                            Icons.Rounded.PersonRemove,
-                                            contentDescription = "إزالة العضو",
-                                            tint = RejectRed,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
+                            }
+                            if (isAdmin && !memberIsOwner) {
+                                IconButton(onClick = { onRemoveMember(member) }, modifier = Modifier.size(30.dp)) {
+                                    Icon(
+                                        Icons.Rounded.PersonRemove,
+                                        contentDescription = "إزالة العضو",
+                                        tint = RejectRed,
+                                        modifier = Modifier.size(17.dp)
+                                    )
                                 }
                             }
                         }
+                    }
+                    HorizontalDivider(color = colors.divider)
+                    Button(
+                        onClick = {
+                            showManageDialog = false
+                            onLeaveOrDeleteRoom()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = RejectRed.copy(alpha = 0.16f))
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.ExitToApp, null, tint = RejectRed, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isOwner) "حذف ${if (room.isChannel) "القناة" else "المجموعة"} نهائيًا" else "مغادرة ${if (room.isChannel) "القناة" else "المجموعة"}", color = RejectRed, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
                 }
             },
@@ -582,6 +737,143 @@ fun RoomScreen(
             }
         )
     }
+
+    // Room Message Actions Dialog (React, Comment, Pin, Delete)
+    selectedMsgForAction?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { selectedMsgForAction = null },
+            containerColor = colors.surface,
+            title = {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    listOf("❤️", "👍", "🔥", "😂", "👏").forEach { emoji ->
+                        Text(
+                            text = emoji,
+                            fontSize = 24.sp,
+                            modifier = Modifier.clip(CircleShape).clickable {
+                                onReactRoomMessage(msg.id, emoji)
+                                selectedMsgForAction = null
+                            }.padding(6.dp)
+                        )
+                    }
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(onClick = {
+                        commentTargetMsg = msg
+                        selectedMsgForAction = null
+                    }) {
+                        Icon(Icons.AutoMirrored.Rounded.Comment, null, tint = colors.accent)
+                        Spacer(Modifier.width(8.dp))
+                        Text("التعليقات (${msg.comments.size})", color = colors.textPrimary)
+                    }
+                    if (isAdmin) {
+                        TextButton(onClick = {
+                            onPinRoomMessage(msg.id)
+                            selectedMsgForAction = null
+                        }) {
+                            Icon(Icons.Rounded.PushPin, null, tint = WaslGold)
+                            Spacer(Modifier.width(8.dp))
+                            Text("تثبيت في أعلى المجموعة", color = WaslGold)
+                        }
+                    }
+                    if (isAdmin || msg.senderPhone == myPhone) {
+                        TextButton(onClick = {
+                            onDeleteRoomMessage(msg.id)
+                            selectedMsgForAction = null
+                        }) {
+                            Icon(Icons.Rounded.Delete, null, tint = RejectRed)
+                            Spacer(Modifier.width(8.dp))
+                            Text("حذف الرسالة", color = RejectRed)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { selectedMsgForAction = null }) { Text("إغلاق", color = colors.textSecondary) }
+            }
+        )
+    }
+
+    // Comments Thread Dialog
+    commentTargetMsg?.let { target ->
+        val freshMsg = room.messages.firstOrNull { it.id == target.id } ?: target
+        var commentDraft by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { commentTargetMsg = null },
+            containerColor = colors.surface,
+            title = { Text("التعليقات (${freshMsg.comments.size})", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (freshMsg.comments.isEmpty()) {
+                        Text("لا توجد تعليقات بعد. كن أول من يعلّق!", color = colors.textSecondary, fontSize = 12.sp)
+                    } else {
+                        Column(
+                            modifier = Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            freshMsg.comments.forEach { c ->
+                                Surface(color = colors.bg, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                    Text(c, color = colors.textPrimary, fontSize = 12.sp, modifier = Modifier.padding(8.dp))
+                                }
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = commentDraft,
+                        onValueChange = { commentDraft = it },
+                        label = { Text("اكتب تعليقًا...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (commentDraft.trim().isNotEmpty()) {
+                            onAddRoomComment(freshMsg.id, commentDraft.trim())
+                            commentDraft = ""
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                ) {
+                    Text("إرسال", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { commentTargetMsg = null }) { Text("إغلاق", color = colors.textSecondary) }
+            }
+        )
+    }
+
+    // Admin Audit Log Dialog
+    if (showAuditLogDialog) {
+        AlertDialog(
+            onDismissRequest = { showAuditLogDialog = false },
+            containerColor = colors.surface,
+            title = { Text("سجل أحداث المشرفين", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                if (room.recentActions.isEmpty()) {
+                    Text("لا توجد إجراءات إدارية مسجلة بعد.", color = colors.textSecondary, fontSize = 12.sp)
+                } else {
+                    Column(
+                        modifier = Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        room.recentActions.forEach { act ->
+                            Surface(color = colors.bg, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                Text("• $act", color = colors.textPrimary, fontSize = 12.sp, modifier = Modifier.padding(8.dp))
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAuditLogDialog = false }) { Text("إغلاق", color = colors.accent) }
+            }
+        )
+    }
 }
 
 @Composable
@@ -589,7 +881,10 @@ private fun RoomMessageBubble(
     message: RoomMessage,
     isFromMe: Boolean,
     myPhone: String,
-    onVote: (Int) -> Unit
+    isChannel: Boolean = false,
+    onVote: (Int) -> Unit,
+    onTapMessage: () -> Unit = {},
+    onOpenComments: () -> Unit = {}
 ) {
     val colors = LocalWaslColors.current
     Row(
@@ -599,7 +894,9 @@ private fun RoomMessageBubble(
         Surface(
             color = if (isFromMe) colors.outgoingBubble else colors.incomingBubble,
             shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.widthIn(min = 160.dp, max = 300.dp)
+            modifier = Modifier
+                .widthIn(min = 160.dp, max = 300.dp)
+                .clickable(onClick = onTapMessage)
         ) {
             Column(modifier = Modifier.padding(12.dp)) {
                 if (!isFromMe) {
@@ -684,6 +981,42 @@ private fun RoomMessageBubble(
                     }
                 } else {
                     Text(message.text, color = colors.textPrimary, fontSize = 15.sp)
+                }
+
+                if (message.reactions.isNotEmpty() || message.comments.isNotEmpty() || isChannel) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            message.reactions.forEach { (emoji, count) ->
+                                Surface(shape = RoundedCornerShape(50), color = colors.surface.copy(alpha = 0.7f)) {
+                                    Text("$emoji $count", fontSize = 11.sp, color = colors.textPrimary, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                }
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (message.comments.isNotEmpty() || isChannel) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.clickable(onClick = onOpenComments)
+                                ) {
+                                    Icon(Icons.AutoMirrored.Rounded.Comment, null, tint = colors.accent, modifier = Modifier.size(13.dp))
+                                    Spacer(Modifier.width(3.dp))
+                                    Text("${message.comments.size}", color = colors.accent, fontSize = 11.sp)
+                                }
+                            }
+                            if (isChannel) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Rounded.Visibility, null, tint = colors.textSecondary, modifier = Modifier.size(13.dp))
+                                    Spacer(Modifier.width(3.dp))
+                                    Text("${message.viewsCount}", color = colors.textSecondary, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

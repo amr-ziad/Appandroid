@@ -200,6 +200,9 @@ class MainActivity : ComponentActivity() {
                             onToggleCamera = { viewModel.toggleGroupCallCamera() },
                             onToggleSpeaker = { viewModel.toggleGroupCallSpeaker() },
                             onToggleRaiseHand = { viewModel.toggleGroupCallRaiseHand() },
+                            onToggleStageMode = { viewModel.toggleGroupCallStageMode() },
+                            onAdminMutePeer = { uid -> viewModel.adminMuteGroupPeer(uid) },
+                            onAdminKickPeer = { uid -> viewModel.adminKickGroupPeer(uid) },
                             onLeaveCall = { viewModel.leaveGroupCall() }
                         )
                     }
@@ -404,6 +407,7 @@ class MainActivity : ComponentActivity() {
                                 if (isBlocked) viewModel.unblockUser(peerPhone)
                                 else viewModel.blockUser(peerPhone)
                             },
+                            onClearChatHistory = { viewModel.clearActiveChatHistory() },
                             onStartAudioCall = {
                                 viewModel.startOutgoingCall(
                                     OnlineUser(peerPhone, state.openChatPeerName),
@@ -438,6 +442,15 @@ class MainActivity : ComponentActivity() {
                                 onToggleAdmin = { phone -> viewModel.toggleRoomAdmin(phone) },
                                 onUpdateRoomInfo = { n, d -> viewModel.updateRoomInfo(n, d) },
                                 onUpdateRoomSettings = { slow, prot -> viewModel.updateRoomSettings(slow, prot) },
+                                onUpdateRoomPermissions = { m, p, s, a -> viewModel.updateRoomPermissions(m, p, s, a) },
+                                onToggleMuteMember = { ph -> viewModel.toggleMuteRoomMember(ph) },
+                                onRevokeInviteCode = { viewModel.revokeRoomInviteCode() },
+                                onHandleJoinRequest = { ph, ok -> viewModel.handleRoomJoinRequest(ph, ok) },
+                                onPinRoomMessage = { mid -> viewModel.pinRoomMessage(mid) },
+                                onDeleteRoomMessage = { mid -> viewModel.deleteRoomMessage(mid) },
+                                onReactRoomMessage = { mid, em -> viewModel.reactRoomMessage(mid, em) },
+                                onAddRoomComment = { mid, txt -> viewModel.addRoomComment(mid, txt) },
+                                onLeaveOrDeleteRoom = { viewModel.leaveOrDeleteOpenRoom() },
                                 onAddTopic = { topic -> viewModel.addRoomTopic(topic) },
                                 onStartGroupCall = { callType ->
                                     viewModel.startGroupCall(activeRoom.id, activeRoom.name, callType)
@@ -525,6 +538,18 @@ class MainActivity : ComponentActivity() {
                             },
                             onRemovePrivacyException = { p, allow ->
                                 viewModel.removePrivacyException(p, allow)
+                            },
+                            onRequestBatteryExemption = {
+                                runCatching {
+                                    val intent = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                        data = android.net.Uri.parse("package:$packageName")
+                                    }
+                                    startActivity(intent)
+                                }.onFailure {
+                                    runCatching {
+                                        startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                                    }
+                                }
                             },
                             onOpenSavedMessages = {
                                 viewModel.openSavedMessages()

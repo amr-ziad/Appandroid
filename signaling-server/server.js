@@ -1130,6 +1130,24 @@ io.on("connection", (socket) => {
     emitUserRooms(actor, socket);
   });
 
+  // Zero-knowledge relay of encrypted per-room AES-256 keys to members
+  socket.on("share-room-key", ({ roomId, targetUserId, encryptedKey }) => {
+    const fromUserId = socket.data.userId;
+    const room = rooms.get(roomId);
+    if (!fromUserId || !room || !targetUserId || !encryptedKey) return;
+    if (!room.members.includes(fromUserId)) return;
+    const resolvedTarget = resolveRegisteredPhone(targetUserId) || targetUserId;
+    const target = connectedUsers.get(resolvedTarget);
+    if (target) {
+      io.to(target.socketId).emit("room-key-received", {
+        roomId,
+        fromUserId,
+        senderPublicKey: publicKeys.get(fromUserId) || null,
+        encryptedKey: String(encryptedKey).slice(0, 4096),
+      });
+    }
+  });
+
   socket.on("send-room-message", ({ roomId, id, text, kind, mediaData, fileName, topicName, pollQuestion, pollOptions, quizCorrectIndex }) => {
     const sender = socket.data.userId;
     const room = rooms.get(roomId);

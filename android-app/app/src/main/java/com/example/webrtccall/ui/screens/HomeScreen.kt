@@ -54,6 +54,7 @@ import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -153,6 +154,7 @@ fun HomeScreen(
     onTogglePowerSaving: () -> Unit = {},
     onAddPrivacyException: (phone: String, allow: Boolean) -> Unit = { _, _ -> },
     onRemovePrivacyException: (phone: String, allow: Boolean) -> Unit = { _, _ -> },
+    onRequestBatteryExemption: () -> Unit = {},
     onOpenSavedMessages: () -> Unit,
     onSyncDeviceContacts: () -> Unit,
     onAddContact: (phone: String, name: String) -> Unit,
@@ -201,6 +203,8 @@ fun HomeScreen(
     var showNewChatDialog by remember { mutableStateOf(false) }
     var showAddContactDialog by remember { mutableStateOf(false) }
     var showAddStoryDialog by remember { mutableStateOf(false) }
+    var showStarredDialog by remember { mutableStateOf(false) }
+    var callFilterMissedOnly by remember { mutableStateOf(false) }
     var viewingStory by remember { mutableStateOf<StoryItem?>(null) }
     var threadOptionsTarget by remember { mutableStateOf<ChatThread?>(null) }
 
@@ -518,6 +522,33 @@ fun HomeScreen(
                                     }
                                     HorizontalDivider(color = colors.divider, thickness = 0.8.dp)
                                 }
+                                if (state.starredMessages.isNotEmpty()) {
+                                    item(key = "starred_messages") {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable { showStarredDialog = true }
+                                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(44.dp)
+                                                    .clip(CircleShape)
+                                                    .background(WaslGold.copy(alpha = 0.2f)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(Icons.Rounded.Star, contentDescription = null, tint = WaslGold)
+                                            }
+                                            Spacer(Modifier.width(12.dp))
+                                            Column {
+                                                Text("الرسائل المميزة بنجمة", color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                                Text("${state.starredMessages.size} رسالة محفوظة للرجوع السريع", color = colors.textSecondary, fontSize = 12.sp)
+                                            }
+                                        }
+                                        HorizontalDivider(color = colors.divider, thickness = 0.8.dp)
+                                    }
+                                }
                             }
 
                             items(filteredRooms, key = { "room_${it.id}" }) { room ->
@@ -550,12 +581,29 @@ fun HomeScreen(
                 }
 
                 AppTab.CALLS -> {
+                    val displayedCalls = remember(state.callHistory, callFilterMissedOnly) {
+                        if (callFilterMissedOnly) state.callHistory.filter { it.direction == CallDirection.MISSED }
+                        else state.callHistory
+                    }
                     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp)) {
-                        if (state.callHistory.isNotEmpty()) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End
-                            ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(
+                                    selected = !callFilterMissedOnly,
+                                    onClick = { callFilterMissedOnly = false },
+                                    label = { Text("الكل", fontSize = 12.sp) }
+                                )
+                                FilterChip(
+                                    selected = callFilterMissedOnly,
+                                    onClick = { callFilterMissedOnly = true },
+                                    label = { Text("الفائتة فقط", fontSize = 12.sp) }
+                                )
+                            }
+                            if (state.callHistory.isNotEmpty()) {
                                 TextButton(onClick = onClearHistory) {
                                     Icon(Icons.Rounded.DeleteOutline, null, tint = RejectRed, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
@@ -563,17 +611,17 @@ fun HomeScreen(
                                 }
                             }
                         }
-                        if (state.callHistory.isEmpty()) {
+                        if (displayedCalls.isEmpty()) {
                             EmptyStateBox(
                                 icon = Icons.Rounded.Call,
-                                title = "سجل المكالمات فارغ",
+                                title = if (callFilterMissedOnly) "لا توجد مكالمات فائتة" else "سجل المكالمات فارغ",
                                 subtitle = "ستظهر هنا جميع مكالماتك الصوتية والفيديو المشفّرة (DTLS-SRTP) الصادرة والواردة والفائتة.",
                                 actionLabel = "تصفح المتصلين",
                                 onAction = { onSelectTab(AppTab.CONTACTS) }
                             )
                         } else {
                             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(state.callHistory, key = { "${it.id}_${it.timestampMillis}" }) { item ->
+                                items(displayedCalls, key = { "${it.id}_${it.timestampMillis}" }) { item ->
                                     CallHistoryCard(
                                         item = item,
                                         onAudioRedial = { onCallFromHistory(item, CallType.AUDIO) },
@@ -810,6 +858,7 @@ fun HomeScreen(
                         onTogglePowerSaving = onTogglePowerSaving,
                         onAddPrivacyException = onAddPrivacyException,
                         onRemovePrivacyException = onRemovePrivacyException,
+                        onRequestBatteryExemption = onRequestBatteryExemption,
                         onPreviewVoiceUi = onPreviewVoiceUi,
                         onLogout = onDisconnect
                     )
@@ -836,6 +885,37 @@ fun HomeScreen(
             onJoinByCode = { code ->
                 showNewChatDialog = false
                 onJoinRoomByCode(code)
+            }
+        )
+    }
+
+    if (showStarredDialog) {
+        AlertDialog(
+            onDismissRequest = { showStarredDialog = false },
+            containerColor = colors.surface,
+            title = { Text("الرسائل المميزة بنجمة ⭐", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                LazyColumn(modifier = Modifier.heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(state.starredMessages, key = { it.id }) { m ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.bg,
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                showStarredDialog = false
+                                onOpenChat(m.peerPhone, m.peerName)
+                            }
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                Text(m.peerName, color = WaslGold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(2.dp))
+                                Text(m.text, color = colors.textPrimary, fontSize = 13.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showStarredDialog = false }) { Text("إغلاق", color = colors.accent) }
             }
         )
     }

@@ -425,6 +425,36 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 st.copy(groupCall = cur.copy(peers = updated))
             }
         }
+
+        override fun onGroupCallForceMuted(roomId: String) {
+            if (_uiState.value.groupCall?.roomId != roomId) return
+            groupWebRtcManager.setMuted(true)
+            _uiState.update { st ->
+                st.copy(
+                    groupCall = st.groupCall?.copy(isMuted = true),
+                    statusMessage = "تم كتم الميكروفون بواسطة المشرف"
+                )
+            }
+        }
+
+        override fun onGroupCallKicked(roomId: String) {
+            if (_uiState.value.groupCall?.roomId != roomId) return
+            groupCallTimerJob?.cancel()
+            groupWebRtcManager.endGroupSession()
+            _uiState.update {
+                it.copy(
+                    groupCall = null,
+                    statusMessage = "تم إخراجك من المكالمة الجماعية بواسطة المشرف"
+                )
+            }
+        }
+
+        override fun onGroupCallStageMode(roomId: String, enabled: Boolean) {
+            if (_uiState.value.groupCall?.roomId != roomId) return
+            _uiState.update { st ->
+                st.copy(groupCall = st.groupCall?.copy(stageMode = enabled))
+            }
+        }
     }
 
     init {
@@ -531,6 +561,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                         typingPeers = typing,
                         chatThreads = threads,
                         activeThreadMessages = activeMessages,
+                        starredMessages = storage.loadStarredMessages(),
                         statusMessage = if (connected && it.statusMessage == "غير متصل بالسيرفر") null else it.statusMessage
                     )
                 }
@@ -753,6 +784,9 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startGroupCall(roomId: String, roomName: String, callType: CallType) {
+        val myPhone = _uiState.value.localUserId
+        val room = _uiState.value.rooms.firstOrNull { it.id == roomId }
+        val isAdmin = room == null || room.ownerPhone == myPhone || myPhone in room.admins
         groupWebRtcManager.startGroupSession(callType)
         _uiState.update {
             it.copy(
@@ -763,6 +797,8 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                     isMuted = false,
                     isCameraOn = callType == CallType.VIDEO,
                     isSpeakerOn = true,
+                    isAdmin = isAdmin,
+                    stageMode = false,
                     elapsedSeconds = 0L
                 )
             )
@@ -806,6 +842,81 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         val next = !cur.isHandRaised
         AppConnectionManager.sendGroupCallRaiseHand(cur.roomId, next)
         _uiState.update { it.copy(groupCall = cur.copy(isHandRaised = next)) }
+    }
+
+    fun toggleGroupCallStageMode() {
+        val cur = _uiState.value.groupCall ?: return
+        val next = !cur.stageMode
+        AppConnectionManager.sendGroupCallStageMode(cur.roomId, next)
+        _uiState.update { it.copy(groupCall = cur.copy(stageMode = next)) }
+    }
+
+    fun adminMuteGroupPeer(targetUserId: String) {
+        val cur = _uiState.value.groupCall ?: return
+        AppConnectionManager.sendGroupCallAdminMute(cur.roomId, targetUserId)
+    }
+
+    fun adminKickGroupPeer(targetUserId: String) {
+        val cur = _uiState.value.groupCall ?: return
+        AppConnectionManager.sendGroupCallAdminKick(cur.roomId, targetUserId)
+    }
+
+    fun updateRoomPermissions(allowMedia: Boolean, allowPolls: Boolean, signMessages: Boolean, requireApproval: Boolean) {
+        val roomId = _uiState.value.openRoomId ?: return
+        AppConnectionManager.sendUpdateRoomPermissions(roomId, allowMedia, allowPolls, signMessages, requireApproval)
+    }
+
+    fun toggleMuteRoomMember(phone: String) {
+        val roomId = _uiState.value.openRoomId ?: return
+        AppConnectionManager.sendToggleMuteMember(roomId, phone)
+    }
+
+    fun revokeRoomInviteCode() {
+        val roomId = _uiState.value.openRoomId ?: return
+        AppConnectionManager.sendRevokeRoomInvite(roomId)
+    }
+
+    fun handleRoomJoinRequest(phone: String, approve: Boolean) {
+        val roomId = _uiState.value.openRoomId ?: return
+        AppConnectionManager.sendHandleJoinRequest(roomId, phone, approve)
+    }
+
+    fun pinRoomMessage(messageId: String?) {
+        val roomId = _uiState.value.openRoomId ?: return
+        AppConnectionManager.sendPinRoomMessage(roomId, messageId)
+    }
+
+    fun deleteRoomMessage(messageId: String) {
+        val roomId = _uiState.value.openRoomId ?: return
+        AppConnectionManager.sendDeleteRoomMessage(roomId, messageId)
+    }
+
+    fun reactRoomMessage(messageId: String, emoji: String) {
+        val roomId = _uiState.value.openRoomId ?: return
+        AppConnectionManager.sendReactRoomMessage(roomId, messageId, emoji)
+    }
+
+    fun addRoomComment(messageId: String, text: String) {
+        val roomId = _uiState.value.openRoomId ?: return
+        AppConnectionManager.sendAddRoomComment(roomId, messageId, text)
+    }
+
+    fun leaveOrDeleteOpenRoom() {
+        val roomId = _uiState.value.openRoomId ?: return
+        AppConnectionManager.sendLeaveRoom(roomId)
+        closeRoom()
+    }
+
+    fun clearActiveChatHistory() {
+        val peerPhone = _uiState.value.openChatPeerPhone ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            storage.loadMessagesForPeer(peerPhone).forEach { msg ->
+                EncryptedMediaStore.deleteIfFileRef(appContext, msg.text)
+            }
+            storage.clearMessagesForPeer(peerPhone)
+            AppConnectionManager.notifyMessagesChanged()
+            _uiState.update { it.copy(statusMessage = "تم مسح سجل المحادثة وملفاتها المشفّرة") }
+        }
     }
 
     fun togglePinChat(phone: String) {

@@ -28,6 +28,8 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.PanTool
+import androidx.compose.material.icons.rounded.PersonRemove
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material3.Card
@@ -66,6 +68,9 @@ fun GroupCallScreen(
     onToggleCamera: () -> Unit,
     onToggleSpeaker: () -> Unit,
     onToggleRaiseHand: () -> Unit = {},
+    onToggleStageMode: () -> Unit = {},
+    onAdminMutePeer: (userId: String) -> Unit = {},
+    onAdminKickPeer: (userId: String) -> Unit = {},
     onLeaveCall: () -> Unit
 ) {
     val allParticipants = buildList {
@@ -125,11 +130,34 @@ fun GroupCallScreen(
                 val mins = groupCall.elapsedSeconds / 60
                 val secs = groupCall.elapsedSeconds % 60
                 Text(
-                    text = "${allParticipants.size} مشارك • %02d:%02d".format(mins, secs),
+                    text = "${allParticipants.size} مشارك • %02d:%02d${if (groupCall.stageMode) " • وضع المنصة" else ""}".format(mins, secs),
                     color = AcceptGreen,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium
                 )
+                if (groupCall.isAdmin) {
+                    Spacer(Modifier.height(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (groupCall.stageMode) WaslGold.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f),
+                        modifier = Modifier.clip(RoundedCornerShape(50))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = onToggleStageMode, modifier = Modifier.size(24.dp)) {
+                                Icon(Icons.Rounded.RecordVoiceOver, contentDescription = "وضع المنصة", tint = if (groupCall.stageMode) WaslGold else TextSecondary, modifier = Modifier.size(16.dp))
+                            }
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (groupCall.stageMode) "وضع المنصة مفعّل (كتم الأعضاء)" else "تفعيل وضع المنصة (Stage)",
+                                color = if (groupCall.stageMode) WaslGold else TextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
             }
 
             // Participants Grid
@@ -200,6 +228,23 @@ fun GroupCallScreen(
                                         tint = WaslGold,
                                         modifier = Modifier.size(16.dp)
                                     )
+                                }
+                            }
+                            if (groupCall.isAdmin && peer.userId != localUserId) {
+                                Spacer(Modifier.height(6.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    IconButton(
+                                        onClick = { onAdminMutePeer(peer.userId) },
+                                        modifier = Modifier.size(28.dp).clip(CircleShape).background(WaslGold.copy(alpha = 0.2f))
+                                    ) {
+                                        Icon(Icons.Rounded.MicOff, contentDescription = "كتم المشارك", tint = WaslGold, modifier = Modifier.size(15.dp))
+                                    }
+                                    IconButton(
+                                        onClick = { onAdminKickPeer(peer.userId) },
+                                        modifier = Modifier.size(28.dp).clip(CircleShape).background(RejectRed.copy(alpha = 0.2f))
+                                    ) {
+                                        Icon(Icons.Rounded.PersonRemove, contentDescription = "إخراج المشارك", tint = RejectRed, modifier = Modifier.size(15.dp))
+                                    }
                                 }
                             }
                         }

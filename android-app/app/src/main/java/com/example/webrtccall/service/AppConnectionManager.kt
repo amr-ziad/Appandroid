@@ -21,6 +21,7 @@ import com.example.webrtccall.model.PollOptionItem
 import com.example.webrtccall.model.RoomMessage
 import com.example.webrtccall.model.StoryItem
 import com.example.webrtccall.security.DeviceCryptoManager
+import com.example.webrtccall.security.GroupCryptoManager
 import com.example.webrtccall.signaling.SignalingClient
 import java.net.URLEncoder
 import kotlinx.coroutines.CoroutineScope
@@ -73,6 +74,15 @@ object AppConnectionManager {
     private var currentAuthToken: String? = null
 
     fun getCurrentAuthToken(): String? = currentAuthToken
+
+    @Volatile
+    private var groupCrypto: GroupCryptoManager? = null
+
+    private fun getGroupCrypto(context: Context): GroupCryptoManager {
+        return groupCrypto ?: synchronized(this) {
+            groupCrypto ?: GroupCryptoManager(context.applicationContext).also { groupCrypto = it }
+        }
+    }
 
     fun getCrypto(context: Context): DeviceCryptoManager {
         val existing = cryptoManager
@@ -223,6 +233,9 @@ object AppConnectionManager {
         fun onGroupCallIce(roomId: String, fromUserId: String, candidate: IceCandidate)
         fun onGroupCallMediaState(roomId: String, userId: String, isMuted: Boolean, isCameraOn: Boolean)
         fun onGroupCallRaiseHand(roomId: String, userId: String, raised: Boolean)
+        fun onGroupCallForceMuted(roomId: String)
+        fun onGroupCallKicked(roomId: String)
+        fun onGroupCallStageMode(roomId: String, enabled: Boolean)
     }
 
     @Volatile
@@ -495,15 +508,45 @@ object AppConnectionManager {
                 }
 
                 override fun onRoomsListUpdated(rooms: List<ChatRoom>) {
-                    _rooms.value = rooms
+                    val gc = getGroupCrypto(ctx)
+                    val decryptedRooms = rooms.map { r ->
+                        r.copy(messages = r.messages.map { m ->
+                            if (m.text.startsWith(GroupCryptoManager.PREFIX)) m.copy(text = gc.decryptForRoom(r.id, m.text))
+                            else m
+                        })
+                    }
+                    _rooms.value = decryptedRooms
                 }
 
                 override fun onRoomMessageReceived(message: RoomMessage) {
+                    val gc = getGroupCrypto(ctx)
+                    val decryptedMsg = if (message.text.startsWith(GroupCryptoManager.PREFIX)) {
+                        message.copy(text = gc.decryptForRoom(message.roomId, message.text))
+                    } else message
                     _rooms.update { list ->
                         list.map { room ->
-                            if (room.id == message.roomId && room.messages.none { it.id == message.id }) {
-                                room.copy(messages = room.messages + message)
+                            if (room.id == decryptedMsg.roomId && room.messages.none { it.id == decryptedMsg.id }) {
+                                room.copy(messages = room.messages + decryptedMsg)
                             } else room
+                        }
+                    }
+                }
+
+                override fun onRoomKeyReceived(roomId: String, fromUserId: String, senderPublicKey: String?, encryptedKey: String) {
+                    val normFrom = CallStorage.normalizePhone(fromUserId)
+                    val decryptedKey = crypto.decryptFromPeer(normFrom, encryptedKey, senderPublicKey)
+                    if (decryptedKey.isNotBlank() && !decryptedKey.startsWith("🔒")) {
+                        val gc = getGroupCrypto(ctx)
+                        gc.saveRoomKey(roomId, decryptedKey)
+                        _rooms.update { list ->
+                            list.map { r ->
+                                if (r.id == roomId) {
+                                    r.copy(messages = r.messages.map { m ->
+                                        if (m.text.startsWith(GroupCryptoManager.PREFIX)) m.copy(text = gc.decryptForRoom(roomId, m.text))
+                                        else m
+                                    })
+                                } else r
+                            }
                         }
                     }
                 }
@@ -552,6 +595,18 @@ object AppConnectionManager {
 
                 override fun onGroupCallRaiseHand(roomId: String, userId: String, raised: Boolean) {
                     groupCallDelegate?.onGroupCallRaiseHand(roomId, userId, raised)
+                }
+
+                override fun onGroupCallForceMuted(roomId: String) {
+                    groupCallDelegate?.onGroupCallForceMuted(roomId)
+                }
+
+                override fun onGroupCallKicked(roomId: String) {
+                    groupCallDelegate?.onGroupCallKicked(roomId)
+                }
+
+                override fun onGroupCallStageMode(roomId: String, enabled: Boolean) {
+                    groupCallDelegate?.onGroupCallStageMode(roomId, enabled)
                 }
 
                 override fun onStoriesListUpdated(stories: List<StoryItem>) {
@@ -765,11 +820,82 @@ object AppConnectionManager {
         pollOptions: List<String>? = null,
         quizCorrectIndex: Int = -1
     ) {
-        signalingClient?.sendRoomMessage(roomId, id, text, kind, mediaData, fileName, topicName, pollQuestion, pollOptions, quizCorrectIndex)
+        val ctx = appContext
+        val room = _rooms.value.firstOrNull { it.id == roomId }
+        val wireText = if (ctx != null && text.isNotBlank() && kind == "text" && room != null && !room.isChannel) {
+            val gc = getGroupCrypto(ctx)
+            val roomKey = gc.getOrCreateRoomKey(roomId)
+            val crypto = getCrypto(ctx)
+            room.members.forEach { member ->
+                if (!CallStorage.phonesMatch(member, currentPhone)) {
+                    crypto.encryptForPeer(CallStorage.normalizePhone(member), roomKey)?.let { encKey ->
+                        signalingClient?.sendShareRoomKey(roomId, member, encKey)
+                    }
+                }
+            }
+            gc.encryptForRoom(roomId, text)
+        } else {
+            text
+        }
+        signalingClient?.sendRoomMessage(roomId, id, wireText, kind, mediaData, fileName, topicName, pollQuestion, pollOptions, quizCorrectIndex)
     }
 
     fun sendGroupCallRaiseHand(roomId: String, raised: Boolean) {
         signalingClient?.sendGroupCallRaiseHand(roomId, raised)
+    }
+
+    fun sendUpdateRoomPermissions(
+        roomId: String,
+        allowMemberMedia: Boolean,
+        allowMemberPolls: Boolean,
+        signChannelMessages: Boolean,
+        requireJoinApproval: Boolean
+    ) {
+        signalingClient?.sendUpdateRoomPermissions(roomId, allowMemberMedia, allowMemberPolls, signChannelMessages, requireJoinApproval)
+    }
+
+    fun sendToggleMuteMember(roomId: String, memberPhone: String) {
+        signalingClient?.sendToggleMuteMember(roomId, memberPhone)
+    }
+
+    fun sendRevokeRoomInvite(roomId: String) {
+        signalingClient?.sendRevokeRoomInvite(roomId)
+    }
+
+    fun sendHandleJoinRequest(roomId: String, targetPhone: String, approve: Boolean) {
+        signalingClient?.sendHandleJoinRequest(roomId, targetPhone, approve)
+    }
+
+    fun sendPinRoomMessage(roomId: String, messageId: String?) {
+        signalingClient?.sendPinRoomMessage(roomId, messageId)
+    }
+
+    fun sendDeleteRoomMessage(roomId: String, messageId: String) {
+        signalingClient?.sendDeleteRoomMessage(roomId, messageId)
+    }
+
+    fun sendReactRoomMessage(roomId: String, messageId: String, emoji: String) {
+        signalingClient?.sendReactRoomMessage(roomId, messageId, emoji)
+    }
+
+    fun sendAddRoomComment(roomId: String, messageId: String, text: String) {
+        signalingClient?.sendAddRoomComment(roomId, messageId, text)
+    }
+
+    fun sendLeaveRoom(roomId: String) {
+        signalingClient?.sendLeaveRoom(roomId)
+    }
+
+    fun sendGroupCallAdminMute(roomId: String, targetUserId: String) {
+        signalingClient?.sendGroupCallAdminMute(roomId, targetUserId)
+    }
+
+    fun sendGroupCallAdminKick(roomId: String, targetUserId: String) {
+        signalingClient?.sendGroupCallAdminKick(roomId, targetUserId)
+    }
+
+    fun sendGroupCallStageMode(roomId: String, enabled: Boolean) {
+        signalingClient?.sendGroupCallStageMode(roomId, enabled)
     }
 
     fun joinGroupCall(roomId: String, callType: CallType) {

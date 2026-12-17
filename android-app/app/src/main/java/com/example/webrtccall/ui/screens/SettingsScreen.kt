@@ -1,6 +1,7 @@
 package com.example.webrtccall.ui.screens
 
 import android.os.Build
+import android.os.PowerManager
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -131,6 +132,7 @@ fun TelegramFullSettingsScreen(
     onTogglePowerSaving: () -> Unit = {},
     onAddPrivacyException: (phone: String, allow: Boolean) -> Unit = { _, _ -> },
     onRemovePrivacyException: (phone: String, allow: Boolean) -> Unit = { _, _ -> },
+    onRequestBatteryExemption: () -> Unit = {},
     onPreviewVoiceUi: () -> Unit,
     onLogout: () -> Unit
 ) {
@@ -409,6 +411,19 @@ fun TelegramFullSettingsScreen(
                 title = "رمز QR الشخصي للحساب",
                 subtitle = "شارك بطاقتك الرقمية للإضافة السريعة",
                 onClick = { showQrDialog = true }
+            )
+            HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
+            val ctx = LocalContext.current
+            val isIgnoringBattery = remember {
+                val pm = ctx.getSystemService(android.content.Context.POWER_SERVICE) as? PowerManager
+                pm?.isIgnoringBatteryOptimizations(ctx.packageName) == true
+            }
+            TelegramSettingsRow(
+                icon = Icons.Rounded.BatterySaver,
+                iconBg = if (isIgnoringBattery) AcceptGreen else Color(0xFFF59E0B),
+                title = "استثناء تحسين البطارية (مكالمات 24/7)",
+                subtitle = if (isIgnoringBattery) "مُستثنى ✓ — المكالمات تصل في الخلفية بأعلى ثبات" else "مقيّد — اضغط لاستثناء وَصل من قيود البطارية",
+                onClick = onRequestBatteryExemption
             )
             HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
             TelegramSettingsRow(

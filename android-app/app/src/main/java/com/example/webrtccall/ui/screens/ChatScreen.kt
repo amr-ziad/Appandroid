@@ -188,6 +188,7 @@ fun ChatScreen(
     onTypingChanged: (Boolean) -> Unit,
     onToggleMute: () -> Unit = {},
     onToggleBlock: () -> Unit,
+    onClearChatHistory: () -> Unit = {},
     onStartAudioCall: () -> Unit,
     onStartVideoCall: () -> Unit
 ) {
@@ -885,6 +886,10 @@ fun ChatScreen(
                     }
                     MessageActionItem(Icons.Rounded.Block, if (isPeerBlocked) "إلغاء حظر المستخدم" else "حظر المستخدم", RejectRed) {
                         onToggleBlock()
+                        showProfileDialog = false
+                    }
+                    MessageActionItem(Icons.Rounded.Delete, "مسح سجل المحادثة بالكامل", RejectRed) {
+                        onClearChatHistory()
                         showProfileDialog = false
                     }
                 }
