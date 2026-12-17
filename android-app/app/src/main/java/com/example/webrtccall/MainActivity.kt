@@ -244,6 +244,15 @@ class MainActivity : ComponentActivity() {
                                     viewModel.endCall()
                                 }
                             },
+                            onDeclineWithMessage = { msg ->
+                                val cid = state.callId
+                                val rid = state.remoteUserId
+                                if (!cid.isNullOrBlank() && !rid.isNullOrBlank()) {
+                                    viewModel.declineIncomingCallWithMessage(cid, rid, state.remoteUserName, msg)
+                                } else {
+                                    viewModel.endCall()
+                                }
+                            },
                             onEndCall = { viewModel.endCall() }
                         )
                     }
@@ -267,6 +276,15 @@ class MainActivity : ComponentActivity() {
                                 val rid = state.remoteUserId
                                 if (!cid.isNullOrBlank() && !rid.isNullOrBlank()) {
                                     viewModel.rejectIncomingCall(cid, rid)
+                                } else {
+                                    viewModel.endCall()
+                                }
+                            },
+                            onDeclineWithMessage = { msg ->
+                                val cid = state.callId
+                                val rid = state.remoteUserId
+                                if (!cid.isNullOrBlank() && !rid.isNullOrBlank()) {
+                                    viewModel.declineIncomingCallWithMessage(cid, rid, state.remoteUserName, msg)
                                 } else {
                                     viewModel.endCall()
                                 }
@@ -331,6 +349,8 @@ class MainActivity : ComponentActivity() {
                             uploadProgressMap = state.uploadProgressMap,
                             messages = state.activeThreadMessages,
                             forwardTargets = forwardTargets,
+                            quickReplies = state.quickReplies,
+                            onAddQuickReply = { qr -> viewModel.addQuickReply(qr) },
                             onBack = { viewModel.closeChat() },
                             onSendMessage = { text, replyId, replyPreview ->
                                 viewModel.sendDirectMessage(text, replyId, replyPreview)
@@ -385,6 +405,9 @@ class MainActivity : ComponentActivity() {
                             },
                             onConfirmPendingAttachment = {
                                 viewModel.confirmSendPendingAttachment()
+                            },
+                            onConfirmPendingWithCaption = { cap ->
+                                viewModel.confirmSendPendingWithCaption(cap)
                             },
                             onCancelPendingAttachment = {
                                 viewModel.cancelPendingAttachment()
@@ -482,6 +505,33 @@ class MainActivity : ComponentActivity() {
                             onSelectFolder = { folder ->
                                 viewModel.selectFolder(folder)
                             },
+                            onSelectCustomFolder = { id ->
+                                viewModel.selectCustomFolder(id)
+                            },
+                            onCreateCustomFolder = { name ->
+                                viewModel.createCustomFolder(name)
+                            },
+                            onAssignChatToCustomFolder = { fid, ph ->
+                                viewModel.toggleChatInCustomFolder(fid, ph)
+                            },
+                            onToggleHiddenVaultChat = { ph ->
+                                viewModel.toggleHiddenVaultChat(ph)
+                            },
+                            onRequestToggleVaultUnlock = {
+                                if (state.isVaultUnlocked) {
+                                    viewModel.setVaultUnlocked(false)
+                                } else if (BiometricHelper.isAvailable(this@MainActivity)) {
+                                    BiometricHelper.authenticate(
+                                        context = this@MainActivity,
+                                        title = "فتح الخزنة السرية 🔐",
+                                        subtitle = "تحقق بالبصمة لإظهار المحادثات المخفية",
+                                        onSuccess = { viewModel.setVaultUnlocked(true) },
+                                        onError = {}
+                                    )
+                                } else {
+                                    viewModel.setVaultUnlocked(true)
+                                }
+                            },
                             onSearchQueryChange = { query ->
                                 viewModel.onSearchQueryChanged(query)
                             },
@@ -559,6 +609,18 @@ class MainActivity : ComponentActivity() {
                             },
                             onAddContact = { phone, name ->
                                 viewModel.addContactByPhone(phone, name)
+                            },
+                            onLookupUsername = { username ->
+                                viewModel.lookupByUsername(username)
+                            },
+                            onToggleFavoriteContact = { ph ->
+                                viewModel.toggleFavoriteContact(ph)
+                            },
+                            onRenameContact = { ph, newName ->
+                                viewModel.renameSavedContact(ph, newName)
+                            },
+                            onDeleteContact = { ph ->
+                                viewModel.deleteSavedContact(ph)
                             },
                             onInviteContact = { phone, name ->
                                 val shareIntent = Intent(Intent.ACTION_SEND).apply {

@@ -80,6 +80,12 @@ enum class SearchCategory(val labelAr: String) {
     STARRED("بنجوم")
 }
 
+data class CustomChatFolder(
+    val id: String,
+    val name: String,
+    val peerPhones: Set<String> = emptySet()
+)
+
 data class AccountProfile(
     val phone: String,
     val name: String
@@ -247,6 +253,7 @@ data class ChatThread(
     val isArchived: Boolean = false,
     val isMuted: Boolean = false,
     val isPinned: Boolean = false,
+    val isHiddenVault: Boolean = false,
     val draftText: String = ""
 )
 
@@ -335,6 +342,15 @@ data class CallUiState(
     val isActiveChatE2ee: Boolean = false,
     val activeTab: AppTab = AppTab.CHATS,
     val activeFolder: ChatFolder = ChatFolder.ALL,
+    val activeCustomFolderId: String? = null,
+    val customFolders: List<CustomChatFolder> = emptyList(),
+    val isVaultUnlocked: Boolean = false,
+    val quickReplies: List<String> = listOf(
+        "السلام عليكم، كيف حالك؟",
+        "مشغول الآن، سأتصل بك لاحقًا.",
+        "تم الاستلام، شكرًا لك!",
+        "في الطريق الآن."
+    ),
     val onlineUsers: List<OnlineUser> = emptyList(),
     val searchQuery: String = "",
     val chatThreads: List<ChatThread> = emptyList(),
@@ -356,6 +372,7 @@ data class CallUiState(
     val groupCall: GroupCallState? = null,
     val deviceContacts: List<OnlineUser> = emptyList(),
     val savedUnjoinedContacts: List<OnlineUser> = emptyList(),
+    val favoriteContacts: Set<String> = emptySet(),
     val isSyncingContacts: Boolean = false,
     val syncedPhonebookCount: Int = 0,
     val typingPeers: Set<String> = emptySet(),

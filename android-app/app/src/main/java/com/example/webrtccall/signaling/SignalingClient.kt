@@ -26,6 +26,8 @@ class SignalingClient(
         fun onHealthPongReceived(rttMs: Int)
         fun onOnlineUsersUpdated(users: List<OnlineUser>)
         fun onPresenceUpdated(user: OnlineUser)
+        fun onContactJoined(user: OnlineUser) {}
+        fun onUsernameLookupResult(found: Boolean, user: OnlineUser?, username: String) {}
         fun onIncomingCall(info: IncomingCallInfo)
         fun onCallAccepted(callId: String, calleeId: String)
         fun onCallRejected(callId: String, reason: String)
@@ -136,6 +138,22 @@ class SignalingClient(
                 on("presence-update") { args ->
                     val obj = args.firstOrNull() as? JSONObject ?: return@on
                     listener.onPresenceUpdated(parsePresenceUser(obj))
+                }
+
+                on("contact-joined") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    listener.onContactJoined(parsePresenceUser(obj))
+                }
+
+                on("username-lookup-result") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    val found = obj.optBoolean("found", false)
+                    val userObj = obj.optJSONObject("user")
+                    listener.onUsernameLookupResult(
+                        found = found,
+                        user = userObj?.let { parsePresenceUser(it) },
+                        username = obj.optString("username")
+                    )
                 }
 
                 on("online-users") { args ->
@@ -700,11 +718,18 @@ class SignalingClient(
         })
     }
 
-    fun sendSyncContacts(phones: List<String>) {
-        if (phones.isEmpty()) return
+    fun sendSyncContacts(phones: List<String>, phoneHashes: List<String> = emptyList()) {
+        if (phones.isEmpty() && phoneHashes.isEmpty()) return
         socket?.emit("sync-contacts", JSONObject().apply {
-            put("phones", JSONArray(phones))
+            if (phoneHashes.isNotEmpty()) put("phoneHashes", JSONArray(phoneHashes))
+            if (phones.isNotEmpty()) put("phones", JSONArray(phones))
         })
+    }
+
+    fun sendLookupUsername(username: String) {
+        val clean = username.trim().removePrefix("@")
+        if (clean.isBlank()) return
+        socket?.emit("lookup-username", JSONObject().apply { put("username", clean) })
     }
 
     fun sendUpdateProfile(

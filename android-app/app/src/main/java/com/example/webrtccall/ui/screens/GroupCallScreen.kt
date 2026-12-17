@@ -1,7 +1,15 @@
 package com.example.webrtccall.ui.screens
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.ui.draw.scale
+import androidx.compose.runtime.getValue
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -189,13 +197,34 @@ fun GroupCallScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
                         ) {
-                            WaslAvatar(
-                                seed = peer.userId,
-                                name = peer.name,
-                                size = 64.dp,
-                                isOnline = true,
-                                borderBg = MidnightBg
-                            )
+                            Box(contentAlignment = Alignment.Center) {
+                                if (!peer.isMuted) {
+                                    val pulse = rememberInfiniteTransition(label = "spk_${peer.userId}")
+                                    val ringScale by pulse.animateFloat(
+                                        initialValue = 1.0f,
+                                        targetValue = 1.18f,
+                                        animationSpec = infiniteRepeatable(
+                                            animation = tween(900, easing = FastOutSlowInEasing),
+                                            repeatMode = RepeatMode.Reverse
+                                        ),
+                                        label = "ring"
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(68.dp)
+                                            .scale(ringScale)
+                                            .clip(CircleShape)
+                                            .border(2.dp, AcceptGreen.copy(alpha = 0.65f), CircleShape)
+                                    )
+                                }
+                                WaslAvatar(
+                                    seed = peer.userId,
+                                    name = peer.name,
+                                    size = 64.dp,
+                                    isOnline = true,
+                                    borderBg = MidnightBg
+                                )
+                            }
                             Spacer(Modifier.height(10.dp))
                             Text(
                                 text = peer.name,

@@ -37,7 +37,9 @@ import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
@@ -112,6 +114,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.webrtccall.data.CallStorage
 import com.example.webrtccall.media.FileMediaHelper
 import com.example.webrtccall.media.ImageMediaHelper
 import kotlin.math.roundToInt
@@ -161,6 +164,8 @@ fun ChatScreen(
     uploadProgressMap: Map<String, Int> = emptyMap(),
     messages: List<DirectMessage>,
     forwardTargets: List<Pair<String, String>> = emptyList(),
+    quickReplies: List<String> = emptyList(),
+    onAddQuickReply: (String) -> Unit = {},
     onBack: () -> Unit,
     onSendMessage: (text: String, replyToId: String?, replyToPreview: String?) -> Unit,
     onSendSilentMessage: (text: String) -> Unit = {},
@@ -180,6 +185,7 @@ fun ChatScreen(
     onPickVideo: () -> Unit = {},
     onPickFile: () -> Unit = {},
     onConfirmPendingAttachment: () -> Unit = {},
+    onConfirmPendingWithCaption: (caption: String) -> Unit = { onConfirmPendingAttachment() },
     onCancelPendingAttachment: () -> Unit = {},
     onPreviewPendingVoice: () -> Unit = {},
     onToggleVoiceRecord: () -> Unit,
@@ -202,6 +208,8 @@ fun ChatScreen(
     var showLocationDialog by remember { mutableStateOf(false) }
     var showContactCardDialog by remember { mutableStateOf(false) }
     var showScheduleDialog by remember { mutableStateOf(false) }
+    var showQuickRepliesDialog by remember { mutableStateOf(false) }
+    var multiSelectIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var fullScreenBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var showSearchBar by remember { mutableStateOf(false) }
     var inChatQuery by remember { mutableStateOf("") }
@@ -292,8 +300,8 @@ fun ChatScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         val offlineLabel = remember(peerLastSeenMillis, peerPhone) {
-                            if (peerLastSeenMillis > 0L) {
-                                "آخر ظهور ${SimpleDateFormat("HH:mm • dd/MM", Locale.getDefault()).format(Date(peerLastSeenMillis))}"
+                            if (peerLastSeenMillis != 0L) {
+                                CallStorage.formatSmartLastSeen(peerLastSeenMillis)
                             } else {
                                 peerPhone
                             }
@@ -357,6 +365,44 @@ fun ChatScreen(
 
         // Live Internet Health Banner
         ConnectivityStatusBanner(status = internetStatus, pingMs = serverPingMs)
+
+        // Multi-Select Action Bar
+        if (multiSelectIds.isNotEmpty()) {
+            Surface(color = colors.primary, modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { multiSelectIds = emptySet() }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = "إلغاء التحديد", tint = Color.White)
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text("تم تحديد ${multiSelectIds.size}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        IconButton(onClick = {
+                            val combined = messages.filter { it.id in multiSelectIds && it.kind == MessageKind.TEXT }
+                                .joinToString("\n") { it.text }
+                            if (combined.isNotBlank()) {
+                                clipboard.setText(AnnotatedString(combined))
+                                Toast.makeText(ctx, "تم نسخ ${multiSelectIds.size} رسالة", Toast.LENGTH_SHORT).show()
+                            }
+                            multiSelectIds = emptySet()
+                        }) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = "نسخ المحدد", tint = Color.White)
+                        }
+                        IconButton(onClick = {
+                            multiSelectIds.forEach { id -> onDeleteMessage(id, false) }
+                            multiSelectIds = emptySet()
+                        }) {
+                            Icon(Icons.Rounded.Delete, contentDescription = "حذف المحدد", tint = Color.White)
+                        }
+                    }
+                }
+            }
+        }
 
         // Live Upload Progress Banner (especially helpful on weak/slow networks)
         if (uploadingMessageIds.isNotEmpty()) {
@@ -478,24 +524,38 @@ fun ChatScreen(
                 val isUploading = msg.id in uploadingMessageIds ||
                     (msg.isFromMe && !msg.isDelivered && msg.kind != MessageKind.TEXT && internetStatus != InternetStatus.GOOD)
                 val uploadPct = uploadProgressMap[msg.id]
-                WaslMessageBubble(
-                    message = msg,
-                    fontScale = fontScale,
-                    bubbleCornerDp = bubbleCornerDp,
-                    isPlayingVoice = playingVoiceMsgId == msg.id,
-                    voicePlaybackSpeed = voicePlaybackSpeed,
-                    voicePlaybackProgress = if (playingVoiceMsgId == msg.id) voicePlaybackProgress else 0f,
-                    isUploading = isUploading,
-                    uploadPercent = uploadPct,
-                    onLongPress = { actionTargetMsg = msg },
-                    onSwipeReply = {
-                        editingMsg = null
-                        replyingTo = msg
-                    },
-                    onOpenImageFullScreen = { bmp -> fullScreenBitmap = bmp },
-                    onTogglePlayVoice = { onTogglePlayVoice(msg.id, msg.text) },
-                    onCycleVoiceSpeed = onCycleVoiceSpeed
-                )
+                val isSelected = msg.id in multiSelectIds
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(if (isSelected) colors.primary.copy(alpha = 0.22f) else Color.Transparent)
+                        .then(
+                            if (multiSelectIds.isNotEmpty()) {
+                                Modifier.clickable {
+                                    multiSelectIds = if (isSelected) multiSelectIds - msg.id else multiSelectIds + msg.id
+                                }
+                            } else Modifier
+                        )
+                ) {
+                    WaslMessageBubble(
+                        message = msg,
+                        fontScale = fontScale,
+                        bubbleCornerDp = bubbleCornerDp,
+                        isPlayingVoice = playingVoiceMsgId == msg.id,
+                        voicePlaybackSpeed = voicePlaybackSpeed,
+                        voicePlaybackProgress = if (playingVoiceMsgId == msg.id) voicePlaybackProgress else 0f,
+                        isUploading = isUploading,
+                        uploadPercent = uploadPct,
+                        onLongPress = { actionTargetMsg = msg },
+                        onSwipeReply = {
+                            editingMsg = null
+                            replyingTo = msg
+                        },
+                        onOpenImageFullScreen = { bmp -> fullScreenBitmap = bmp },
+                        onTogglePlayVoice = { onTogglePlayVoice(msg.id, msg.text) },
+                        onCycleVoiceSpeed = onCycleVoiceSpeed
+                    )
+                }
             }
         }
 
@@ -555,6 +615,9 @@ fun ChatScreen(
             ) {
                 IconButton(onClick = { showAttachDialog = true }) {
                     Icon(Icons.Rounded.AttachFile, contentDescription = "إرفاق صورة أو كاميرا أو ملف", tint = colors.accent)
+                }
+                IconButton(onClick = { showQuickRepliesDialog = true }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Rounded.Bolt, contentDescription = "ردود سريعة", tint = WaslGold, modifier = Modifier.size(20.dp))
                 }
 
                 OutlinedTextField(
@@ -702,6 +765,10 @@ fun ChatScreen(
                             draft = msg.text
                             actionTargetMsg = null
                         }
+                    }
+                    MessageActionItem(Icons.Rounded.CheckBox, "تحديد متعدد (حذف/نسخ دفعة واحدة)", colors.accent) {
+                        multiSelectIds = multiSelectIds + msg.id
+                        actionTargetMsg = null
                     }
                     MessageActionItem(Icons.Rounded.PushPin, "تثبيت في أعلى المحادثة", WaslGold) {
                         onPinMessage(msg.id)
@@ -986,8 +1053,9 @@ fun ChatScreen(
         )
     }
 
-    // Beautiful Confirmation & Preview Dialog before sending ANY attachment or voice note
+    // Beautiful Confirmation & Preview Dialog before sending ANY attachment or voice note (with optional Caption)
     pendingAttachment?.let { pending ->
+        var captionDraft by remember(pending) { mutableStateOf("") }
         val kindTitle = when (pending.kind) {
             MessageKind.IMAGE -> "تأكيد إرسال الصورة"
             MessageKind.VIDEO -> "تأكيد إرسال الفيديو"
@@ -1125,11 +1193,20 @@ fun ChatScreen(
                             }
                         }
                     }
+                    if (pending.kind == MessageKind.IMAGE || pending.kind == MessageKind.VIDEO) {
+                        OutlinedTextField(
+                            value = captionDraft,
+                            onValueChange = { if (it.length <= 200) captionDraft = it },
+                            label = { Text("إضافة تعليق اختياري (Caption)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
             },
             confirmButton = {
                 Button(
-                    onClick = onConfirmPendingAttachment,
+                    onClick = { onConfirmPendingWithCaption(captionDraft.trim()) },
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = AcceptGreen)
                 ) {
@@ -1178,6 +1255,56 @@ fun ChatScreen(
                 TextButton(onClick = { showScheduleDialog = false }) {
                     Text("إلغاء", color = colors.textSecondary)
                 }
+            }
+        )
+    }
+
+    // Quick Replies Picker & Creator Dialog
+    if (showQuickRepliesDialog) {
+        var newReply by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showQuickRepliesDialog = false },
+            containerColor = colors.surface,
+            title = { Text("الردود السريعة الجاهزة ⚡", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    quickReplies.forEach { qr ->
+                        Surface(
+                            color = colors.bg,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                onSendMessage(qr, null, null)
+                                showQuickRepliesDialog = false
+                            }
+                        ) {
+                            Text(qr, color = colors.textPrimary, fontSize = 13.sp, modifier = Modifier.padding(10.dp))
+                        }
+                    }
+                    HorizontalDivider(color = colors.divider)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = newReply,
+                            onValueChange = { newReply = it },
+                            label = { Text("إضافة رد سريع جديد") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                if (newReply.trim().isNotEmpty()) {
+                                    onAddQuickReply(newReply.trim())
+                                    newReply = ""
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                        ) {
+                            Text("+", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showQuickRepliesDialog = false }) { Text("إغلاق", color = colors.textSecondary) }
             }
         )
     }

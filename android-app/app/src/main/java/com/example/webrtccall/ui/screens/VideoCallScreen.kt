@@ -2,6 +2,7 @@ package com.example.webrtccall.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -74,6 +75,7 @@ fun VideoCallScreen(
     onEnterPip: () -> Unit,
     onAcceptCall: () -> Unit = {},
     onRejectCall: () -> Unit = {},
+    onDeclineWithMessage: (String) -> Unit = {},
     onEndCall: () -> Unit
 ) {
     val isIncomingRinging = state.phase == CallPhase.INCOMING_RINGING
@@ -260,13 +262,30 @@ fun VideoCallScreen(
                     .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(30.dp))
             ) {
                 if (isIncomingRinging) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 18.dp, horizontal = 34.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(top = 10.dp, start = 8.dp, end = 8.dp)
+                        ) {
+                            listOf("مشغول الآن", "في اجتماع", "أرسل رسالة").forEach { quickMsg ->
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = Color.White.copy(alpha = 0.16f),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .clickable { onDeclineWithMessage("$quickMsg، سأتواصل معك لاحقًا") }
+                                ) {
+                                    Text(quickMsg, color = Color.White, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 16.dp, horizontal = 34.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             IconButton(
                                 onClick = onRejectCall,
@@ -303,6 +322,7 @@ fun VideoCallScreen(
                             }
                             Spacer(Modifier.height(6.dp))
                             Text("رد بالفيديو", color = AcceptGreen, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
                         }
                     }
                 } else {

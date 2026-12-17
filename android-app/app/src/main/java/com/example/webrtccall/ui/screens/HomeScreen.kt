@@ -43,10 +43,13 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Contacts
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.Phone
@@ -96,6 +99,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.webrtccall.data.CallStorage
 import com.example.webrtccall.model.AppTab
 import com.example.webrtccall.model.CallDirection
 import com.example.webrtccall.model.CallHistoryItem
@@ -135,6 +139,11 @@ fun HomeScreen(
     onDisconnect: () -> Unit,
     onSelectTab: (AppTab) -> Unit,
     onSelectFolder: (ChatFolder) -> Unit,
+    onSelectCustomFolder: (String?) -> Unit = {},
+    onCreateCustomFolder: (String) -> Unit = {},
+    onAssignChatToCustomFolder: (folderId: String, peerPhone: String) -> Unit = { _, _ -> },
+    onToggleHiddenVaultChat: (String) -> Unit = {},
+    onRequestToggleVaultUnlock: () -> Unit = {},
     onSearchQueryChange: (String) -> Unit,
     onOpenChat: (peerPhone: String, peerName: String) -> Unit,
     onOpenRoom: (roomId: String) -> Unit,
@@ -158,6 +167,10 @@ fun HomeScreen(
     onOpenSavedMessages: () -> Unit,
     onSyncDeviceContacts: () -> Unit,
     onAddContact: (phone: String, name: String) -> Unit,
+    onLookupUsername: (username: String) -> Unit = {},
+    onToggleFavoriteContact: (phone: String) -> Unit = {},
+    onRenameContact: (phone: String, newName: String) -> Unit = { _, _ -> },
+    onDeleteContact: (phone: String) -> Unit = {},
     onInviteContact: (phone: String, name: String) -> Unit = { _, _ -> },
     onStartCall: (OnlineUser, CallType) -> Unit,
     onCallFromHistory: (CallHistoryItem, CallType) -> Unit,
@@ -204,9 +217,11 @@ fun HomeScreen(
     var showAddContactDialog by remember { mutableStateOf(false) }
     var showAddStoryDialog by remember { mutableStateOf(false) }
     var showStarredDialog by remember { mutableStateOf(false) }
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
     var callFilterMissedOnly by remember { mutableStateOf(false) }
     var viewingStory by remember { mutableStateOf<StoryItem?>(null) }
     var threadOptionsTarget by remember { mutableStateOf<ChatThread?>(null) }
+    var contactOptionsTarget by remember { mutableStateOf<OnlineUser?>(null) }
 
     val filteredUsers = remember(state.onlineUsers, state.searchQuery) {
         val q = state.searchQuery.trim()
@@ -216,21 +231,28 @@ fun HomeScreen(
         }
     }
 
-    val filteredThreads = remember(state.chatThreads, state.searchQuery, state.activeFolder) {
+    val filteredThreads = remember(
+        state.chatThreads, state.searchQuery, state.activeFolder, state.activeCustomFolderId, state.customFolders, state.isVaultUnlocked
+    ) {
         val q = state.searchQuery.trim()
+        val activeCustom = state.customFolders.firstOrNull { it.id == state.activeCustomFolderId }
         state.chatThreads.filter { t ->
+            val vaultMatch = if (state.isVaultUnlocked) t.isHiddenVault else !t.isHiddenVault
             val matchesQuery = q.isEmpty() ||
                 t.peerName.contains(q, ignoreCase = true) ||
                 t.peerPhone.contains(q, ignoreCase = true) ||
                 t.lastMessage.contains(q, ignoreCase = true)
-            val matchesFolder = when (state.activeFolder) {
-                ChatFolder.ALL -> !t.isArchived
-                ChatFolder.PERSONAL -> !t.isArchived
-                ChatFolder.GROUPS -> false
-                ChatFolder.UNREAD -> !t.isArchived && t.unreadCount > 0
-                ChatFolder.ARCHIVED -> t.isArchived
+            val matchesFolder = when {
+                state.isVaultUnlocked -> true
+                activeCustom != null -> t.peerPhone in activeCustom.peerPhones
+                state.activeFolder == ChatFolder.ALL -> !t.isArchived
+                state.activeFolder == ChatFolder.PERSONAL -> !t.isArchived
+                state.activeFolder == ChatFolder.GROUPS -> false
+                state.activeFolder == ChatFolder.UNREAD -> !t.isArchived && t.unreadCount > 0
+                state.activeFolder == ChatFolder.ARCHIVED -> t.isArchived
+                else -> true
             }
-            matchesQuery && matchesFolder
+            vaultMatch && matchesQuery && matchesFolder
         }
     }
 
@@ -319,15 +341,26 @@ fun HomeScreen(
                         }
 
                         if (state.activeTab == AppTab.CHATS || state.activeTab == AppTab.CONTACTS) {
-                            IconButton(onClick = {
-                                isSearchVisible = !isSearchVisible
-                                if (!isSearchVisible) onSearchQueryChange("")
-                            }) {
-                                Icon(
-                                    imageVector = if (isSearchVisible) Icons.Rounded.Close else Icons.Rounded.Search,
-                                    contentDescription = "بحث",
-                                    tint = colors.textPrimary
-                                )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (state.activeTab == AppTab.CHATS) {
+                                    IconButton(onClick = onRequestToggleVaultUnlock) {
+                                        Icon(
+                                            imageVector = if (state.isVaultUnlocked) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
+                                            contentDescription = "الخزنة السرية",
+                                            tint = if (state.isVaultUnlocked) WaslGold else colors.textSecondary
+                                        )
+                                    }
+                                }
+                                IconButton(onClick = {
+                                    isSearchVisible = !isSearchVisible
+                                    if (!isSearchVisible) onSearchQueryChange("")
+                                }) {
+                                    Icon(
+                                        imageVector = if (isSearchVisible) Icons.Rounded.Close else Icons.Rounded.Search,
+                                        contentDescription = "بحث",
+                                        tint = colors.textPrimary
+                                    )
+                                }
                             }
                         }
                     }
@@ -478,19 +511,47 @@ fun HomeScreen(
                             }
                         }
 
-                        // Chat Folders Bar (All / Personal / Groups & Channels / Unread / Archived)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            ChatFolder.entries.forEach { folder ->
+                        // Chat Folders Bar (Default + User Custom Folders + New Folder button)
+                        if (state.isVaultUnlocked) {
+                            Surface(color = WaslGold.copy(alpha = 0.16f), modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = "🔐 الخزنة السرية مفتوحة — تعرض المحادثات المخفية فقط (اضغط القفل للإغلاق)",
+                                    color = WaslGold,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                )
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                ChatFolder.entries.forEach { folder ->
+                                    FilterChip(
+                                        selected = state.activeCustomFolderId == null && state.activeFolder == folder,
+                                        onClick = {
+                                            onSelectCustomFolder(null)
+                                            onSelectFolder(folder)
+                                        },
+                                        label = { Text(folder.labelAr, fontSize = 12.sp) }
+                                    )
+                                }
+                                state.customFolders.forEach { cf ->
+                                    FilterChip(
+                                        selected = state.activeCustomFolderId == cf.id,
+                                        onClick = { onSelectCustomFolder(cf.id) },
+                                        label = { Text("📁 ${cf.name}", fontSize = 12.sp) }
+                                    )
+                                }
                                 FilterChip(
-                                    selected = state.activeFolder == folder,
-                                    onClick = { onSelectFolder(folder) },
-                                    label = { Text(folder.labelAr, fontSize = 12.sp) }
+                                    selected = false,
+                                    onClick = { showCreateFolderDialog = true },
+                                    label = { Text("+ مجلد", fontSize = 12.sp, color = colors.accent) }
                                 )
                             }
                         }
@@ -634,6 +695,9 @@ fun HomeScreen(
                 }
 
                 AppTab.CONTACTS -> {
+                    val favoriteList = remember(filteredUsers, state.favoriteContacts) {
+                        filteredUsers.filter { u -> state.favoriteContacts.any { CallStorage.phonesMatch(it, u.userId) } }
+                    }
                     val onlineContacts = remember(filteredUsers) { filteredUsers.filter { it.isOnline } }
                     val offlineContacts = remember(filteredUsers) { filteredUsers.filter { !it.isOnline } }
                     val filteredUnjoined = remember(state.savedUnjoinedContacts, state.searchQuery) {
@@ -722,6 +786,22 @@ fun HomeScreen(
                             }
                         }
 
+                        if (favoriteList.isNotEmpty()) {
+                            item {
+                                Text("المفضلة ⭐ (${favoriteList.size})", color = WaslGold, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            items(favoriteList, key = { "fav_${it.userId}" }) { user ->
+                                OnlineUserCard(
+                                    user = user,
+                                    isFavorite = true,
+                                    onChat = { onOpenChat(user.userId, user.name) },
+                                    onLongPress = { contactOptionsTarget = user },
+                                    onAudioCall = { onStartCall(user, CallType.AUDIO) },
+                                    onVideoCall = { onStartCall(user, CallType.VIDEO) }
+                                )
+                            }
+                        }
+
                         if (onlineContacts.isNotEmpty()) {
                             item {
                                 Text("متصلون الآن (${onlineContacts.size})", color = AcceptGreen, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -729,7 +809,9 @@ fun HomeScreen(
                             items(onlineContacts, key = { "online_${it.userId}" }) { user ->
                                 OnlineUserCard(
                                     user = user,
+                                    isFavorite = state.favoriteContacts.any { CallStorage.phonesMatch(it, user.userId) },
                                     onChat = { onOpenChat(user.userId, user.name) },
+                                    onLongPress = { contactOptionsTarget = user },
                                     onAudioCall = { onStartCall(user, CallType.AUDIO) },
                                     onVideoCall = { onStartCall(user, CallType.VIDEO) }
                                 )
@@ -744,7 +826,9 @@ fun HomeScreen(
                             items(offlineContacts, key = { "offline_${it.userId}" }) { user ->
                                 OnlineUserCard(
                                     user = user,
+                                    isFavorite = state.favoriteContacts.any { CallStorage.phonesMatch(it, user.userId) },
                                     onChat = { onOpenChat(user.userId, user.name) },
+                                    onLongPress = { contactOptionsTarget = user },
                                     onAudioCall = { onStartCall(user, CallType.AUDIO) },
                                     onVideoCall = { onStartCall(user, CallType.VIDEO) }
                                 )
@@ -889,6 +973,40 @@ fun HomeScreen(
         )
     }
 
+    if (showCreateFolderDialog) {
+        var folderName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showCreateFolderDialog = false },
+            containerColor = colors.surface,
+            title = { Text("إنشاء مجلد محادثات مخصص", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = folderName,
+                    onValueChange = { if (it.length <= 20) folderName = it },
+                    label = { Text("اسم المجلد (مثال: العمل، العائلة)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (folderName.trim().isNotEmpty()) {
+                            onCreateCustomFolder(folderName.trim())
+                            showCreateFolderDialog = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                ) {
+                    Text("إنشاء", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateFolderDialog = false }) { Text("إلغاء", color = colors.textSecondary) }
+            }
+        )
+    }
+
     if (showStarredDialog) {
         AlertDialog(
             onDismissRequest = { showStarredDialog = false },
@@ -1023,14 +1141,13 @@ fun HomeScreen(
                     OutlinedTextField(
                         value = newPhone,
                         onValueChange = { newPhone = it },
-                        label = { Text("رقم الجوال (مع أو بدون مقدمة)") },
-                        placeholder = { Text("مثال: 0599123456 أو +970599123456") },
+                        label = { Text("رقم الجوال أو @username") },
+                        placeholder = { Text("مثال: 0599123456 أو @ahmad") },
                         singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                         modifier = Modifier.fillMaxWidth()
                     )
                     Text(
-                        text = "مطابقة ذكية: يتخطى وَصل اختلاف المقدمة الدولية (+970 / +972 / 05...) تلقائيًا لفحص انضمام الرقم.",
+                        text = "مطابقة ذكية وآمنة (SHA-256): يتخطى وَصل اختلاف المقدمة (+970 / +972 / 05...) أو يبحث بالـ @username دون كشف أرقامك.",
                         color = colors.textSecondary,
                         fontSize = 11.sp
                     )
@@ -1039,8 +1156,12 @@ fun HomeScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        if (newPhone.filter { it.isDigit() }.length >= 7) {
-                            onAddContact(newPhone, newName)
+                        val trimmed = newPhone.trim()
+                        if (trimmed.startsWith("@") && trimmed.length >= 3) {
+                            onLookupUsername(trimmed)
+                            showAddContactDialog = false
+                        } else if (trimmed.filter { it.isDigit() }.length >= 7) {
+                            onAddContact(trimmed, newName)
                             showAddContactDialog = false
                         }
                     },
@@ -1053,6 +1174,58 @@ fun HomeScreen(
                 TextButton(onClick = { showAddContactDialog = false }) {
                     Text("إلغاء", color = colors.textSecondary)
                 }
+            }
+        )
+    }
+
+    contactOptionsTarget?.let { target ->
+        var nicknameDraft by remember(target.userId) { mutableStateOf(target.name) }
+        val isFav = state.favoriteContacts.any { CallStorage.phonesMatch(it, target.userId) }
+        AlertDialog(
+            onDismissRequest = { contactOptionsTarget = null },
+            containerColor = colors.surface,
+            title = { Text("إدارة جهة الاتصال", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = nicknameDraft,
+                        onValueChange = { nicknameDraft = it },
+                        label = { Text("الاسم المستعار (Nickname)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = {
+                            if (nicknameDraft.trim().isNotEmpty()) {
+                                onRenameContact(target.userId, nicknameDraft.trim())
+                                contactOptionsTarget = null
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                    ) {
+                        Text("حفظ الاسم الجديد", color = Color.White, fontSize = 12.sp)
+                    }
+                    TextButton(onClick = {
+                        onToggleFavoriteContact(target.userId)
+                        contactOptionsTarget = null
+                    }) {
+                        Icon(Icons.Rounded.Star, null, tint = WaslGold)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (isFav) "إزالة من المفضلة" else "تثبيت في المفضلة ⭐", color = colors.textPrimary)
+                    }
+                    TextButton(onClick = {
+                        onDeleteContact(target.userId)
+                        contactOptionsTarget = null
+                    }) {
+                        Icon(Icons.Rounded.DeleteOutline, null, tint = RejectRed)
+                        Spacer(Modifier.width(8.dp))
+                        Text("حذف من جهات الاتصال المحفوظة", color = RejectRed)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { contactOptionsTarget = null }) { Text("إغلاق", color = colors.textSecondary) }
             }
         )
     }
@@ -1087,6 +1260,25 @@ fun HomeScreen(
                         Icon(Icons.Rounded.Archive, null, tint = WaslGold)
                         Spacer(Modifier.width(8.dp))
                         Text(if (target.isArchived) "إخراج من الأرشيف" else "نقل إلى الأرشيف", color = colors.textPrimary)
+                    }
+                    TextButton(onClick = {
+                        onToggleHiddenVaultChat(target.peerPhone)
+                        threadOptionsTarget = null
+                    }) {
+                        Icon(Icons.Rounded.Lock, null, tint = AccentCyan)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (target.isHiddenVault) "إخراج من الخزنة السرية" else "إخفاء في الخزنة السرية 🔐", color = colors.textPrimary)
+                    }
+                    state.customFolders.forEach { cf ->
+                        val inFolder = target.peerPhone in cf.peerPhones
+                        TextButton(onClick = {
+                            onAssignChatToCustomFolder(cf.id, target.peerPhone)
+                            threadOptionsTarget = null
+                        }) {
+                            Icon(Icons.Rounded.Folder, null, tint = colors.accent)
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (inFolder) "إزالة من مجلد «${cf.name}»" else "إضافة إلى مجلد «${cf.name}»", color = colors.textPrimary)
+                        }
                     }
                 }
             },
@@ -1371,10 +1563,13 @@ private fun TelegramChatThreadRow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun OnlineUserCard(
     user: OnlineUser,
+    isFavorite: Boolean = false,
     onChat: () -> Unit,
+    onLongPress: () -> Unit = {},
     onAudioCall: () -> Unit,
     onVideoCall: () -> Unit
 ) {
@@ -1383,11 +1578,7 @@ private fun OnlineUserCard(
         when {
             user.inCall -> "في مكالمة حاليًا"
             user.isOnline -> "متصل الآن"
-            user.lastSeenMillis > 0L -> {
-                val fmt = SimpleDateFormat("HH:mm • dd/MM", Locale.getDefault())
-                "آخر ظهور ${fmt.format(Date(user.lastSeenMillis))}"
-            }
-            else -> "غير متصل • مسجّل في وَصل"
+            else -> CallStorage.formatSmartLastSeen(user.lastSeenMillis)
         }
     }
 
@@ -1396,7 +1587,7 @@ private fun OnlineUserCard(
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onChat)
+            .combinedClickable(onClick = onChat, onLongClick = onLongPress)
     ) {
         Row(
             modifier = Modifier

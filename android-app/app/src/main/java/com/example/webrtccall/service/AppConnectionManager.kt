@@ -224,6 +224,9 @@ object AppConnectionManager {
     private val _stories = MutableStateFlow<List<StoryItem>>(emptyList())
     val stories: StateFlow<List<StoryItem>> = _stories.asStateFlow()
 
+    @Volatile
+    var onUsernameLookupCallback: ((found: Boolean, user: OnlineUser?, username: String) -> Unit)? = null
+
     interface GroupCallEventDelegate {
         fun onGroupCallPeers(roomId: String, peers: List<GroupCallPeer>)
         fun onGroupCallPeerJoined(roomId: String, peer: GroupCallPeer)
@@ -302,7 +305,8 @@ object AppConnectionManager {
                         syncLocalProfileToServer(ctx)
                         val knownPhones = storage.getAllKnownPeerPhones()
                         if (knownPhones.isNotEmpty()) {
-                            signalingClient?.sendSyncContacts(knownPhones)
+                            val hashes = knownPhones.mapNotNull { CallStorage.hashPhoneCoreSha256(it) }.distinct()
+                            signalingClient?.sendSyncContacts(emptyList(), hashes)
                         }
                         flushPendingOutgoingQueue(ctx)
                     } else {
@@ -334,7 +338,10 @@ object AppConnectionManager {
                         .map { u ->
                             val norm = CallStorage.normalizePhone(u.userId)
                             if (!u.publicKey.isNullOrBlank()) {
-                                crypto.savePeerPublicKey(norm, u.publicKey)
+                                val changed = crypto.savePeerPublicKey(norm, u.publicKey)
+                                if (changed) {
+                                    insertKeyChangedWarning(storage, norm, u.name)
+                                }
                             }
                             val savedName = CallStorage.findSavedContactName(norm, savedNames)
                             u.copy(name = savedName ?: u.name)
@@ -351,7 +358,10 @@ object AppConnectionManager {
                     if (CallStorage.phonesMatch(user.userId, phone)) return
                     val norm = CallStorage.normalizePhone(user.userId)
                     if (!user.publicKey.isNullOrBlank()) {
-                        crypto.savePeerPublicKey(norm, user.publicKey)
+                        val changed = crypto.savePeerPublicKey(norm, user.publicKey)
+                        if (changed) {
+                            insertKeyChangedWarning(storage, norm, user.name)
+                        }
                     }
                     val savedNames = storage.getSavedContactsMap()
                     val savedName = CallStorage.findSavedContactName(norm, savedNames)
@@ -363,6 +373,33 @@ object AppConnectionManager {
                                 .thenByDescending { it.lastSeenMillis }
                         )
                     }
+                }
+
+                override fun onContactJoined(user: OnlineUser) {
+                    if (CallStorage.phonesMatch(user.userId, phone)) return
+                    val savedName = CallStorage.findSavedContactName(user.userId, storage.getSavedContactsMap()) ?: user.name
+                    if (storage.isNotificationsEnabled()) {
+                        CallNotificationManager.showChatMessageNotification(
+                            context = ctx,
+                            peerPhone = user.userId,
+                            peerName = savedName,
+                            messageText = "🎉 انضم $savedName إلى وَصل الآن — اضغط للترحيب به!"
+                        )
+                    }
+                }
+
+                override fun onUsernameLookupResult(found: Boolean, user: OnlineUser?, username: String) {
+                    if (found && user != null) {
+                        val norm = CallStorage.normalizePhone(user.userId)
+                        if (!user.publicKey.isNullOrBlank()) {
+                            crypto.savePeerPublicKey(norm, user.publicKey)
+                        }
+                        storage.addSavedContact(norm, user.name.ifBlank { "@$username" })
+                        _onlineUsers.update { cur ->
+                            (cur.filterNot { CallStorage.phonesMatch(it.userId, norm) } + user)
+                        }
+                    }
+                    onUsernameLookupCallback?.invoke(found, user, username)
                 }
 
                 override fun onIncomingCall(info: IncomingCallInfo) {
@@ -761,7 +798,32 @@ object AppConnectionManager {
     }
 
     fun sendSyncContacts(phones: List<String>) {
-        signalingClient?.sendSyncContacts(phones)
+        // Privacy-first Zero-Knowledge Discovery: send SHA-256 hashes of phoneCoreKeys instead of raw numbers!
+        val hashes = phones.mapNotNull { CallStorage.hashPhoneCoreSha256(it) }.distinct()
+        if (hashes.isNotEmpty()) {
+            signalingClient?.sendSyncContacts(emptyList(), hashes)
+        }
+    }
+
+    fun sendLookupUsername(username: String) {
+        signalingClient?.sendLookupUsername(username)
+    }
+
+    private fun insertKeyChangedWarning(storage: CallStorage, peerPhone: String, peerName: String) {
+        storage.addDirectMessage(
+            DirectMessage(
+                id = "key_chg_${peerPhone}_${System.currentTimeMillis()}",
+                peerPhone = peerPhone,
+                peerName = peerName,
+                text = "⚠️ تغيّر مفتاح التشفير لجهاز $peerName — يُنصح بالتحقق من Safety Number في إعدادات الأمان.",
+                isFromMe = false,
+                kind = MessageKind.TEXT,
+                timestampMillis = System.currentTimeMillis(),
+                isDelivered = true,
+                isRead = false
+            )
+        )
+        _messagesVersion.update { it + 1 }
     }
 
     fun sendBlockUser(targetUserId: String) {

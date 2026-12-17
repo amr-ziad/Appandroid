@@ -26,6 +26,7 @@ import com.example.webrtccall.model.CallUiState
 import com.example.webrtccall.model.ChatFolder
 import com.example.webrtccall.model.ChatRoom
 import com.example.webrtccall.model.ChatWallpaper
+import com.example.webrtccall.model.CustomChatFolder
 import com.example.webrtccall.model.DirectMessage
 import com.example.webrtccall.model.GroupCallPeer
 import com.example.webrtccall.model.GroupCallState
@@ -104,6 +105,9 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             privacyAllowExceptions = storage.getPrivacyAllowExceptions(),
             privacyDenyExceptions = storage.getPrivacyDenyExceptions(),
             savedAccounts = storage.getSavedAccounts(),
+            favoriteContacts = storage.getFavoriteContacts(),
+            customFolders = storage.getCustomFolders(),
+            quickReplies = storage.getQuickReplies(),
             deviceKeyFingerprint = computeShortKeyFingerprint(crypto.getDevicePublicKeyBase64()),
             isRegistered = storage.isLoggedIn(),
             isBackgroundServiceRunning = CallBackgroundService.isRunning,
@@ -460,6 +464,14 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
     init {
         AppConnectionManager.setCallDelegate(callEventDelegate)
         AppConnectionManager.setGroupCallDelegate(groupCallEventDelegate)
+        AppConnectionManager.onUsernameLookupCallback = { found, user, username ->
+            if (found && user != null) {
+                _uiState.update { it.copy(statusMessage = "تم العثور على @${username} (${user.name}) وإضافته للمتصلين") }
+                openChat(user.userId, user.name)
+            } else {
+                _uiState.update { it.copy(statusMessage = "لم يتم العثور على مستخدم بالاسم @$username") }
+            }
+        }
         fetchFcmTokenIfAvailable()
         observeConnectionManager()
 
@@ -921,6 +933,118 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
 
     fun togglePinChat(phone: String) {
         storage.togglePinChat(phone)
+        AppConnectionManager.notifyMessagesChanged()
+    }
+
+    fun lookupByUsername(username: String) {
+        val clean = username.trim().removePrefix("@")
+        if (clean.length < 2) return
+        AppConnectionManager.sendLookupUsername(clean)
+        _uiState.update { it.copy(statusMessage = "جارٍ البحث عن @$clean في وَصل...") }
+    }
+
+    fun toggleFavoriteContact(phone: String) {
+        val updated = storage.toggleFavoriteContact(phone)
+        _uiState.update { it.copy(favoriteContacts = updated) }
+    }
+
+    fun renameSavedContact(phone: String, newName: String) {
+        storage.renameSavedContact(phone, newName)
+        AppConnectionManager.notifyMessagesChanged()
+        _uiState.update { st ->
+            st.copy(
+                onlineUsers = st.onlineUsers.map { u ->
+                    if (CallStorage.phonesMatch(u.userId, phone)) u.copy(name = newName) else u
+                },
+                statusMessage = "تم تحديث الاسم إلى $newName"
+            )
+        }
+    }
+
+    fun deleteSavedContact(phone: String) {
+        storage.deleteSavedContact(phone)
+        AppConnectionManager.notifyMessagesChanged()
+        _uiState.update { st ->
+            st.copy(
+                onlineUsers = st.onlineUsers.filterNot { CallStorage.phonesMatch(it.userId, phone) },
+                statusMessage = "تم حذف جهة الاتصال من المحفوظات"
+            )
+        }
+    }
+
+    fun toggleHiddenVaultChat(phone: String) {
+        storage.toggleHiddenVaultChat(phone)
+        AppConnectionManager.notifyMessagesChanged()
+    }
+
+    fun setVaultUnlocked(unlocked: Boolean) {
+        _uiState.update { it.copy(isVaultUnlocked = unlocked) }
+    }
+
+    fun selectCustomFolder(folderId: String?) {
+        _uiState.update { it.copy(activeCustomFolderId = folderId) }
+    }
+
+    fun createCustomFolder(name: String) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        val next = _uiState.value.customFolders + CustomChatFolder(id = "cf_${System.currentTimeMillis()}", name = clean)
+        storage.saveCustomFolders(next)
+        _uiState.update { it.copy(customFolders = next) }
+    }
+
+    fun toggleChatInCustomFolder(folderId: String, peerPhone: String) {
+        val norm = CallStorage.normalizePhone(peerPhone)
+        val updated = _uiState.value.customFolders.map { f ->
+            if (f.id == folderId) {
+                val nextSet = if (norm in f.peerPhones) f.peerPhones - norm else f.peerPhones + norm
+                f.copy(peerPhones = nextSet)
+            } else f
+        }
+        storage.saveCustomFolders(updated)
+        _uiState.update { it.copy(customFolders = updated) }
+    }
+
+    fun addQuickReply(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val updated = (listOf(clean) + _uiState.value.quickReplies.filterNot { it == clean }).take(15)
+        storage.saveQuickReplies(updated)
+        _uiState.update { it.copy(quickReplies = updated) }
+    }
+
+    fun confirmSendPendingWithCaption(caption: String) {
+        confirmSendPendingAttachment()
+        if (caption.isNotBlank()) {
+            sendDirectMessage(caption, null, null)
+        }
+    }
+
+    fun declineIncomingCallWithMessage(callId: String, callerId: String, callerName: String, message: String) {
+        rejectIncomingCall(callId, callerId)
+        val norm = CallStorage.normalizePhone(callerId)
+        if (norm.isBlank() || message.isBlank()) return
+        val msgId = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        storage.addDirectMessage(
+            DirectMessage(
+                id = msgId,
+                peerPhone = norm,
+                peerName = callerName.ifBlank { norm },
+                text = message,
+                isFromMe = true,
+                kind = MessageKind.TEXT,
+                timestampMillis = now
+            )
+        )
+        AppConnectionManager.sendEncryptedDirectMessage(
+            context = appContext,
+            id = msgId,
+            toUserId = norm,
+            plainText = message,
+            timestamp = now,
+            kind = MessageKind.TEXT
+        )
         AppConnectionManager.notifyMessagesChanged()
     }
 

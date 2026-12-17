@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.webrtccall.BuildConfig
 import com.example.webrtccall.model.AccountProfile
 import com.example.webrtccall.model.CallDirection
+import com.example.webrtccall.model.CustomChatFolder
 import com.example.webrtccall.model.CallHistoryItem
 import com.example.webrtccall.model.CallType
 import com.example.webrtccall.model.ChatThread
@@ -109,6 +110,65 @@ class CallStorage(context: Context) {
         val next = if (norm in cur) cur - norm else cur + norm
         prefs.edit().putStringSet(KEY_PINNED_CHATS, next).apply()
         return next
+    }
+
+    fun getHiddenVaultPhones(): Set<String> =
+        prefs.getStringSet(KEY_HIDDEN_VAULT_PHONES, emptySet())?.toSet() ?: emptySet()
+
+    fun toggleHiddenVaultChat(phone: String): Set<String> {
+        val norm = normalizePhone(phone)
+        val cur = getHiddenVaultPhones()
+        val next = if (norm in cur) cur - norm else cur + norm
+        prefs.edit().putStringSet(KEY_HIDDEN_VAULT_PHONES, next).apply()
+        return next
+    }
+
+    fun getCustomFolders(): List<CustomChatFolder> {
+        val raw = prefs.getString(KEY_CUSTOM_FOLDERS, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val pArr = o.optJSONArray("phones")
+                    val phones = buildSet {
+                        if (pArr != null) {
+                            for (j in 0 until pArr.length()) add(pArr.optString(j))
+                        }
+                    }
+                    add(CustomChatFolder(o.optString("id"), o.optString("name"), phones))
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveCustomFolders(folders: List<CustomChatFolder>) {
+        val arr = JSONArray()
+        folders.forEach { f ->
+            arr.put(JSONObject().apply {
+                put("id", f.id)
+                put("name", f.name)
+                put("phones", JSONArray(f.peerPhones.toList()))
+            })
+        }
+        prefs.edit().putString(KEY_CUSTOM_FOLDERS, arr.toString()).apply()
+    }
+
+    fun getQuickReplies(): List<String> {
+        val raw = prefs.getString(KEY_QUICK_REPLIES, null) ?: return DEFAULT_QUICK_REPLIES
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val s = arr.optString(i).trim()
+                    if (s.isNotEmpty()) add(s)
+                }
+            }.ifEmpty { DEFAULT_QUICK_REPLIES }
+        }.getOrDefault(DEFAULT_QUICK_REPLIES)
+    }
+
+    fun saveQuickReplies(items: List<String>) {
+        prefs.edit().putString(KEY_QUICK_REPLIES, JSONArray(items.take(15)).toString()).apply()
     }
 
     fun getChatDraft(peerPhone: String): String =
@@ -380,6 +440,42 @@ class CallStorage(context: Context) {
     fun addSavedContact(phone: String, name: String): Map<String, String> =
         mergeSavedContacts(mapOf(phone to name))
 
+    @Synchronized
+    fun renameSavedContact(phone: String, newName: String): Map<String, String> {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return getSavedContactsMap()
+        val cur = getSavedContactsMap().toMutableMap()
+        val existingKey = cur.keys.firstOrNull { phonesMatch(it, phone) } ?: normalizePhone(phone)
+        cur[existingKey] = clean
+        val obj = JSONObject()
+        cur.forEach { (k, v) -> obj.put(k, v) }
+        prefs.edit().putString(KEY_SAVED_CONTACTS, obj.toString()).apply()
+        return cur
+    }
+
+    @Synchronized
+    fun deleteSavedContact(phone: String): Map<String, String> {
+        val cur = getSavedContactsMap().toMutableMap()
+        val toRemove = cur.keys.filter { phonesMatch(it, phone) }
+        toRemove.forEach { cur.remove(it) }
+        val obj = JSONObject()
+        cur.forEach { (k, v) -> obj.put(k, v) }
+        prefs.edit().putString(KEY_SAVED_CONTACTS, obj.toString()).apply()
+        return cur
+    }
+
+    fun getFavoriteContacts(): Set<String> =
+        prefs.getStringSet(KEY_FAVORITE_CONTACTS, emptySet())?.toSet() ?: emptySet()
+
+    fun toggleFavoriteContact(phone: String): Set<String> {
+        val norm = normalizePhone(phone)
+        val cur = getFavoriteContacts()
+        val match = cur.firstOrNull { phonesMatch(it, norm) }
+        val next = if (match != null) cur - match else cur + norm
+        prefs.edit().putStringSet(KEY_FAVORITE_CONTACTS, next).apply()
+        return next
+    }
+
     fun getAllKnownPeerPhones(): List<String> {
         val myPhone = getUserId()
         val fromContacts = getSavedContactsMap().keys
@@ -491,6 +587,7 @@ class CallStorage(context: Context) {
             val archivedSet = getArchivedPhones()
             val mutedSet = getMutedPhones()
             val pinnedSet = getPinnedChats()
+            val vaultSet = getHiddenVaultPhones()
             val draft = getChatDraft(phone)
             ChatThread(
                 peerPhone = phone,
@@ -504,6 +601,7 @@ class CallStorage(context: Context) {
                 isArchived = phone in archivedSet,
                 isMuted = phone in mutedSet,
                 isPinned = phone in pinnedSet,
+                isHiddenVault = phone in vaultSet,
                 draftText = draft
             )
         }.sortedWith(
@@ -648,6 +746,7 @@ class CallStorage(context: Context) {
         private const val KEY_ARCHIVED_PHONES = "archived_phones"
         private const val KEY_MUTED_PHONES = "muted_phones"
         private const val KEY_SAVED_CONTACTS = "saved_contacts_map"
+        private const val KEY_FAVORITE_CONTACTS = "favorite_contacts_set"
         private const val KEY_PIN_PREFIX = "pinned_msg_"
         private const val KEY_USERNAME = "profile_username"
         private const val KEY_BIO = "profile_bio"
@@ -661,6 +760,15 @@ class CallStorage(context: Context) {
         private const val KEY_CHAT_FONT_SCALE = "chat_font_scale"
         private const val KEY_SAVED_ACCOUNTS = "saved_accounts_list"
         private const val KEY_PINNED_CHATS = "pinned_chats_set"
+        private const val KEY_HIDDEN_VAULT_PHONES = "hidden_vault_phones_set"
+        private const val KEY_CUSTOM_FOLDERS = "custom_chat_folders_json"
+        private const val KEY_QUICK_REPLIES = "quick_replies_json"
+        private val DEFAULT_QUICK_REPLIES = listOf(
+            "السلام عليكم، كيف حالك؟",
+            "مشغول الآن، سأتصل بك لاحقًا.",
+            "تم الاستلام، شكرًا لك!",
+            "في الطريق الآن."
+        )
         private const val KEY_DRAFT_PREFIX = "chat_draft_"
         private const val KEY_BUBBLE_CORNER_DP = "bubble_corner_dp"
         private const val KEY_AUTO_LOCK_MINUTES = "auto_lock_minutes"
@@ -724,6 +832,50 @@ class CallStorage(context: Context) {
             return savedMap.entries.firstOrNull { (k, v) ->
                 v.isNotBlank() && phoneCoreKey(k) == targetCore
             }?.value
+        }
+
+        fun hashPhoneCoreSha256(raw: String): String? {
+            val core = phoneCoreKey(raw)
+            if (core.length < 7) return null
+            return runCatching {
+                val digest = java.security.MessageDigest.getInstance("SHA-256").digest(core.toByteArray(Charsets.UTF_8))
+                digest.joinToString("") { "%02x".format(it) }
+            }.getOrNull()
+        }
+
+        /**
+         * Telegram/WhatsApp-grade Arabic smart relative last-seen formatter:
+         * moments -> minutes -> hours -> yesterday -> days -> full date.
+         * Supports reciprocal privacy sentinel (-1L => "آخر ظهور قريبًا").
+         */
+        fun formatSmartLastSeen(lastSeenMillis: Long, nowMillis: Long = System.currentTimeMillis()): String {
+            if (lastSeenMillis == -1L) return "آخر ظهور قريبًا"
+            if (lastSeenMillis <= 0L) return "غير متصل • مسجّل في وَصل"
+            val diffSec = ((nowMillis - lastSeenMillis) / 1000L).coerceAtLeast(0L)
+            val diffMin = diffSec / 60L
+            val diffHours = diffMin / 60L
+            val diffDays = diffHours / 24L
+            return when {
+                diffSec < 60L -> "آخر ظهور منذ لحظات"
+                diffMin == 1L -> "آخر ظهور منذ دقيقة"
+                diffMin == 2L -> "آخر ظهور منذ دقيقتين"
+                diffMin in 3L..10L -> "آخر ظهور منذ $diffMin دقائق"
+                diffMin < 60L -> "آخر ظهور منذ $diffMin دقيقة"
+                diffHours == 1L -> "آخر ظهور منذ ساعة"
+                diffHours == 2L -> "آخر ظهور منذ ساعتين"
+                diffHours in 3L..10L -> "آخر ظهور منذ $diffHours ساعات"
+                diffHours < 24L -> "آخر ظهور منذ $diffHours ساعة"
+                diffDays == 1L -> {
+                    val time = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(lastSeenMillis))
+                    "آخر ظهور أمس الساعة $time"
+                }
+                diffDays == 2L -> "آخر ظهور منذ يومين"
+                diffDays in 3L..6L -> "آخر ظهور منذ $diffDays أيام"
+                else -> {
+                    val date = java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.getDefault()).format(java.util.Date(lastSeenMillis))
+                    "آخر ظهور $date"
+                }
+            }
         }
     }
 }

@@ -143,9 +143,15 @@ class DeviceCryptoManager(context: Context) {
         return cachedPublicKeyBase64.orEmpty()
     }
 
-    fun savePeerPublicKey(peerPhone: String, publicKeyBase64: String) {
-        if (peerPhone.isBlank() || publicKeyBase64.isBlank()) return
+    /**
+     * Saves the peer's device public key. Returns true if an existing key CHANGED (possible device switch / MITM alert).
+     */
+    fun savePeerPublicKey(peerPhone: String, publicKeyBase64: String): Boolean {
+        if (peerPhone.isBlank() || publicKeyBase64.isBlank()) return false
+        val prev = prefs.getString("$PEER_KEY_PREFIX$peerPhone", null)
+        val changed = !prev.isNullOrBlank() && prev != publicKeyBase64
         prefs.edit().putString("$PEER_KEY_PREFIX$peerPhone", publicKeyBase64).apply()
+        return changed
     }
 
     fun getPeerPublicKey(peerPhone: String): String? =

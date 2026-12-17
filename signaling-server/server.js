@@ -226,7 +226,14 @@ const rooms = new Map(Object.entries(persisted.rooms || {})); // roomId -> { id,
 const groupCalls = new Map(); // roomId -> Map<userId, { socketId, name, isMuted, isCameraOn, callType }>
 const userContactWatchers = new Map(); // userId -> Set<rawPhone>
 const userContactCoreWatchers = new Map(); // userId -> Set<coreKey> (prefix-agnostic matching)
+const userContactHashWatchers = new Map(); // userId -> Set<sha256(coreKey)> (zero-knowledge discovery)
 const coreKeyToPhones = new Map(); // coreKey (last 9 digits) -> Set<registeredPhone>
+const coreHashToPhones = new Map(); // sha256(coreKey) -> Set<registeredPhone>
+const usernameToPhone = new Map(); // lower(username) -> registeredPhone
+
+function sha256Hex(str) {
+  return crypto.createHash("sha256").update(String(str)).digest("hex");
+}
 
 function toAsciiDigits(raw) {
   return String(raw || "")
@@ -250,10 +257,17 @@ function indexRegisteredPhone(phone) {
   const set = coreKeyToPhones.get(core) || new Set();
   set.add(phone);
   coreKeyToPhones.set(core, set);
+  const h = sha256Hex(core);
+  const hSet = coreHashToPhones.get(h) || new Set();
+  hSet.add(phone);
+  coreHashToPhones.set(h, hSet);
 }
 
-for (const phone of userProfiles.keys()) {
+for (const [phone, prof] of userProfiles.entries()) {
   indexRegisteredPhone(phone);
+  if (prof && prof.username) {
+    usernameToPhone.set(String(prof.username).toLowerCase(), phone);
+  }
 }
 
 function resolveRegisteredPhone(rawPhone) {
@@ -290,8 +304,17 @@ function buildContactPresence(phone, fallbackName, viewerPhone = null) {
 
   const photoVis = profile?.photoVisibility || "everyone";
   const lastSeenVis = profile?.lastSeenVisibility || "everyone";
+  const viewerProfile = viewerPhone ? userProfiles.get(viewerPhone) : null;
+  const viewerHidesLastSeen = viewerProfile?.lastSeenVisibility === "nobody";
   const showPhoto = viewerPhone ? canViewerSeeSetting(phone, viewerPhone, photoVis) : photoVis === "everyone";
   const showLastSeen = viewerPhone ? canViewerSeeSetting(phone, viewerPhone, lastSeenVis) : lastSeenVis === "everyone";
+
+  // Reciprocal Last Seen: if viewer hides their own last seen, they only see approximate (-1)
+  const resolvedLastSeen = !showLastSeen
+    ? -1
+    : viewerHidesLastSeen && !onlineInfo
+      ? -1
+      : (onlineInfo ? Date.now() : (profile?.lastSeen || 0));
 
   return {
     userId: phone,
@@ -299,46 +322,68 @@ function buildContactPresence(phone, fallbackName, viewerPhone = null) {
     username: profile?.username || "",
     bio: profile?.bio || "",
     avatarBase64: showPhoto ? (profile?.activePhoto || null) : null,
-    isOnline: showLastSeen ? Boolean(onlineInfo) : false,
+    isOnline: showLastSeen && !viewerHidesLastSeen ? Boolean(onlineInfo) : false,
     inCall: Boolean(onlineInfo?.inCall),
-    lastSeen: showLastSeen ? (onlineInfo ? Date.now() : (profile?.lastSeen || 0)) : 0,
+    lastSeen: resolvedLastSeen,
     publicKey: publicKeys.get(phone) || null,
   };
 }
 
 function sendScopedContactsTo(userId, targetSocket) {
   const watched = userContactWatchers.get(userId);
-  if (!watched || watched.size === 0) {
+  const watchedHashes = userContactHashWatchers.get(userId);
+  if ((!watched || watched.size === 0) && (!watchedHashes || watchedHashes.size === 0)) {
     targetSocket.emit("contacts-presence", []);
     return;
   }
   const myCore = phoneCoreKey(userId);
   const seen = new Set();
   const matched = [];
-  for (const rawPhone of watched) {
-    const resolved = resolveRegisteredPhone(rawPhone);
-    if (!resolved || resolved === userId || seen.has(resolved)) continue;
-    if (myCore.length >= 7 && phoneCoreKey(resolved) === myCore) continue;
-    seen.add(resolved);
-    const item = buildContactPresence(resolved, null, userId);
-    if (item) matched.push(item);
+  if (watched) {
+    for (const rawPhone of watched) {
+      const resolved = resolveRegisteredPhone(rawPhone);
+      if (!resolved || resolved === userId || seen.has(resolved)) continue;
+      if (myCore.length >= 7 && phoneCoreKey(resolved) === myCore) continue;
+      seen.add(resolved);
+      const item = buildContactPresence(resolved, null, userId);
+      if (item) matched.push(item);
+    }
+  }
+  if (watchedHashes) {
+    for (const h of watchedHashes) {
+      const candidates = coreHashToPhones.get(h);
+      if (!candidates) continue;
+      for (const resolved of candidates) {
+        if (!resolved || resolved === userId || seen.has(resolved)) continue;
+        if (myCore.length >= 7 && phoneCoreKey(resolved) === myCore) continue;
+        seen.add(resolved);
+        const item = buildContactPresence(resolved, null, userId);
+        if (item) matched.push(item);
+      }
+    }
   }
   targetSocket.emit("contacts-presence", matched);
 }
 
-// Privacy-first presence broadcast: notifies ONLY users who have `changedUserId` in their contacts (prefix-agnostic)!
-function notifyWatchersOfPresence(changedUserId) {
+// Privacy-first presence broadcast: notifies ONLY users who have `changedUserId` in their contacts (exact, core, or SHA-256 hash)!
+function notifyWatchersOfPresence(changedUserId, isBrandNewJoin = false) {
   const changedCore = phoneCoreKey(changedUserId);
+  const changedHash = changedCore.length >= 7 ? sha256Hex(changedCore) : "";
   for (const [watcherId, watcherInfo] of connectedUsers.entries()) {
     if (watcherId === changedUserId) continue;
     const watched = userContactWatchers.get(watcherId);
     const watchedCores = userContactCoreWatchers.get(watcherId);
+    const watchedHashes = userContactHashWatchers.get(watcherId);
     const matchesExact = Boolean(watched && watched.has(changedUserId));
     const matchesCore = Boolean(watchedCores && changedCore.length >= 7 && watchedCores.has(changedCore));
-    if (matchesExact || matchesCore) {
+    const matchesHash = Boolean(watchedHashes && changedHash && watchedHashes.has(changedHash));
+    if (matchesExact || matchesCore || matchesHash) {
       const presence = buildContactPresence(changedUserId, null, watcherId);
       if (presence) {
         io.to(watcherInfo.socketId).emit("presence-update", presence);
+        if (isBrandNewJoin) {
+          io.to(watcherInfo.socketId).emit("contact-joined", presence);
+        }
       }
     }
   }
@@ -668,6 +713,7 @@ io.on("connection", (socket) => {
       name: displayName,
       inCall: false,
     });
+    const isBrandNewJoin = !userProfiles.has(userId);
     const prevProfile = userProfiles.get(userId) || {};
     userProfiles.set(userId, { ...prevProfile, name: displayName, lastSeen: Date.now() });
     indexRegisteredPhone(userId);
@@ -679,7 +725,7 @@ io.on("connection", (socket) => {
     }
     saveStore();
     console.log(`[Register] ${userId} (${displayName}) [E2EE:${Boolean(publicKeys.get(userId))}]`);
-    notifyWatchersOfPresence(userId);
+    notifyWatchersOfPresence(userId, isBrandNewJoin);
     sendScopedContactsTo(userId, socket);
     emitUserRooms(userId, socket);
     socket.emit("stories-list", getVisibleStoriesFor(userId));
@@ -748,29 +794,73 @@ io.on("connection", (socket) => {
       lastSeen: Date.now(),
     };
     userProfiles.set(userId, updated);
+    if (prev.username && prev.username !== updated.username) {
+      usernameToPhone.delete(String(prev.username).toLowerCase());
+    }
+    if (updated.username) {
+      usernameToPhone.set(String(updated.username).toLowerCase(), userId);
+    }
     const conn = connectedUsers.get(userId);
     if (conn) conn.name = updated.name;
     saveStore();
     notifyWatchersOfPresence(userId);
   });
 
-  // Privacy-first Contact Sync: intersects submitted phone numbers with registered Wasl users (prefix-agnostic!)
-  socket.on("sync-contacts", ({ phones }) => {
+  // Lookup user by @username without exposing phone numbers
+  socket.on("lookup-username", ({ username }) => {
     const userId = socket.data.userId;
-    if (!userId || !Array.isArray(phones) || !allowSocketAction()) return;
+    const clean = String(username || "").trim().replace(/^@/, "").toLowerCase();
+    if (!userId || !clean || !allowSocketAction()) return;
+    const foundPhone = usernameToPhone.get(clean);
+    if (!foundPhone) {
+      socket.emit("username-lookup-result", { found: false, username: clean });
+      return;
+    }
+    const presence = buildContactPresence(foundPhone, null, userId);
+    if (presence) {
+      const cleanSet = userContactWatchers.get(userId) || new Set();
+      cleanSet.add(foundPhone);
+      userContactWatchers.set(userId, cleanSet);
+      socket.emit("username-lookup-result", { found: true, user: presence });
+    } else {
+      socket.emit("username-lookup-result", { found: false, username: clean });
+    }
+  });
+
+  // Privacy-first Contact Sync: supports SHA-256 hashed core keys (zero-knowledge) AND prefix-agnostic phones
+  socket.on("sync-contacts", ({ phones, phoneHashes }) => {
+    const userId = socket.data.userId;
+    if (!userId || !allowSocketAction()) return;
     const myCore = phoneCoreKey(userId);
+    const myHash = myCore.length >= 7 ? sha256Hex(myCore) : "";
     const cleanSet = userContactWatchers.get(userId) || new Set();
     const coreSet = userContactCoreWatchers.get(userId) || new Set();
-    for (const raw of phones.slice(0, 500)) {
-      const p = String(raw || "").trim();
-      const core = phoneCoreKey(p);
-      if (p && p !== userId && !(myCore.length >= 7 && core === myCore)) {
-        cleanSet.add(p);
-        if (core.length >= 7) coreSet.add(core);
+    const hashSet = userContactHashWatchers.get(userId) || new Set();
+
+    if (Array.isArray(phones)) {
+      for (const raw of phones.slice(0, 500)) {
+        const p = String(raw || "").trim();
+        const core = phoneCoreKey(p);
+        if (p && p !== userId && !(myCore.length >= 7 && core === myCore)) {
+          cleanSet.add(p);
+          if (core.length >= 7) {
+            coreSet.add(core);
+            hashSet.add(sha256Hex(core));
+          }
+        }
+      }
+    }
+    if (Array.isArray(phoneHashes)) {
+      for (const rawH of phoneHashes.slice(0, 500)) {
+        const h = String(rawH || "").trim().toLowerCase();
+        if (h.length === 64 && h !== myHash) {
+          hashSet.add(h);
+        }
       }
     }
     userContactWatchers.set(userId, cleanSet);
     userContactCoreWatchers.set(userId, coreSet);
+    userContactHashWatchers.set(userId, hashSet);
     sendScopedContactsTo(userId, socket);
   });
 

@@ -78,6 +78,7 @@ fun VoiceCallScreen(
     onSendChatMessage: (String) -> Unit,
     onAcceptCall: () -> Unit = {},
     onRejectCall: () -> Unit = {},
+    onDeclineWithMessage: (String) -> Unit = {},
     onEndCall: () -> Unit
 ) {
     val isConnected = state.phase == CallPhase.CONNECTED
@@ -237,6 +238,33 @@ fun VoiceCallScreen(
 
             // Bottom Action Pills (Upgrade to Video + P2P Chat) & Main Dock
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                if (isIncomingRinging) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(bottom = 12.dp)
+                    ) {
+                        listOf(
+                            "مشغول الآن، سأتصل لاحقًا",
+                            "في اجتماع حالياً",
+                            "أرسل لي رسالة"
+                        ).forEach { quickMsg ->
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = Color.White.copy(alpha = 0.12f),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable { onDeclineWithMessage(quickMsg) }
+                            ) {
+                                Text(
+                                    text = quickMsg,
+                                    color = TextPrimary,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
                 if (isConnected) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
