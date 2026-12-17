@@ -48,10 +48,12 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
@@ -64,6 +66,7 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -97,11 +100,15 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -135,6 +142,8 @@ fun ChatScreen(
     internetStatus: InternetStatus,
     serverPingMs: Int?,
     fontScale: Float,
+    bubbleCornerDp: Int = 16,
+    initialDraft: String = "",
     isPeerOnline: Boolean,
     isPeerTyping: Boolean,
     isPeerBlocked: Boolean,
@@ -154,6 +163,10 @@ fun ChatScreen(
     forwardTargets: List<Pair<String, String>> = emptyList(),
     onBack: () -> Unit,
     onSendMessage: (text: String, replyToId: String?, replyToPreview: String?) -> Unit,
+    onSendSilentMessage: (text: String) -> Unit = {},
+    onSendLocationMessage: (label: String) -> Unit = {},
+    onSendContactCard: (name: String, phone: String) -> Unit = { _, _ -> },
+    onDraftChanged: (String) -> Unit = {},
     onScheduleMessage: (text: String, delayMinutes: Int) -> Unit = { _, _ -> },
     onEditMessage: (messageId: String, newText: String) -> Unit,
     onDeleteMessage: (messageId: String, forEveryone: Boolean) -> Unit,
@@ -181,10 +194,12 @@ fun ChatScreen(
     val colors = LocalWaslColors.current
     val ctx = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    var draft by remember { mutableStateOf("") }
+    var draft by remember(peerPhone) { mutableStateOf(initialDraft) }
     var showSecurityDialog by remember { mutableStateOf(false) }
     var showProfileDialog by remember { mutableStateOf(false) }
     var showAttachDialog by remember { mutableStateOf(false) }
+    var showLocationDialog by remember { mutableStateOf(false) }
+    var showContactCardDialog by remember { mutableStateOf(false) }
     var showScheduleDialog by remember { mutableStateOf(false) }
     var fullScreenBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var showSearchBar by remember { mutableStateOf(false) }
@@ -391,6 +406,8 @@ fun ChatScreen(
                                 MessageKind.IMAGE -> "🖼️ صورة مشفّرة"
                                 MessageKind.VIDEO -> "🎬 فيديو مشفّر"
                                 MessageKind.FILE -> "📎 ملف مشفّر"
+                                MessageKind.LOCATION -> "📍 موقع جغرافي"
+                                MessageKind.CONTACT -> "👤 بطاقة جهة اتصال"
                                 MessageKind.TEXT -> pinnedMsg.text
                             },
                             color = colors.textPrimary,
@@ -463,6 +480,7 @@ fun ChatScreen(
                 WaslMessageBubble(
                     message = msg,
                     fontScale = fontScale,
+                    bubbleCornerDp = bubbleCornerDp,
                     isPlayingVoice = playingVoiceMsgId == msg.id,
                     voicePlaybackSpeed = voicePlaybackSpeed,
                     voicePlaybackProgress = if (playingVoiceMsgId == msg.id) voicePlaybackProgress else 0f,
@@ -507,6 +525,8 @@ fun ChatScreen(
                                 MessageKind.IMAGE -> "🖼️ صورة"
                                 MessageKind.VIDEO -> "🎬 فيديو"
                                 MessageKind.FILE -> "📎 ${FileMediaHelper.parseLocalRef(it.text)?.name ?: "ملف"}"
+                                MessageKind.LOCATION -> "📍 موقع جغرافي"
+                                MessageKind.CONTACT -> "👤 بطاقة جهة اتصال"
                                 MessageKind.TEXT -> it.text
                             }
                         }.orEmpty()
@@ -540,6 +560,7 @@ fun ChatScreen(
                     value = draft,
                     onValueChange = {
                         draft = it
+                        onDraftChanged(it)
                         onTypingChanged(it.isNotBlank())
                     },
                     placeholder = {
@@ -586,6 +607,8 @@ fun ChatScreen(
                                         MessageKind.IMAGE -> "🖼️ صورة"
                                         MessageKind.VIDEO -> "🎬 فيديو"
                                         MessageKind.FILE -> "📎 ${FileMediaHelper.parseLocalRef(it.text)?.name ?: "ملف"}"
+                                        MessageKind.LOCATION -> "📍 موقع جغرافي"
+                                        MessageKind.CONTACT -> "👤 بطاقة جهة اتصال"
                                         MessageKind.TEXT -> it.text.take(60)
                                     }
                                 }
@@ -593,6 +616,7 @@ fun ChatScreen(
                                 replyingTo = null
                             }
                             draft = ""
+                            onDraftChanged("")
                         },
                         modifier = Modifier.size(44.dp).clip(CircleShape).background(colors.primary)
                     ) {
@@ -897,6 +921,14 @@ fun ChatScreen(
                         showAttachDialog = false
                         onPickFile()
                     }
+                    MessageActionItem(Icons.Rounded.LocationOn, "مشاركة موقع جغرافي مشفّر", Color(0xFFEF4444)) {
+                        showAttachDialog = false
+                        showLocationDialog = true
+                    }
+                    MessageActionItem(Icons.Rounded.Person, "مشاركة بطاقة جهة اتصال", Color(0xFF0EA5E9)) {
+                        showAttachDialog = false
+                        showContactCardDialog = true
+                    }
                 }
             },
             confirmButton = {
@@ -956,6 +988,8 @@ fun ChatScreen(
             MessageKind.VIDEO -> "تأكيد إرسال الفيديو"
             MessageKind.VOICE -> "معاينة وتأكيد التسجيل الصوتي"
             MessageKind.FILE -> "تأكيد إرسال الملف"
+            MessageKind.LOCATION -> "تأكيد إرسال الموقع"
+            MessageKind.CONTACT -> "تأكيد إرسال بطاقة الاتصال"
             MessageKind.TEXT -> "تأكيد الإرسال"
         }
         AlertDialog(
@@ -1107,19 +1141,28 @@ fun ChatScreen(
         )
     }
 
-    // Scheduled Message Dialog
+    // Scheduled & Silent Send Dialog
     if (showScheduleDialog && draft.trim().isNotEmpty()) {
         AlertDialog(
             onDismissRequest = { showScheduleDialog = false },
             containerColor = colors.surface,
-            title = { Text("جدولة إرسال الرسالة", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            title = { Text("خيارات الإرسال الذكي", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("اختر وقت الإرسال التلقائي:", color = colors.textSecondary, fontSize = 12.sp)
+                    MessageActionItem(Icons.Rounded.NotificationsOff, "إرسال صامت (بدون رنين عند الطرف الآخر)", WaslGold) {
+                        onSendSilentMessage(draft.trim())
+                        draft = ""
+                        onDraftChanged("")
+                        showScheduleDialog = false
+                        Toast.makeText(ctx, "تم الإرسال الصامت", Toast.LENGTH_SHORT).show()
+                    }
+                    HorizontalDivider(color = colors.divider)
+                    Text("أو جدولة الإرسال التلقائي:", color = colors.textSecondary, fontSize = 12.sp)
                     listOf(1 to "بعد دقيقة واحدة", 5 to "بعد 5 دقائق", 15 to "بعد 15 دقيقة", 60 to "بعد ساعة").forEach { (mins, label) ->
                         MessageActionItem(Icons.Rounded.Schedule, label, colors.accent) {
                             onScheduleMessage(draft.trim(), mins)
                             draft = ""
+                            onDraftChanged("")
                             showScheduleDialog = false
                             Toast.makeText(ctx, "تمت الجدولة ($label)", Toast.LENGTH_SHORT).show()
                         }
@@ -1130,6 +1173,75 @@ fun ChatScreen(
                 TextButton(onClick = { showScheduleDialog = false }) {
                     Text("إلغاء", color = colors.textSecondary)
                 }
+            }
+        )
+    }
+
+    // Location Share Dialog
+    if (showLocationDialog) {
+        var locLabel by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showLocationDialog = false },
+            containerColor = colors.surface,
+            title = { Text("مشاركة الموقع الجغرافي", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = locLabel,
+                    onValueChange = { locLabel = it },
+                    label = { Text("اسم المكان أو رابط الخريطة") },
+                    placeholder = { Text("مثال: وسط المدينة / 31.5017, 34.4668") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (locLabel.trim().isNotEmpty()) {
+                            onSendLocationMessage(locLabel.trim())
+                            showLocationDialog = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                ) {
+                    Text("إرسال الموقع", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLocationDialog = false }) { Text("إلغاء", color = colors.textSecondary) }
+            }
+        )
+    }
+
+    // Contact Card Share Dialog
+    if (showContactCardDialog) {
+        var cName by remember { mutableStateOf("") }
+        var cPhone by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showContactCardDialog = false },
+            containerColor = colors.surface,
+            title = { Text("مشاركة بطاقة جهة اتصال", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = cName, onValueChange = { cName = it }, label = { Text("الاسم") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = cPhone, onValueChange = { cPhone = it }, label = { Text("رقم الجوال") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (cName.trim().isNotEmpty() && cPhone.filter { it.isDigit() }.length >= 7) {
+                            onSendContactCard(cName.trim(), cPhone.trim())
+                            showContactCardDialog = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                ) {
+                    Text("إرسال البطاقة", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showContactCardDialog = false }) { Text("إلغاء", color = colors.textSecondary) }
             }
         )
     }
@@ -1227,6 +1339,7 @@ private fun MessageActionItem(
 private fun WaslMessageBubble(
     message: DirectMessage,
     fontScale: Float,
+    bubbleCornerDp: Int = 16,
     isPlayingVoice: Boolean,
     voicePlaybackSpeed: Float,
     voicePlaybackProgress: Float,
@@ -1269,10 +1382,10 @@ private fun WaslMessageBubble(
             Surface(
                 color = if (message.isFromMe) colors.outgoingBubble else colors.incomingBubble,
                 shape = RoundedCornerShape(
-                    topStart = 16.dp,
-                    topEnd = 16.dp,
-                    bottomStart = if (message.isFromMe) 16.dp else 4.dp,
-                    bottomEnd = if (message.isFromMe) 4.dp else 16.dp
+                    topStart = bubbleCornerDp.dp,
+                    topEnd = bubbleCornerDp.dp,
+                    bottomStart = if (message.isFromMe) bubbleCornerDp.dp else 4.dp,
+                    bottomEnd = if (message.isFromMe) 4.dp else bubbleCornerDp.dp
                 ),
                 modifier = Modifier
                     .widthIn(min = 90.dp, max = 290.dp)
@@ -1315,7 +1428,63 @@ private fun WaslMessageBubble(
 
                     when (message.kind) {
                         MessageKind.TEXT -> {
-                            Text(text = message.text, color = colors.textPrimary, fontSize = (15f * fontScale).sp)
+                            val cleanText = message.text.removePrefix("[SILENT]").trim()
+                            val isSpoiler = cleanText.startsWith("||") && cleanText.endsWith("||") && cleanText.length > 4
+                            var spoilerRevealed by remember(message.id) { mutableStateOf(false) }
+                            if (isSpoiler && !spoilerRevealed) {
+                                Surface(
+                                    color = colors.textSecondary.copy(alpha = 0.35f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { spoilerRevealed = true }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Rounded.VisibilityOff, null, tint = colors.textPrimary, modifier = Modifier.size(14.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("نص مخفي (اضغط للإظهار)", color = colors.textPrimary, fontSize = 12.sp)
+                                    }
+                                }
+                            } else {
+                                val displayStr = if (isSpoiler) cleanText.removePrefix("||").removeSuffix("||") else cleanText
+                                val styled = remember(displayStr) { formatRichText(displayStr) }
+                                Text(text = styled, color = colors.textPrimary, fontSize = (15f * fontScale).sp)
+                            }
+                        }
+                        MessageKind.LOCATION -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(vertical = 4.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier.size(40.dp).clip(CircleShape).background(RejectRed.copy(alpha = 0.2f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Rounded.LocationOn, null, tint = RejectRed, modifier = Modifier.size(22.dp))
+                                }
+                                Column {
+                                    Text("موقع جغرافي مشفّر", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text(message.text, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                        }
+                        MessageKind.CONTACT -> {
+                            val parts = message.text.split("|", limit = 2)
+                            val cName = parts.getOrNull(0).orEmpty().ifBlank { "جهة اتصال" }
+                            val cPhone = parts.getOrNull(1).orEmpty()
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(vertical = 4.dp)
+                            ) {
+                                WaslAvatar(seed = cPhone.ifBlank { cName }, name = cName, size = 40.dp, borderBg = colors.surface)
+                                Column {
+                                    Text(cName, color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(cPhone, color = colors.accent, fontSize = 12.sp)
+                                }
+                            }
                         }
                         MessageKind.VOICE -> {
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1549,5 +1718,28 @@ private fun WaslMessageBubble(
                 }
             }
         }
+    }
+}
+
+private fun formatRichText(raw: String): AnnotatedString = buildAnnotatedString {
+    var i = 0
+    while (i < raw.length) {
+        val ch = raw[i]
+        if (ch == '*' || ch == '_' || ch == '`') {
+            val end = raw.indexOf(ch, i + 1)
+            if (end > i + 1) {
+                val inner = raw.substring(i + 1, end)
+                val style = when (ch) {
+                    '*' -> SpanStyle(fontWeight = FontWeight.Bold)
+                    '_' -> SpanStyle(fontStyle = FontStyle.Italic)
+                    else -> SpanStyle(fontFamily = FontFamily.Monospace, background = Color.Black.copy(alpha = 0.22f))
+                }
+                withStyle(style) { append(inner) }
+                i = end + 1
+                continue
+            }
+        }
+        append(ch)
+        i++
     }
 }

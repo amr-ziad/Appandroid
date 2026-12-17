@@ -19,6 +19,7 @@ import com.example.webrtccall.model.MessageKind
 import com.example.webrtccall.model.OnlineUser
 import com.example.webrtccall.model.PollOptionItem
 import com.example.webrtccall.model.RoomMessage
+import com.example.webrtccall.model.StoryItem
 import com.example.webrtccall.security.DeviceCryptoManager
 import com.example.webrtccall.signaling.SignalingClient
 import java.net.URLEncoder
@@ -210,6 +211,9 @@ object AppConnectionManager {
     private val _rooms = MutableStateFlow<List<ChatRoom>>(emptyList())
     val rooms: StateFlow<List<ChatRoom>> = _rooms.asStateFlow()
 
+    private val _stories = MutableStateFlow<List<StoryItem>>(emptyList())
+    val stories: StateFlow<List<StoryItem>> = _stories.asStateFlow()
+
     interface GroupCallEventDelegate {
         fun onGroupCallPeers(roomId: String, peers: List<GroupCallPeer>)
         fun onGroupCallPeerJoined(roomId: String, peer: GroupCallPeer)
@@ -218,6 +222,7 @@ object AppConnectionManager {
         fun onGroupCallAnswer(roomId: String, fromUserId: String, sdp: SessionDescription)
         fun onGroupCallIce(roomId: String, fromUserId: String, candidate: IceCandidate)
         fun onGroupCallMediaState(roomId: String, userId: String, isMuted: Boolean, isCameraOn: Boolean)
+        fun onGroupCallRaiseHand(roomId: String, userId: String, raised: Boolean)
     }
 
     @Volatile
@@ -424,7 +429,7 @@ object AppConnectionManager {
                             EncryptedMediaStore.saveBase64AsEncryptedFile(ctx, id, decryptedText)
                         MessageKind.FILE, MessageKind.VIDEO ->
                             FileMediaHelper.persistIncomingWirePayload(ctx, id, decryptedText)
-                        MessageKind.TEXT -> decryptedText
+                        MessageKind.TEXT, MessageKind.LOCATION, MessageKind.CONTACT -> decryptedText
                     }
                     val isViewingChat = activeChatPeerPhone != null &&
                         CallStorage.normalizePhone(activeChatPeerPhone!!) == normFrom
@@ -449,11 +454,13 @@ object AppConnectionManager {
                     if (isViewingChat) {
                         storage.markThreadRead(normFrom)
                         signalingClient?.sendMessageRead(normFrom, id)
-                    } else if (storage.isNotificationsEnabled() && !storage.isPhoneMuted(normFrom)) {
+                    } else if (storage.isNotificationsEnabled() && !storage.isPhoneMuted(normFrom) && !decryptedText.startsWith("[SILENT]")) {
                         val notifBody = when (msgKind) {
                             MessageKind.VOICE -> "🎤 رسالة صوتية (${durationSec} ث)"
                             MessageKind.IMAGE -> "🖼️ صورة مشفّرة"
                             MessageKind.VIDEO -> "🎬 فيديو مشفّر"
+                            MessageKind.LOCATION -> "📍 موقع جغرافي"
+                            MessageKind.CONTACT -> "👤 بطاقة جهة اتصال"
                             MessageKind.FILE -> {
                                 val doc = FileMediaHelper.parseLocalRef(storedBody)
                                 "📎 ملف: ${doc?.name ?: "مستند مشفّر"}"
@@ -541,6 +548,18 @@ object AppConnectionManager {
 
                 override fun onGroupCallMediaState(roomId: String, userId: String, isMuted: Boolean, isCameraOn: Boolean) {
                     groupCallDelegate?.onGroupCallMediaState(roomId, userId, isMuted, isCameraOn)
+                }
+
+                override fun onGroupCallRaiseHand(roomId: String, userId: String, raised: Boolean) {
+                    groupCallDelegate?.onGroupCallRaiseHand(roomId, userId, raised)
+                }
+
+                override fun onStoriesListUpdated(stories: List<StoryItem>) {
+                    _stories.value = stories
+                }
+
+                override fun onStoryAdded(story: StoryItem) {
+                    _stories.update { cur -> (listOf(story) + cur.filterNot { it.id == story.id }).take(40) }
                 }
 
                 override fun onMessageDelivered(id: String, toUserId: String) {
@@ -718,6 +737,22 @@ object AppConnectionManager {
         signalingClient?.sendUpdateRoomInfo(roomId, name, description)
     }
 
+    fun sendUpdateRoomSettings(roomId: String, slowModeSeconds: Int, protectContent: Boolean) {
+        signalingClient?.sendUpdateRoomSettings(roomId, slowModeSeconds, protectContent)
+    }
+
+    fun sendAddRoomTopic(roomId: String, topicName: String) {
+        signalingClient?.sendAddRoomTopic(roomId, topicName)
+    }
+
+    fun sendJoinRoomByCode(inviteCode: String) {
+        signalingClient?.sendJoinRoomByCode(inviteCode)
+    }
+
+    fun sendPublishStory(id: String, caption: String, imageBase64: String?) {
+        signalingClient?.sendPublishStory(id, caption, imageBase64)
+    }
+
     fun sendRoomMessage(
         roomId: String,
         id: String,
@@ -725,10 +760,16 @@ object AppConnectionManager {
         kind: String = "text",
         mediaData: String? = null,
         fileName: String? = null,
+        topicName: String = "عام",
         pollQuestion: String? = null,
-        pollOptions: List<String>? = null
+        pollOptions: List<String>? = null,
+        quizCorrectIndex: Int = -1
     ) {
-        signalingClient?.sendRoomMessage(roomId, id, text, kind, mediaData, fileName, pollQuestion, pollOptions)
+        signalingClient?.sendRoomMessage(roomId, id, text, kind, mediaData, fileName, topicName, pollQuestion, pollOptions, quizCorrectIndex)
+    }
+
+    fun sendGroupCallRaiseHand(roomId: String, raised: Boolean) {
+        signalingClient?.sendGroupCallRaiseHand(roomId, raised)
     }
 
     fun joinGroupCall(roomId: String, callType: CallType) {

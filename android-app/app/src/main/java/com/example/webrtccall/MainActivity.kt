@@ -92,6 +92,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val storyImagePickerLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.publishImageStory(uri)
+        }
+    }
+
     private val backupExportLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
@@ -191,6 +199,7 @@ class MainActivity : ComponentActivity() {
                             onToggleMute = { viewModel.toggleGroupCallMute() },
                             onToggleCamera = { viewModel.toggleGroupCallCamera() },
                             onToggleSpeaker = { viewModel.toggleGroupCallSpeaker() },
+                            onToggleRaiseHand = { viewModel.toggleGroupCallRaiseHand() },
                             onLeaveCall = { viewModel.leaveGroupCall() }
                         )
                     }
@@ -300,6 +309,8 @@ class MainActivity : ComponentActivity() {
                             internetStatus = state.internetStatus,
                             serverPingMs = state.serverPingMs,
                             fontScale = state.chatFontScale,
+                            bubbleCornerDp = state.bubbleCornerDp,
+                            initialDraft = viewModel.getChatDraft(peerPhone),
                             isPeerOnline = isOnline,
                             isPeerTyping = isTyping,
                             isPeerBlocked = isBlocked,
@@ -320,6 +331,18 @@ class MainActivity : ComponentActivity() {
                             onBack = { viewModel.closeChat() },
                             onSendMessage = { text, replyId, replyPreview ->
                                 viewModel.sendDirectMessage(text, replyId, replyPreview)
+                            },
+                            onSendSilentMessage = { text ->
+                                viewModel.sendSilentMessage(text)
+                            },
+                            onSendLocationMessage = { label ->
+                                viewModel.sendLocationMessage(label)
+                            },
+                            onSendContactCard = { name, phone ->
+                                viewModel.sendContactCard(name, phone)
+                            },
+                            onDraftChanged = { text ->
+                                viewModel.updateChatDraft(peerPhone, text)
                             },
                             onScheduleMessage = { text, mins ->
                                 viewModel.scheduleDirectMessage(text, mins)
@@ -404,14 +427,18 @@ class MainActivity : ComponentActivity() {
                                 myPhone = state.localUserId,
                                 onBack = { viewModel.closeRoom() },
                                 onSendMessage = { viewModel.sendRoomMessage(it) },
+                                onSendTopicMessage = { t, topic -> viewModel.sendRoomTopicMessage(t, topic) },
                                 onPickRoomImage = { roomImagePickerLauncher.launch("image/*") },
                                 onPickRoomFile = { roomFilePickerLauncher.launch(arrayOf("*/*")) },
                                 onCreatePoll = { q, opts -> viewModel.createRoomPoll(q, opts) },
+                                onCreateQuizPoll = { q, opts, idx -> viewModel.createRoomQuizPoll(q, opts, idx) },
                                 onVotePoll = { msgId, idx -> viewModel.voteRoomPoll(msgId, idx) },
                                 onAddMember = { phone -> viewModel.addRoomMember(phone) },
                                 onRemoveMember = { phone -> viewModel.removeRoomMember(phone) },
                                 onToggleAdmin = { phone -> viewModel.toggleRoomAdmin(phone) },
                                 onUpdateRoomInfo = { n, d -> viewModel.updateRoomInfo(n, d) },
+                                onUpdateRoomSettings = { slow, prot -> viewModel.updateRoomSettings(slow, prot) },
+                                onAddTopic = { topic -> viewModel.addRoomTopic(topic) },
                                 onStartGroupCall = { callType ->
                                     viewModel.startGroupCall(activeRoom.id, activeRoom.name, callType)
                                 }
@@ -454,11 +481,50 @@ class MainActivity : ComponentActivity() {
                             onCreateRoom = { name, isChannel ->
                                 viewModel.createRoom(name, isChannel)
                             },
+                            onJoinRoomByCode = { code ->
+                                viewModel.joinRoomByCode(code)
+                            },
+                            onTogglePinChat = { phone ->
+                                viewModel.togglePinChat(phone)
+                            },
                             onToggleArchiveChat = { phone ->
                                 viewModel.toggleArchiveChat(phone)
                             },
                             onToggleMuteChat = { phone ->
                                 viewModel.toggleMuteChat(phone)
+                            },
+                            onPublishTextStory = { caption ->
+                                viewModel.publishTextStory(caption)
+                            },
+                            onPickImageStory = {
+                                storyImagePickerLauncher.launch("image/*")
+                            },
+                            onSelectSearchCategory = { cat ->
+                                viewModel.selectSearchCategory(cat)
+                            },
+                            onSwitchAccount = { p, n ->
+                                viewModel.switchOrAddAccount(p, n)
+                            },
+                            onAddAccount = { p, n ->
+                                viewModel.switchOrAddAccount(p, n)
+                            },
+                            onSetBubbleCornerDp = { dp ->
+                                viewModel.setBubbleCornerDp(dp)
+                            },
+                            onSetAutoLockMinutes = { m ->
+                                viewModel.setAutoLockMinutes(m)
+                            },
+                            onSetAutoCacheDays = { d ->
+                                viewModel.setAutoCacheDays(d)
+                            },
+                            onTogglePowerSaving = {
+                                viewModel.togglePowerSaving()
+                            },
+                            onAddPrivacyException = { p, allow ->
+                                viewModel.addPrivacyException(p, allow)
+                            },
+                            onRemovePrivacyException = { p, allow ->
+                                viewModel.removePrivacyException(p, allow)
                             },
                             onOpenSavedMessages = {
                                 viewModel.openSavedMessages()

@@ -2,6 +2,7 @@ package com.example.webrtccall.data
 
 import android.content.Context
 import com.example.webrtccall.BuildConfig
+import com.example.webrtccall.model.AccountProfile
 import com.example.webrtccall.model.CallDirection
 import com.example.webrtccall.model.CallHistoryItem
 import com.example.webrtccall.model.CallType
@@ -58,11 +59,101 @@ class CallStorage(context: Context) {
     }
 
     fun saveSession(phone: String, userName: String) {
+        val norm = normalizePhone(phone)
+        val cleanName = userName.trim()
         prefs.edit()
-            .putString(KEY_USER_ID, normalizePhone(phone))
-            .putString(KEY_USER_NAME, userName.trim())
+            .putString(KEY_USER_ID, norm)
+            .putString(KEY_USER_NAME, cleanName)
             .putBoolean(KEY_IS_LOGGED_IN, true)
             .apply()
+        addSavedAccount(norm, cleanName.ifBlank { norm })
+    }
+
+    fun getSavedAccounts(): List<AccountProfile> {
+        val raw = prefs.getString(KEY_SAVED_ACCOUNTS, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val p = o.optString("phone")
+                    val n = o.optString("name", p)
+                    if (p.isNotBlank()) add(AccountProfile(p, n))
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun addSavedAccount(phone: String, name: String): List<AccountProfile> {
+        val norm = normalizePhone(phone)
+        if (norm.isBlank()) return getSavedAccounts()
+        val updated = (listOf(AccountProfile(norm, name.ifBlank { norm })) +
+            getSavedAccounts().filterNot { phonesMatch(it.phone, norm) }).take(4)
+        val arr = JSONArray()
+        updated.forEach { acc ->
+            arr.put(JSONObject().apply {
+                put("phone", acc.phone)
+                put("name", acc.name)
+            })
+        }
+        prefs.edit().putString(KEY_SAVED_ACCOUNTS, arr.toString()).apply()
+        return updated
+    }
+
+    fun getPinnedChats(): Set<String> =
+        prefs.getStringSet(KEY_PINNED_CHATS, emptySet())?.toSet() ?: emptySet()
+
+    fun togglePinChat(phone: String): Set<String> {
+        val norm = normalizePhone(phone)
+        val cur = getPinnedChats()
+        val next = if (norm in cur) cur - norm else cur + norm
+        prefs.edit().putStringSet(KEY_PINNED_CHATS, next).apply()
+        return next
+    }
+
+    fun getChatDraft(peerPhone: String): String =
+        prefs.getString("$KEY_DRAFT_PREFIX${normalizePhone(peerPhone)}", "").orEmpty()
+
+    fun setChatDraft(peerPhone: String, text: String) {
+        val key = "$KEY_DRAFT_PREFIX${normalizePhone(peerPhone)}"
+        if (text.isBlank()) prefs.edit().remove(key).apply()
+        else prefs.edit().putString(key, text.take(1000)).apply()
+    }
+
+    fun getBubbleCornerDp(): Int = prefs.getInt(KEY_BUBBLE_CORNER_DP, 16)
+    fun setBubbleCornerDp(dp: Int) { prefs.edit().putInt(KEY_BUBBLE_CORNER_DP, dp.coerceIn(8, 24)).apply() }
+
+    fun getAutoLockMinutes(): Int = prefs.getInt(KEY_AUTO_LOCK_MINUTES, 0)
+    fun setAutoLockMinutes(mins: Int) { prefs.edit().putInt(KEY_AUTO_LOCK_MINUTES, mins.coerceAtLeast(0)).apply() }
+
+    fun getAutoCacheCleanDays(): Int = prefs.getInt(KEY_AUTO_CACHE_DAYS, 7)
+    fun setAutoCacheCleanDays(days: Int) { prefs.edit().putInt(KEY_AUTO_CACHE_DAYS, days.coerceAtLeast(1)).apply() }
+
+    fun isPowerSavingMode(): Boolean = prefs.getBoolean(KEY_POWER_SAVING, false)
+    fun setPowerSavingMode(enabled: Boolean) { prefs.edit().putBoolean(KEY_POWER_SAVING, enabled).apply() }
+
+    fun getPrivacyAllowExceptions(): Set<String> =
+        prefs.getStringSet(KEY_PRIVACY_ALLOW_EX, emptySet())?.toSet() ?: emptySet()
+
+    fun getPrivacyDenyExceptions(): Set<String> =
+        prefs.getStringSet(KEY_PRIVACY_DENY_EX, emptySet())?.toSet() ?: emptySet()
+
+    fun addPrivacyException(phone: String, allow: Boolean): Set<String> {
+        val norm = normalizePhone(phone)
+        val key = if (allow) KEY_PRIVACY_ALLOW_EX else KEY_PRIVACY_DENY_EX
+        val cur = prefs.getStringSet(key, emptySet())?.toSet() ?: emptySet()
+        val next = cur + norm
+        prefs.edit().putStringSet(key, next).apply()
+        return next
+    }
+
+    fun removePrivacyException(phone: String, allow: Boolean): Set<String> {
+        val norm = normalizePhone(phone)
+        val key = if (allow) KEY_PRIVACY_ALLOW_EX else KEY_PRIVACY_DENY_EX
+        val cur = prefs.getStringSet(key, emptySet())?.toSet() ?: emptySet()
+        val next = cur - norm
+        prefs.edit().putStringSet(key, next).apply()
+        return next
     }
 
     fun clearSession() {
@@ -315,6 +406,11 @@ class CallStorage(context: Context) {
     }
 
     @Synchronized
+    fun clearMessagesForPeer(peerPhone: String) {
+        db.clearMessagesForPeer(peerPhone)
+    }
+
+    @Synchronized
     fun reactDirectMessage(messageId: String, emoji: String?) {
         db.reactMessage(messageId, emoji.orEmpty())
     }
@@ -388,23 +484,32 @@ class CallStorage(context: Context) {
                 MessageKind.IMAGE -> "🖼️ صورة مشفّرة"
                 MessageKind.VIDEO -> "🎬 فيديو مشفّر"
                 MessageKind.FILE -> "📎 ملف مشفّر"
+                MessageKind.LOCATION -> "📍 موقع جغرافي"
+                MessageKind.CONTACT -> "👤 بطاقة جهة اتصال"
                 MessageKind.TEXT -> last.text
             }
             val archivedSet = getArchivedPhones()
             val mutedSet = getMutedPhones()
+            val pinnedSet = getPinnedChats()
+            val draft = getChatDraft(phone)
             ChatThread(
                 peerPhone = phone,
                 peerName = displayName,
                 avatarBase64 = avatarMap[phone],
-                lastMessage = lastPreview,
+                lastMessage = if (draft.isNotBlank()) "مسودة: $draft" else lastPreview,
                 lastTimestampMillis = last.timestampMillis,
                 unreadCount = unreadMap[phone] ?: 0,
                 isOnline = phone in onlinePhones,
                 isTyping = phone in typingPeers,
                 isArchived = phone in archivedSet,
-                isMuted = phone in mutedSet
+                isMuted = phone in mutedSet,
+                isPinned = phone in pinnedSet,
+                draftText = draft
             )
-        }.sortedByDescending { it.lastTimestampMillis }
+        }.sortedWith(
+            compareByDescending<ChatThread> { it.isPinned }
+                .thenByDescending { it.lastTimestampMillis }
+        )
     }
 
     private fun incrementUnread(peerPhone: String) {
@@ -554,6 +659,15 @@ class CallStorage(context: Context) {
         private const val KEY_VIS_CALLS = "privacy_calls"
         private const val KEY_NOTIFICATIONS_ENABLED = "notifications_enabled"
         private const val KEY_CHAT_FONT_SCALE = "chat_font_scale"
+        private const val KEY_SAVED_ACCOUNTS = "saved_accounts_list"
+        private const val KEY_PINNED_CHATS = "pinned_chats_set"
+        private const val KEY_DRAFT_PREFIX = "chat_draft_"
+        private const val KEY_BUBBLE_CORNER_DP = "bubble_corner_dp"
+        private const val KEY_AUTO_LOCK_MINUTES = "auto_lock_minutes"
+        private const val KEY_AUTO_CACHE_DAYS = "auto_cache_days"
+        private const val KEY_POWER_SAVING = "power_saving_mode"
+        private const val KEY_PRIVACY_ALLOW_EX = "privacy_allow_exceptions"
+        private const val KEY_PRIVACY_DENY_EX = "privacy_deny_exceptions"
         private const val MAX_HISTORY_ITEMS = 50
         private const val MAX_MESSAGES = 500
 

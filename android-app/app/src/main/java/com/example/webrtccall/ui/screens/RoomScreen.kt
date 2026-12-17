@@ -41,8 +41,16 @@ import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Switch
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
@@ -80,18 +88,24 @@ fun RoomScreen(
     myPhone: String,
     onBack: () -> Unit,
     onSendMessage: (String) -> Unit,
+    onSendTopicMessage: (text: String, topicName: String) -> Unit = { t, _ -> onSendMessage(t) },
     onPickRoomImage: () -> Unit = {},
     onPickRoomFile: () -> Unit = {},
     onCreatePoll: (question: String, options: List<String>) -> Unit,
+    onCreateQuizPoll: (question: String, options: List<String>, correctIndex: Int) -> Unit = { q, o, _ -> onCreatePoll(q, o) },
     onVotePoll: (messageId: String, optionIndex: Int) -> Unit,
     onAddMember: (phone: String) -> Unit = {},
     onRemoveMember: (phone: String) -> Unit = {},
     onToggleAdmin: (phone: String) -> Unit = {},
     onUpdateRoomInfo: (name: String, description: String) -> Unit = { _, _ -> },
+    onUpdateRoomSettings: (slowModeSec: Int, protectContent: Boolean) -> Unit = { _, _ -> },
+    onAddTopic: (topicName: String) -> Unit = {},
     onStartGroupCall: (CallType) -> Unit = {}
 ) {
     val colors = LocalWaslColors.current
+    val clipboard = LocalClipboardManager.current
     var draft by remember { mutableStateOf("") }
+    var activeTopic by remember(room.id) { mutableStateOf("عام") }
     var showPollDialog by remember { mutableStateOf(false) }
     var showManageDialog by remember { mutableStateOf(false) }
     var showAttachDialog by remember { mutableStateOf(false) }
@@ -99,6 +113,10 @@ fun RoomScreen(
     val isOwner = room.ownerPhone == myPhone
     val isAdmin = isOwner || myPhone in room.admins
     val canPost = !room.isChannel || isAdmin
+    val topicMessages = remember(room.messages, activeTopic, room.topics) {
+        if (room.topics.size <= 1) room.messages
+        else room.messages.filter { it.topicName == activeTopic || (activeTopic == "عام" && it.topicName.isBlank()) }
+    }
 
     Column(
         modifier = Modifier
@@ -166,6 +184,37 @@ fun RoomScreen(
             }
         }
 
+        // Topics & Slow-Mode / Protect-Content Strip
+        if (room.topics.size > 1 || room.slowModeSeconds > 0 || room.protectContent) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.surface.copy(alpha = 0.7f))
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                room.topics.forEach { topic ->
+                    FilterChip(
+                        selected = activeTopic == topic,
+                        onClick = { activeTopic = topic },
+                        label = { Text("# $topic", fontSize = 11.sp) }
+                    )
+                }
+                if (room.slowModeSeconds > 0) {
+                    Text("⏱️ وضع بطيء ${room.slowModeSeconds}ث", color = WaslGold, fontSize = 11.sp)
+                }
+                if (room.protectContent) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Lock, null, tint = AcceptGreen, modifier = Modifier.size(12.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text("محتوى محمي", color = AcceptGreen, fontSize = 11.sp)
+                    }
+                }
+            }
+        }
+
         LazyColumn(
             modifier = Modifier
                 .weight(1f)
@@ -173,7 +222,7 @@ fun RoomScreen(
             contentPadding = PaddingValues(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(room.messages, key = { it.id }) { msg ->
+            items(topicMessages, key = { it.id }) { msg ->
                 RoomMessageBubble(
                     message = msg,
                     isFromMe = msg.senderPhone == myPhone,
@@ -218,7 +267,7 @@ fun RoomScreen(
                         onClick = {
                             val t = draft.trim()
                             if (t.isNotEmpty()) {
-                                onSendMessage(t)
+                                onSendTopicMessage(t, activeTopic)
                                 draft = ""
                             }
                         },
@@ -285,11 +334,14 @@ fun RoomScreen(
         )
     }
 
-    // Room Members, Admins & Info Management Dialog
+    // Room Members, Admins, Topics, Slow Mode, Protect Content & Invite Code Dialog
     if (showManageDialog) {
         var nameDraft by remember(room.name) { mutableStateOf(room.name) }
         var descDraft by remember(room.description) { mutableStateOf(room.description) }
         var newMemberPhone by remember { mutableStateOf("") }
+        var newTopicName by remember { mutableStateOf("") }
+        var slowSec by remember(room.slowModeSeconds) { mutableStateOf(room.slowModeSeconds) }
+        var protect by remember(room.protectContent) { mutableStateOf(room.protectContent) }
 
         AlertDialog(
             onDismissRequest = { showManageDialog = false },
@@ -297,6 +349,24 @@ fun RoomScreen(
             title = { Text("إدارة ${if (room.isChannel) "القناة" else "المجموعة"}", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (room.inviteCode.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.bg,
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                clipboard.setText(AnnotatedString(room.inviteCode))
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("رمز الدعوة: ${room.inviteCode}", color = WaslGold, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                Text("اضغط للنسخ", color = colors.accent, fontSize = 11.sp)
+                            }
+                        }
+                    }
                     if (isAdmin) {
                         OutlinedTextField(
                             value = nameDraft,
@@ -322,6 +392,56 @@ fun RoomScreen(
                             colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
                         ) {
                             Text("حفظ الاسم والوصف", color = Color.White, fontSize = 12.sp)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(0 to "بدون بطء", 10 to "10ث", 30 to "30ث", 60 to "1د").forEach { (sec, lbl) ->
+                                FilterChip(
+                                    selected = slowSec == sec,
+                                    onClick = {
+                                        slowSec = sec
+                                        onUpdateRoomSettings(sec, protect)
+                                    },
+                                    label = { Text(lbl, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("حماية المحتوى (منع النسخ والتوجيه)", color = colors.textPrimary, fontSize = 12.sp)
+                            Switch(checked = protect, onCheckedChange = {
+                                protect = it
+                                onUpdateRoomSettings(slowSec, it)
+                            })
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = newTopicName,
+                                onValueChange = { newTopicName = it },
+                                label = { Text("إضافة موضوع (#Topic)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = {
+                                    if (newTopicName.trim().isNotEmpty()) {
+                                        onAddTopic(newTopicName.trim())
+                                        newTopicName = ""
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.accent)
+                            ) {
+                                Text("+", color = Color.White, fontWeight = FontWeight.Bold)
+                            }
                         }
                         HorizontalDivider(color = colors.divider)
                         Row(
@@ -410,17 +530,34 @@ fun RoomScreen(
         var opt1 by remember { mutableStateOf("") }
         var opt2 by remember { mutableStateOf("") }
         var opt3 by remember { mutableStateOf("") }
+        var isQuiz by remember { mutableStateOf(false) }
+        var correctIdx by remember { mutableStateOf(0) }
 
         AlertDialog(
             onDismissRequest = { showPollDialog = false },
             containerColor = colors.surface,
-            title = { Text("إنشاء استطلاع رأي (Poll)", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            title = { Text(if (isQuiz) "إنشاء اختبار (Quiz)" else "إنشاء استطلاع رأي (Poll)", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("وضع الاختبار (إجابة صحيحة)", color = WaslGold, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Switch(checked = isQuiz, onCheckedChange = { isQuiz = it })
+                    }
                     OutlinedTextField(value = question, onValueChange = { question = it }, label = { Text("السؤال") }, singleLine = true)
                     OutlinedTextField(value = opt1, onValueChange = { opt1 = it }, label = { Text("الخيار الأول") }, singleLine = true)
                     OutlinedTextField(value = opt2, onValueChange = { opt2 = it }, label = { Text("الخيار الثاني") }, singleLine = true)
                     OutlinedTextField(value = opt3, onValueChange = { opt3 = it }, label = { Text("الخيار الثالث (اختياري)") }, singleLine = true)
+                    if (isQuiz) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(0 to "الأول", 1 to "الثاني", 2 to "الثالث").forEach { (idx, lbl) ->
+                                FilterChip(selected = correctIdx == idx, onClick = { correctIdx = idx }, label = { Text("صح: $lbl", fontSize = 11.sp) })
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -428,13 +565,14 @@ fun RoomScreen(
                     onClick = {
                         val opts = listOf(opt1, opt2, opt3).map { it.trim() }.filter { it.isNotEmpty() }
                         if (question.isNotBlank() && opts.size >= 2) {
-                            onCreatePoll(question.trim(), opts)
+                            if (isQuiz) onCreateQuizPoll(question.trim(), opts, correctIdx.coerceIn(0, opts.lastIndex))
+                            else onCreatePoll(question.trim(), opts)
                             showPollDialog = false
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
                 ) {
-                    Text("نشر الاستطلاع", color = Color.White)
+                    Text(if (isQuiz) "نشر الاختبار" else "نشر الاستطلاع", color = Color.White)
                 }
             },
             dismissButton = {
@@ -490,9 +628,15 @@ private fun RoomMessageBubble(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
+                                    val isQuizCorrect = message.quizCorrectIndex == idx
+                                    val anyVoted = message.pollOptions.any { myPhone in it.votes }
                                     Text(
-                                        text = if (votedByMe) "✓ ${opt.label}" else opt.label,
-                                        color = if (votedByMe) AcceptGreen else colors.textPrimary,
+                                        text = when {
+                                            anyVoted && isQuizCorrect -> "✅ ${opt.label}"
+                                            votedByMe -> "✓ ${opt.label}"
+                                            else -> opt.label
+                                        },
+                                        color = if (votedByMe || (anyVoted && isQuizCorrect)) AcceptGreen else colors.textPrimary,
                                         fontSize = 13.sp,
                                         fontWeight = if (votedByMe) FontWeight.Bold else FontWeight.Medium
                                     )

@@ -36,6 +36,7 @@ import com.example.webrtccall.model.OnlineUser
 import com.example.webrtccall.model.PendingAttachment
 import com.example.webrtccall.model.PrivacyVisibility
 import com.example.webrtccall.model.ProfilePhotoItem
+import com.example.webrtccall.model.SearchCategory
 import com.example.webrtccall.model.StorageUsageStats
 import java.io.File
 import java.security.MessageDigest
@@ -96,6 +97,13 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             callVisibility = storage.getCallVisibility(),
             notificationsEnabled = storage.isNotificationsEnabled(),
             chatFontScale = storage.getChatFontScale(),
+            bubbleCornerDp = storage.getBubbleCornerDp(),
+            autoLockMinutes = storage.getAutoLockMinutes(),
+            autoCacheCleanDays = storage.getAutoCacheCleanDays(),
+            powerSavingMode = storage.isPowerSavingMode(),
+            privacyAllowExceptions = storage.getPrivacyAllowExceptions(),
+            privacyDenyExceptions = storage.getPrivacyDenyExceptions(),
+            savedAccounts = storage.getSavedAccounts(),
             deviceKeyFingerprint = computeShortKeyFingerprint(crypto.getDevicePublicKeyBase64()),
             isRegistered = storage.isLoggedIn(),
             isBackgroundServiceRunning = CallBackgroundService.isRunning,
@@ -406,6 +414,17 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 st.copy(groupCall = cur.copy(peers = updated))
             }
         }
+
+        override fun onGroupCallRaiseHand(roomId: String, userId: String, raised: Boolean) {
+            if (_uiState.value.groupCall?.roomId != roomId) return
+            _uiState.update { st ->
+                val cur = st.groupCall ?: return@update st
+                val updated = cur.peers.map { p ->
+                    if (p.userId == userId) p.copy(isHandRaised = raised) else p
+                }
+                st.copy(groupCall = cur.copy(peers = updated))
+            }
+        }
     }
 
     init {
@@ -437,6 +456,21 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             AppConnectionManager.rooms.collect { roomList ->
                 _uiState.update { it.copy(rooms = roomList) }
+            }
+        }
+        viewModelScope.launch {
+            AppConnectionManager.stories.collect { storyList ->
+                _uiState.update { it.copy(stories = storyList) }
+            }
+        }
+        // Auto-remove old cached files exceeding autoCacheCleanDays
+        viewModelScope.launch(Dispatchers.IO) {
+            val maxAgeMs = storage.getAutoCacheCleanDays() * 86_400_000L
+            val cutoff = System.currentTimeMillis() - maxAgeMs
+            runCatching {
+                appContext.cacheDir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.lastModified() < cutoff) f.delete()
+                }
             }
         }
         viewModelScope.launch {
@@ -767,6 +801,176 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(groupCall = cur.copy(isSpeakerOn = next)) }
     }
 
+    fun toggleGroupCallRaiseHand() {
+        val cur = _uiState.value.groupCall ?: return
+        val next = !cur.isHandRaised
+        AppConnectionManager.sendGroupCallRaiseHand(cur.roomId, next)
+        _uiState.update { it.copy(groupCall = cur.copy(isHandRaised = next)) }
+    }
+
+    fun togglePinChat(phone: String) {
+        storage.togglePinChat(phone)
+        AppConnectionManager.notifyMessagesChanged()
+    }
+
+    fun getChatDraft(peerPhone: String): String = storage.getChatDraft(peerPhone)
+
+    fun updateChatDraft(peerPhone: String, text: String) {
+        storage.setChatDraft(peerPhone, text)
+    }
+
+    fun selectSearchCategory(cat: SearchCategory) {
+        _uiState.update { it.copy(searchCategory = cat) }
+    }
+
+    fun publishTextStory(caption: String) {
+        if (caption.isBlank()) return
+        AppConnectionManager.sendPublishStory(UUID.randomUUID().toString(), caption.trim(), null)
+        _uiState.update { it.copy(statusMessage = "تم نشر قصتك (24 ساعة) لجهات اتصالك") }
+    }
+
+    fun publishImageStory(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val b64 = ImageMediaHelper.compressUriToBase64(appContext, uri, maxDim = 640) ?: return@launch
+            AppConnectionManager.sendPublishStory(UUID.randomUUID().toString(), "", b64)
+            _uiState.update { it.copy(statusMessage = "تم نشر قصة الصورة (24 ساعة) لجهات اتصالك") }
+        }
+    }
+
+    fun switchOrAddAccount(phone: String, name: String) {
+        val cleanPhone = CallStorage.normalizePhone(phone)
+        if (cleanPhone.length < 7) return
+        val cleanName = name.trim().ifBlank { cleanPhone }
+        storage.saveSession(cleanPhone, cleanName)
+        _uiState.update {
+            it.copy(
+                localUserId = cleanPhone,
+                localUserName = cleanName,
+                savedAccounts = storage.getSavedAccounts(),
+                statusMessage = "تم التبديل إلى حساب $cleanName ($cleanPhone)"
+            )
+        }
+        startAlwaysOnSession(forceReconnect = true)
+    }
+
+    fun sendSilentMessage(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        sendDirectMessage("[SILENT]$clean", null, null)
+    }
+
+    fun sendLocationMessage(label: String) {
+        val clean = label.trim()
+        val peerPhone = _uiState.value.openChatPeerPhone ?: return
+        val peerName = _uiState.value.openChatPeerName.ifBlank { peerPhone }
+        if (clean.isEmpty()) return
+        val msgId = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        val isSelf = CallStorage.phonesMatch(peerPhone, _uiState.value.localUserId)
+        storage.addDirectMessage(
+            DirectMessage(
+                id = msgId, peerPhone = peerPhone, peerName = peerName, text = clean,
+                isFromMe = true, kind = MessageKind.LOCATION, timestampMillis = now,
+                isDelivered = isSelf, isRead = isSelf
+            )
+        )
+        if (!isSelf) {
+            AppConnectionManager.sendEncryptedDirectMessage(
+                context = appContext, id = msgId, toUserId = peerPhone, plainText = clean,
+                timestamp = now, kind = MessageKind.LOCATION
+            )
+        }
+        AppConnectionManager.notifyMessagesChanged()
+    }
+
+    fun sendContactCard(name: String, phone: String) {
+        val peerPhone = _uiState.value.openChatPeerPhone ?: return
+        val peerName = _uiState.value.openChatPeerName.ifBlank { peerPhone }
+        val payload = "${name.trim()}|${phone.trim()}"
+        val msgId = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        val isSelf = CallStorage.phonesMatch(peerPhone, _uiState.value.localUserId)
+        storage.addDirectMessage(
+            DirectMessage(
+                id = msgId, peerPhone = peerPhone, peerName = peerName, text = payload,
+                isFromMe = true, kind = MessageKind.CONTACT, timestampMillis = now,
+                isDelivered = isSelf, isRead = isSelf
+            )
+        )
+        if (!isSelf) {
+            AppConnectionManager.sendEncryptedDirectMessage(
+                context = appContext, id = msgId, toUserId = peerPhone, plainText = payload,
+                timestamp = now, kind = MessageKind.CONTACT
+            )
+        }
+        AppConnectionManager.notifyMessagesChanged()
+    }
+
+    fun sendRoomTopicMessage(text: String, topicName: String) {
+        val roomId = _uiState.value.openRoomId ?: return
+        AppConnectionManager.sendRoomMessage(roomId, UUID.randomUUID().toString(), text = text, topicName = topicName)
+    }
+
+    fun createRoomQuizPoll(question: String, options: List<String>, correctIndex: Int) {
+        val roomId = _uiState.value.openRoomId ?: return
+        AppConnectionManager.sendRoomMessage(
+            roomId = roomId, id = UUID.randomUUID().toString(),
+            pollQuestion = question, pollOptions = options, quizCorrectIndex = correctIndex
+        )
+    }
+
+    fun updateRoomSettings(slowModeSec: Int, protectContent: Boolean) {
+        val roomId = _uiState.value.openRoomId ?: return
+        AppConnectionManager.sendUpdateRoomSettings(roomId, slowModeSec, protectContent)
+    }
+
+    fun addRoomTopic(topicName: String) {
+        val roomId = _uiState.value.openRoomId ?: return
+        AppConnectionManager.sendAddRoomTopic(roomId, topicName)
+    }
+
+    fun joinRoomByCode(code: String) {
+        AppConnectionManager.sendJoinRoomByCode(code)
+        _uiState.update { it.copy(statusMessage = "جارٍ الانضمام برمز الدعوة $code...") }
+    }
+
+    fun setBubbleCornerDp(dp: Int) {
+        storage.setBubbleCornerDp(dp)
+        _uiState.update { it.copy(bubbleCornerDp = dp) }
+    }
+
+    fun setAutoLockMinutes(mins: Int) {
+        storage.setAutoLockMinutes(mins)
+        _uiState.update { it.copy(autoLockMinutes = mins) }
+    }
+
+    fun setAutoCacheDays(days: Int) {
+        storage.setAutoCacheCleanDays(days)
+        _uiState.update { it.copy(autoCacheCleanDays = days) }
+    }
+
+    fun togglePowerSaving() {
+        val next = !_uiState.value.powerSavingMode
+        storage.setPowerSavingMode(next)
+        _uiState.update { it.copy(powerSavingMode = next) }
+    }
+
+    fun addPrivacyException(phone: String, allow: Boolean) {
+        val updated = storage.addPrivacyException(phone, allow)
+        _uiState.update {
+            if (allow) it.copy(privacyAllowExceptions = updated)
+            else it.copy(privacyDenyExceptions = updated)
+        }
+    }
+
+    fun removePrivacyException(phone: String, allow: Boolean) {
+        val updated = storage.removePrivacyException(phone, allow)
+        _uiState.update {
+            if (allow) it.copy(privacyAllowExceptions = updated)
+            else it.copy(privacyDenyExceptions = updated)
+        }
+    }
+
     fun leaveGroupCall() {
         val cur = _uiState.value.groupCall ?: return
         groupCallTimerJob?.cancel()
@@ -1061,7 +1265,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 val b64 = pending.voiceBase64 ?: return
                 sendConfirmedVoiceNote(b64, pending.voiceDurationSec)
             }
-            MessageKind.TEXT -> {}
+            MessageKind.TEXT, MessageKind.LOCATION, MessageKind.CONTACT -> {}
         }
     }
 
@@ -1326,6 +1530,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
 
             val wirePayload: String? = when (source.kind) {
                 MessageKind.TEXT -> "↪️ ${source.text}"
+                MessageKind.LOCATION, MessageKind.CONTACT -> source.text
                 MessageKind.IMAGE, MessageKind.VOICE -> {
                     EncryptedMediaStore.readDecryptedBytes(appContext, source.text)?.let {
                         Base64.encodeToString(it, Base64.NO_WRAP)
@@ -1347,7 +1552,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             if (wirePayload == null) return@launch
 
             val localBody = when (source.kind) {
-                MessageKind.TEXT -> wirePayload
+                MessageKind.TEXT, MessageKind.LOCATION, MessageKind.CONTACT -> wirePayload
                 MessageKind.IMAGE, MessageKind.VOICE ->
                     EncryptedMediaStore.saveBase64AsEncryptedFile(appContext, msgId, wirePayload)
                 MessageKind.FILE, MessageKind.VIDEO ->

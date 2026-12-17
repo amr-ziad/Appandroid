@@ -71,6 +71,30 @@ enum class ChatFolder(val labelAr: String) {
     ARCHIVED("الأرشيف")
 }
 
+enum class SearchCategory(val labelAr: String) {
+    ALL("الكل"),
+    CHATS("محادثات"),
+    MEDIA("وسائط"),
+    FILES("ملفات"),
+    VOICE("صوتيات"),
+    STARRED("بنجوم")
+}
+
+data class AccountProfile(
+    val phone: String,
+    val name: String
+)
+
+data class StoryItem(
+    val id: String,
+    val userId: String,
+    val userName: String,
+    val caption: String = "",
+    val imageBase64: String? = null,
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val expiresAtMillis: Long = System.currentTimeMillis() + 86_400_000L
+)
+
 enum class PrivacyVisibility(val raw: String, val labelAr: String) {
     EVERYONE("everyone", "الجميع"),
     CONTACTS("contacts", "جهات اتصالي"),
@@ -103,8 +127,13 @@ data class RoomMessage(
     val kind: MessageKind = MessageKind.TEXT,
     val mediaData: String? = null,
     val fileName: String? = null,
+    val topicName: String = "عام",
     val pollQuestion: String? = null,
+    val quizCorrectIndex: Int = -1,
     val pollOptions: List<PollOptionItem> = emptyList(),
+    val reactions: Map<String, Int> = emptyMap(),
+    val comments: List<String> = emptyList(),
+    val viewsCount: Int = 1,
     val timestampMillis: Long = System.currentTimeMillis()
 )
 
@@ -116,7 +145,19 @@ data class ChatRoom(
     val ownerPhone: String,
     val admins: List<String> = emptyList(),
     val members: List<String> = emptyList(),
+    val mutedMembers: List<String> = emptyList(),
+    val pendingRequests: List<String> = emptyList(),
     val memberCount: Int,
+    val slowModeSeconds: Int = 0,
+    val protectContent: Boolean = false,
+    val allowMemberMedia: Boolean = true,
+    val allowMemberPolls: Boolean = true,
+    val signChannelMessages: Boolean = true,
+    val requireJoinApproval: Boolean = false,
+    val pinnedMessageId: String? = null,
+    val recentActions: List<String> = emptyList(),
+    val inviteCode: String = "",
+    val topics: List<String> = listOf("عام"),
     val messages: List<RoomMessage> = emptyList()
 )
 
@@ -124,7 +165,8 @@ data class GroupCallPeer(
     val userId: String,
     val name: String,
     val isMuted: Boolean = false,
-    val isCameraOn: Boolean = false
+    val isCameraOn: Boolean = false,
+    val isHandRaised: Boolean = false
 )
 
 data class GroupCallState(
@@ -135,6 +177,9 @@ data class GroupCallState(
     val isMuted: Boolean = false,
     val isCameraOn: Boolean = false,
     val isSpeakerOn: Boolean = true,
+    val isHandRaised: Boolean = false,
+    val isAdmin: Boolean = false,
+    val stageMode: Boolean = false,
     val elapsedSeconds: Long = 0L
 )
 
@@ -143,7 +188,9 @@ enum class MessageKind(val raw: String) {
     VOICE("voice"),
     IMAGE("image"),
     VIDEO("video"),
-    FILE("file");
+    FILE("file"),
+    LOCATION("location"),
+    CONTACT("contact");
 
     companion object {
         fun fromRaw(value: String?): MessageKind = when (value?.lowercase()) {
@@ -151,6 +198,8 @@ enum class MessageKind(val raw: String) {
             "image" -> IMAGE
             "video" -> VIDEO
             "file" -> FILE
+            "location" -> LOCATION
+            "contact" -> CONTACT
             else -> TEXT
         }
     }
@@ -196,7 +245,9 @@ data class ChatThread(
     val isOnline: Boolean = false,
     val isTyping: Boolean = false,
     val isArchived: Boolean = false,
-    val isMuted: Boolean = false
+    val isMuted: Boolean = false,
+    val isPinned: Boolean = false,
+    val draftText: String = ""
 )
 
 data class CallChatMessage(
@@ -256,6 +307,15 @@ data class CallUiState(
     val callVisibility: PrivacyVisibility = PrivacyVisibility.EVERYONE,
     val notificationsEnabled: Boolean = true,
     val chatFontScale: Float = 1.0f,
+    val bubbleCornerDp: Int = 16,
+    val autoLockMinutes: Int = 0,
+    val autoCacheCleanDays: Int = 7,
+    val powerSavingMode: Boolean = false,
+    val privacyAllowExceptions: Set<String> = emptySet(),
+    val privacyDenyExceptions: Set<String> = emptySet(),
+    val savedAccounts: List<AccountProfile> = emptyList(),
+    val stories: List<StoryItem> = emptyList(),
+    val searchCategory: SearchCategory = SearchCategory.ALL,
     val storageStats: StorageUsageStats = StorageUsageStats(),
     val deviceKeyFingerprint: String = "",
     val isRegistered: Boolean = false,
@@ -283,6 +343,7 @@ data class CallUiState(
     val openChatPeerPhone: String? = null,
     val openChatPeerName: String = "",
     val activeThreadMessages: List<DirectMessage> = emptyList(),
+    val starredMessages: List<DirectMessage> = emptyList(),
     val pinnedMessageId: String? = null,
     val selfDestructSeconds: Int = 0,
     val isRecordingVoice: Boolean = false,

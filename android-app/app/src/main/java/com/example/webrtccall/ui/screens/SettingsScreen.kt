@@ -28,6 +28,7 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.AlternateEmail
 import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.BatterySaver
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -45,8 +46,11 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Screenshot
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.SwitchAccount
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -119,6 +123,14 @@ fun TelegramFullSettingsScreen(
     onDismissStatus: () -> Unit,
     onRequestExportBackup: (passphrase: String) -> Unit = {},
     onRequestImportBackup: (passphrase: String) -> Unit = {},
+    onSwitchAccount: (phone: String, name: String) -> Unit = { _, _ -> },
+    onAddAccount: (phone: String, name: String) -> Unit = { _, _ -> },
+    onSetBubbleCornerDp: (Int) -> Unit = {},
+    onSetAutoLockMinutes: (Int) -> Unit = {},
+    onSetAutoCacheDays: (Int) -> Unit = {},
+    onTogglePowerSaving: () -> Unit = {},
+    onAddPrivacyException: (phone: String, allow: Boolean) -> Unit = { _, _ -> },
+    onRemovePrivacyException: (phone: String, allow: Boolean) -> Unit = { _, _ -> },
     onPreviewVoiceUi: () -> Unit,
     onLogout: () -> Unit
 ) {
@@ -138,6 +150,9 @@ fun TelegramFullSettingsScreen(
     var showPinDialog by remember { mutableStateOf(false) }
     var showBlockedDialog by remember { mutableStateOf(false) }
     var showBackupDialog by remember { mutableStateOf(false) }
+    var showAccountsDialog by remember { mutableStateOf(false) }
+    var showQrDialog by remember { mutableStateOf(false) }
+    var showAdvancedDialog by remember { mutableStateOf(false) }
     var pinDraft by remember { mutableStateOf("") }
 
     Column(
@@ -381,6 +396,30 @@ fun TelegramFullSettingsScreen(
             )
             HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
             TelegramSettingsRow(
+                icon = Icons.Rounded.SwitchAccount,
+                iconBg = Color(0xFF8B5CF6),
+                title = "تعدد الحسابات والتبديل السريع",
+                subtitle = "${state.savedAccounts.size.coerceAtLeast(1)} حساب محفوظ على الجهاز",
+                onClick = { showAccountsDialog = true }
+            )
+            HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
+            TelegramSettingsRow(
+                icon = Icons.Rounded.QrCode2,
+                iconBg = Color(0xFF14B8A6),
+                title = "رمز QR الشخصي للحساب",
+                subtitle = "شارك بطاقتك الرقمية للإضافة السريعة",
+                onClick = { showQrDialog = true }
+            )
+            HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
+            TelegramSettingsRow(
+                icon = Icons.Rounded.BatterySaver,
+                iconBg = Color(0xFF10B981),
+                title = "التخصيص المتقدم وتوفير الطاقة",
+                subtitle = "الفقاعات ${state.bubbleCornerDp}dp • قفل تلقائي ${if (state.autoLockMinutes == 0) "فوري" else "${state.autoLockMinutes}د"} • كاش ${state.autoCacheCleanDays} أيام",
+                onClick = { showAdvancedDialog = true }
+            )
+            HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
+            TelegramSettingsRow(
                 icon = Icons.Rounded.Screenshot,
                 iconBg = Color(0xFF6366F1),
                 title = "منع لقطات الشاشة (FLAG_SECURE)",
@@ -482,6 +521,205 @@ fun TelegramFullSettingsScreen(
                 TextButton(onClick = { showBackupDialog = false }) {
                     Text("إغلاق", color = colors.textSecondary)
                 }
+            }
+        )
+    }
+
+    // --- Multi-Account Switcher Dialog (No SMS required) ---
+    if (showAccountsDialog) {
+        var newAccName by remember { mutableStateOf("") }
+        var newAccPhone by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showAccountsDialog = false },
+            containerColor = colors.surface,
+            title = { Text("تعدد الحسابات (Multi-Account)", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    state.savedAccounts.forEach { acc ->
+                        val isCurrent = acc.phone == state.localUserId
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isCurrent) colors.primary.copy(alpha = 0.16f) else colors.bg,
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                if (!isCurrent) {
+                                    onSwitchAccount(acc.phone, acc.name)
+                                    showAccountsDialog = false
+                                }
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column {
+                                    Text(acc.name, color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                    Text(acc.phone, color = colors.textSecondary, fontSize = 11.sp)
+                                }
+                                Text(
+                                    text = if (isCurrent) "نشط الآن ✓" else "تبديل",
+                                    color = if (isCurrent) AcceptGreen else colors.accent,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = colors.divider)
+                    Text("إضافة حساب آخر (بدون SMS):", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    OutlinedTextField(value = newAccName, onValueChange = { newAccName = it }, label = { Text("الاسم") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = newAccPhone, onValueChange = { newAccPhone = it }, label = { Text("رقم الجوال") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), modifier = Modifier.fillMaxWidth())
+                    Button(
+                        onClick = {
+                            if (newAccPhone.filter { it.isDigit() }.length >= 7) {
+                                onAddAccount(newAccPhone.trim(), newAccName.trim().ifBlank { newAccPhone.trim() })
+                                showAccountsDialog = false
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                    ) {
+                        Text("إضافة والتبديل فورًا", color = Color.White, fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAccountsDialog = false }) { Text("إغلاق", color = colors.textSecondary) }
+            }
+        )
+    }
+
+    // --- Personal QR Identity Card Dialog ---
+    if (showQrDialog) {
+        val qrHash = remember(state.localUserId) {
+            state.localUserId.hashCode()
+        }
+        AlertDialog(
+            onDismissRequest = { showQrDialog = false },
+            containerColor = colors.surface,
+            title = { Text("بطاقة QR الشخصية — وَصل", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    Surface(color = Color.White, shape = RoundedCornerShape(16.dp), modifier = Modifier.padding(4.dp)) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            for (r in 0 until 7) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    for (c in 0 until 7) {
+                                        val isCorner = (r < 2 && c < 2) || (r < 2 && c > 4) || (r > 4 && c < 2)
+                                        val bit = (((qrHash ushr ((r * 7 + c) % 31)) and 1) == 1)
+                                        Box(
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .background(if (isCorner || bit) Color(0xFF0A1622) else Color.White)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Text(state.localUserName.ifBlank { state.localUserId }, color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text(
+                        text = if (state.localUsername.isNotBlank()) "@${state.localUsername} • ${state.localUserId}" else state.localUserId,
+                        color = colors.accent,
+                        fontSize = 12.sp
+                    )
+                    Text("بصمة مفتاح العتاد: ${state.deviceKeyFingerprint}", color = WaslGold, fontSize = 10.sp)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showQrDialog = false }) { Text("إغلاق", color = colors.accent) }
+            }
+        )
+    }
+
+    // --- Advanced Customization, Privacy Exceptions, Auto-Lock, Auto-Cache & Power Saving ---
+    if (showAdvancedDialog) {
+        var exPhone by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showAdvancedDialog = false },
+            containerColor = colors.surface,
+            title = { Text("التخصيص المتقدم والخصوصية", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("استدارة زوايا فقاعات المحادثة:", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(10 to "حادة", 16 to "متوازنة", 22 to "دائرية").forEach { (dp, lbl) ->
+                            FilterChip(selected = state.bubbleCornerDp == dp, onClick = { onSetBubbleCornerDp(dp) }, label = { Text(lbl, fontSize = 11.sp) })
+                        }
+                    }
+
+                    Text("القفل التلقائي بعد الخمول:", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(0 to "فوري", 1 to "1د", 5 to "5د", 15 to "15د").forEach { (m, lbl) ->
+                            FilterChip(selected = state.autoLockMinutes == m, onClick = { onSetAutoLockMinutes(m) }, label = { Text(lbl, fontSize = 11.sp) })
+                        }
+                    }
+
+                    Text("الحذف التلقائي للكاش القديم:", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(1 to "يوم", 7 to "أسبوع", 30 to "شهر").forEach { (d, lbl) ->
+                            FilterChip(selected = state.autoCacheCleanDays == d, onClick = { onSetAutoCacheDays(d) }, label = { Text(lbl, fontSize = 11.sp) })
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("وضع توفير الطاقة والبطارية", color = colors.textPrimary, fontSize = 13.sp)
+                        Switch(checked = state.powerSavingMode, onCheckedChange = { onTogglePowerSaving() })
+                    }
+
+                    HorizontalDivider(color = colors.divider)
+                    Text("استثناءات الخصوصية (السماح/المنع الدائم):", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    OutlinedTextField(
+                        value = exPhone,
+                        onValueChange = { exPhone = it },
+                        label = { Text("رقم الجوال للاستثناء") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = {
+                                if (exPhone.filter { it.isDigit() }.length >= 7) {
+                                    onAddPrivacyException(exPhone.trim(), true)
+                                    exPhone = ""
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(containerColor = AcceptGreen)
+                        ) {
+                            Text("سماح دائم", color = Color.White, fontSize = 11.sp)
+                        }
+                        Button(
+                            onClick = {
+                                if (exPhone.filter { it.isDigit() }.length >= 7) {
+                                    onAddPrivacyException(exPhone.trim(), false)
+                                    exPhone = ""
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(containerColor = RejectRed)
+                        ) {
+                            Text("منع دائم", color = Color.White, fontSize = 11.sp)
+                        }
+                    }
+                    if (state.privacyAllowExceptions.isNotEmpty()) {
+                        Text("مسموح لهم دائمًا: ${state.privacyAllowExceptions.joinToString(", ")}", color = AcceptGreen, fontSize = 11.sp)
+                    }
+                    if (state.privacyDenyExceptions.isNotEmpty()) {
+                        Text("ممنوعون دائمًا: ${state.privacyDenyExceptions.joinToString(", ")}", color = RejectRed, fontSize = 11.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAdvancedDialog = false }) { Text("إغلاق", color = colors.accent) }
             }
         )
     }

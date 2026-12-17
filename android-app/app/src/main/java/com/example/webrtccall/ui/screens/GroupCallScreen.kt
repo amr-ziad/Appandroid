@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.PanTool
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VideocamOff
 import androidx.compose.material3.Card
@@ -64,6 +65,7 @@ fun GroupCallScreen(
     onToggleMute: () -> Unit,
     onToggleCamera: () -> Unit,
     onToggleSpeaker: () -> Unit,
+    onToggleRaiseHand: () -> Unit = {},
     onLeaveCall: () -> Unit
 ) {
     val allParticipants = buildList {
@@ -72,7 +74,8 @@ fun GroupCallScreen(
                 userId = localUserId,
                 name = "$localUserName (أنت)",
                 isMuted = groupCall.isMuted,
-                isCameraOn = groupCall.isCameraOn
+                isCameraOn = groupCall.isCameraOn,
+                isHandRaised = groupCall.isHandRaised
             )
         )
         addAll(groupCall.peers)
@@ -190,6 +193,14 @@ fun GroupCallScreen(
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }
+                                if (peer.isHandRaised) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PanTool,
+                                        contentDescription = "رفع اليد",
+                                        tint = WaslGold,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -250,6 +261,20 @@ fun GroupCallScreen(
                             imageVector = if (groupCall.isSpeakerOn) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
                             contentDescription = "مكبر الصوت",
                             tint = if (groupCall.isSpeakerOn) MidnightBg else Color.White
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onToggleRaiseHand,
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(CircleShape)
+                            .background(if (groupCall.isHandRaised) WaslGold else Color.White.copy(alpha = 0.14f))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PanTool,
+                            contentDescription = "رفع اليد",
+                            tint = if (groupCall.isHandRaised) MidnightBg else Color.White
                         )
                     }
 

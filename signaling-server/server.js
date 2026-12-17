@@ -136,7 +136,7 @@ function loadStore() {
   } catch (e) {
     console.warn("[Store] Could not load store.json:", e.message);
   }
-  return { fcmTokens: {}, callLogs: [], offlineMessages: {}, userProfiles: {}, publicKeys: {}, blockedUsers: {}, rooms: {} };
+  return { fcmTokens: {}, callLogs: [], userProfiles: {}, publicKeys: {}, blockedUsers: {}, rooms: {} };
 }
 
 let saveTimer = null;
@@ -157,10 +157,10 @@ async function flushStoreAsync() {
   isSaving = true;
   try {
     await fs.promises.mkdir(DATA_DIR, { recursive: true });
+    // Zero-Retention E2EE Relay: NEVER persist direct chat messages to disk!
     const payload = {
       fcmTokens: Object.fromEntries(fcmTokens.entries()),
       callLogs: callLogs.slice(0, 200),
-      offlineMessages: Object.fromEntries(offlineMessages.entries()),
       userProfiles: Object.fromEntries(userProfiles.entries()),
       publicKeys: Object.fromEntries(publicKeys.entries()),
       blockedUsers: Object.fromEntries(
@@ -213,7 +213,10 @@ const connectedUsers = new Map(); // phone -> { socketId, name, inCall }
 const fcmTokens = new Map(Object.entries(persisted.fcmTokens || {}));
 const activeCalls = new Map(); // callId -> { callerId, calleeId, callType, startedAt, connectedAt }
 const callLogs = Array.isArray(persisted.callLogs) ? persisted.callLogs : [];
-const offlineMessages = new Map(Object.entries(persisted.offlineMessages || {})); // phone -> [messages]
+// Ephemeral RAM-only relay queue (auto-purged on delivery or after 24h; NEVER written to disk)
+const offlineMessages = new Map(); // phone -> [encrypted envelopes]
+const activeStories = new Map(); // phone -> [{ id, userId, userName, caption, imageBase64, createdAt, expiresAt }]
+const roomSlowModeLastPost = new Map(); // `${roomId}:${userId}` -> timestampMs
 const userProfiles = new Map(Object.entries(persisted.userProfiles || {})); // phone -> { name, lastSeen }
 const publicKeys = new Map(Object.entries(persisted.publicKeys || {})); // phone -> ecdhPublicKeyBase64
 const blockedUsers = new Map(
@@ -352,12 +355,61 @@ function emitUserRooms(userId, targetSocket) {
       ownerPhone: r.ownerPhone,
       admins: Array.isArray(r.admins) ? r.admins : [r.ownerPhone],
       members: Array.isArray(r.members) ? r.members : [],
+      mutedMembers: Array.isArray(r.mutedMembers) ? r.mutedMembers : [],
+      pendingRequests: Array.isArray(r.pendingRequests) ? r.pendingRequests : [],
       memberCount: r.members.length,
+      slowModeSeconds: Number(r.slowModeSeconds || 0),
+      protectContent: Boolean(r.protectContent),
+      allowMemberMedia: r.allowMemberMedia !== false,
+      allowMemberPolls: r.allowMemberPolls !== false,
+      signChannelMessages: r.signChannelMessages !== false,
+      requireJoinApproval: Boolean(r.requireJoinApproval),
+      pinnedMessageId: r.pinnedMessageId || null,
+      recentActions: Array.isArray(r.recentActions) ? r.recentActions.slice(0, 25) : [],
+      inviteCode: r.inviteCode || r.id.slice(-6).toUpperCase(),
+      topics: Array.isArray(r.topics) ? r.topics : ["عام"],
       messages: (r.messages || []).slice(-60),
     }));
   if (targetSocket) {
     targetSocket.emit("rooms-list", userRooms);
   }
+}
+
+function logRoomAction(room, actor, actionText) {
+  if (!Array.isArray(room.recentActions)) room.recentActions = [];
+  const actorName = connectedUsers.get(actor)?.name || userProfiles.get(actor)?.name || actor;
+  room.recentActions.unshift(`${actorName}: ${actionText}`);
+  if (room.recentActions.length > 30) room.recentActions.length = 30;
+}
+
+function isRoomAdmin(room, userId) {
+  const admins = Array.isArray(room.admins) ? room.admins : [room.ownerPhone];
+  return room.ownerPhone === userId || admins.includes(userId);
+}
+
+function getVisibleStoriesFor(viewerPhone) {
+  const now = Date.now();
+  const watched = userContactWatchers.get(viewerPhone);
+  const watchedCores = userContactCoreWatchers.get(viewerPhone);
+  const result = [];
+  for (const [ownerPhone, list] of activeStories.entries()) {
+    const fresh = list.filter((s) => s.expiresAt > now);
+    if (fresh.length === 0) {
+      activeStories.delete(ownerPhone);
+      continue;
+    }
+    activeStories.set(ownerPhone, fresh);
+    const ownerCore = phoneCoreKey(ownerPhone);
+    const isSelf = ownerPhone === viewerPhone;
+    const isContact = Boolean(
+      (watched && watched.has(ownerPhone)) ||
+      (watchedCores && ownerCore.length >= 7 && watchedCores.has(ownerCore))
+    );
+    if (isSelf || isContact) {
+      result.push(...fresh);
+    }
+  }
+  return result.sort((a, b) => b.createdAt - a.createdAt);
 }
 
 function broadcastRoomUpdate(room) {
@@ -630,16 +682,53 @@ io.on("connection", (socket) => {
     notifyWatchersOfPresence(userId);
     sendScopedContactsTo(userId, socket);
     emitUserRooms(userId, socket);
+    socket.emit("stories-list", getVisibleStoriesFor(userId));
 
-    // Deliver any queued offline messages immediately
+    // Deliver any ephemeral RAM-queued encrypted envelopes immediately & wipe from RAM
     const queued = offlineMessages.get(userId);
     if (Array.isArray(queued) && queued.length > 0) {
       for (const msg of queued) {
         socket.emit("chat-message", msg);
       }
       offlineMessages.delete(userId);
-      saveStore();
     }
+  });
+
+  // 24h Ephemeral Stories (contacts-only, RAM-only)
+  socket.on("publish-story", ({ id, caption, imageBase64 }) => {
+    const userId = socket.data.userId;
+    if (!userId || !allowSocketAction()) return;
+    if (!caption && !imageBase64) return;
+    const now = Date.now();
+    const story = {
+      id: id || `st_${now}`,
+      userId,
+      userName: connectedUsers.get(userId)?.name || userProfiles.get(userId)?.name || userId,
+      caption: String(caption || "").slice(0, 240),
+      imageBase64: imageBase64 ? String(imageBase64).slice(0, 450000) : null,
+      createdAt: now,
+      expiresAt: now + 24 * 60 * 60 * 1000,
+    };
+    const list = (activeStories.get(userId) || []).filter((s) => s.expiresAt > now);
+    list.unshift(story);
+    activeStories.set(userId, list.slice(0, 10));
+    socket.emit("stories-list", getVisibleStoriesFor(userId));
+
+    const myCore = phoneCoreKey(userId);
+    for (const [watcherId, info] of connectedUsers.entries()) {
+      if (watcherId === userId) continue;
+      const w = userContactWatchers.get(watcherId);
+      const wc = userContactCoreWatchers.get(watcherId);
+      if ((w && w.has(userId)) || (wc && myCore.length >= 7 && wc.has(myCore))) {
+        io.to(info.socketId).emit("story-added", story);
+      }
+    }
+  });
+
+  socket.on("get-stories", () => {
+    const userId = socket.data.userId;
+    if (!userId) return;
+    socket.emit("stories-list", getVisibleStoriesFor(userId));
   });
 
   // Profile, Avatar & Privacy Settings Update (Telegram-style visibility controls)
@@ -732,11 +821,11 @@ io.on("connection", (socket) => {
       io.to(recipient.socketId).emit("chat-message", msg);
       socket.emit("message-delivered", { id: msg.id, toUserId: resolvedTo });
     } else {
+      // Ephemeral RAM-only relay until recipient reconnects (auto-deleted on delivery, never saved to disk)
       const queue = offlineMessages.get(resolvedTo) || [];
       queue.push(msg);
       if (queue.length > 100) queue.shift();
       offlineMessages.set(resolvedTo, queue);
-      saveStore();
       await sendChatMessagePush(resolvedTo, {
         ...msg,
         text: msg.text.startsWith("WASL_E2EE_V") ? "رسالة مشفّرة جديدة" : msg.text,
@@ -793,6 +882,10 @@ io.on("connection", (socket) => {
       ownerPhone: owner,
       admins: [owner],
       members: Array.from(memberSet),
+      slowModeSeconds: 0,
+      protectContent: false,
+      inviteCode: crypto.randomBytes(3).toString("hex").toUpperCase(),
+      topics: ["عام"],
       messages: [],
     };
     rooms.set(id, room);
@@ -852,14 +945,210 @@ io.on("connection", (socket) => {
     broadcastRoomUpdate(room);
   });
 
-  socket.on("send-room-message", ({ roomId, id, text, kind, mediaData, fileName, pollQuestion, pollOptions }) => {
+  socket.on("update-room-settings", ({ roomId, slowModeSeconds, protectContent }) => {
+    const actor = socket.data.userId;
+    const room = rooms.get(roomId);
+    if (!actor || !room) return;
+    const admins = Array.isArray(room.admins) ? room.admins : [room.ownerPhone];
+    if (room.ownerPhone !== actor && !admins.includes(actor)) return;
+    if (slowModeSeconds !== undefined) room.slowModeSeconds = Math.max(0, Math.min(3600, Number(slowModeSeconds) || 0));
+    if (protectContent !== undefined) room.protectContent = Boolean(protectContent);
+    saveStore();
+    broadcastRoomUpdate(room);
+  });
+
+  socket.on("add-room-topic", ({ roomId, topicName }) => {
+    const actor = socket.data.userId;
+    const room = rooms.get(roomId);
+    const clean = String(topicName || "").trim().slice(0, 32);
+    if (!actor || !room || !clean) return;
+    const admins = Array.isArray(room.admins) ? room.admins : [room.ownerPhone];
+    if (room.ownerPhone !== actor && !admins.includes(actor)) return;
+    const topics = Array.isArray(room.topics) ? room.topics : ["عام"];
+    if (!topics.includes(clean)) {
+      topics.push(clean);
+      room.topics = topics.slice(0, 12);
+      saveStore();
+      broadcastRoomUpdate(room);
+    }
+  });
+
+  socket.on("join-room-by-code", ({ inviteCode }) => {
+    const userId = socket.data.userId;
+    const code = String(inviteCode || "").trim().toUpperCase();
+    if (!userId || !code) return;
+    for (const room of rooms.values()) {
+      const roomCode = (room.inviteCode || room.id.slice(-6)).toUpperCase();
+      if (roomCode === code) {
+        if (room.members.includes(userId)) {
+          broadcastRoomUpdate(room);
+          return;
+        }
+        if (room.requireJoinApproval) {
+          if (!Array.isArray(room.pendingRequests)) room.pendingRequests = [];
+          if (!room.pendingRequests.includes(userId)) {
+            room.pendingRequests.push(userId);
+            logRoomAction(room, userId, "طلب الانضمام عبر رمز الدعوة");
+            saveStore();
+            broadcastRoomUpdate(room);
+          }
+          return;
+        }
+        room.members.push(userId);
+        logRoomAction(room, userId, "انضم عبر رمز الدعوة");
+        saveStore();
+        broadcastRoomUpdate(room);
+        return;
+      }
+    }
+  });
+
+  socket.on("update-room-permissions", ({ roomId, allowMemberMedia, allowMemberPolls, signChannelMessages, requireJoinApproval }) => {
+    const actor = socket.data.userId;
+    const room = rooms.get(roomId);
+    if (!actor || !room || !isRoomAdmin(room, actor)) return;
+    if (allowMemberMedia !== undefined) room.allowMemberMedia = Boolean(allowMemberMedia);
+    if (allowMemberPolls !== undefined) room.allowMemberPolls = Boolean(allowMemberPolls);
+    if (signChannelMessages !== undefined) room.signChannelMessages = Boolean(signChannelMessages);
+    if (requireJoinApproval !== undefined) room.requireJoinApproval = Boolean(requireJoinApproval);
+    logRoomAction(room, actor, "حدّث صلاحيات المجموعة/القناة");
+    saveStore();
+    broadcastRoomUpdate(room);
+  });
+
+  socket.on("toggle-mute-member", ({ roomId, memberPhone }) => {
+    const actor = socket.data.userId;
+    const room = rooms.get(roomId);
+    if (!actor || !room || !memberPhone || !isRoomAdmin(room, actor) || memberPhone === room.ownerPhone) return;
+    const set = new Set(Array.isArray(room.mutedMembers) ? room.mutedMembers : []);
+    const willMute = !set.has(memberPhone);
+    if (willMute) set.add(memberPhone); else set.delete(memberPhone);
+    room.mutedMembers = Array.from(set);
+    logRoomAction(room, actor, willMute ? `كتم العضو ${memberPhone}` : `فك كتم ${memberPhone}`);
+    saveStore();
+    broadcastRoomUpdate(room);
+  });
+
+  socket.on("revoke-room-invite", ({ roomId }) => {
+    const actor = socket.data.userId;
+    const room = rooms.get(roomId);
+    if (!actor || !room || !isRoomAdmin(room, actor)) return;
+    room.inviteCode = crypto.randomBytes(3).toString("hex").toUpperCase();
+    logRoomAction(room, actor, "جدّد رمز الدعوة وألغى الرمز القديم");
+    saveStore();
+    broadcastRoomUpdate(room);
+  });
+
+  socket.on("handle-join-request", ({ roomId, targetPhone, approve }) => {
+    const actor = socket.data.userId;
+    const room = rooms.get(roomId);
+    if (!actor || !room || !targetPhone || !isRoomAdmin(room, actor)) return;
+    room.pendingRequests = (Array.isArray(room.pendingRequests) ? room.pendingRequests : []).filter((p) => p !== targetPhone);
+    if (approve && !room.members.includes(targetPhone)) {
+      room.members.push(targetPhone);
+      logRoomAction(room, actor, `وافق على انضمام ${targetPhone}`);
+    } else {
+      logRoomAction(room, actor, `رفض طلب انضمام ${targetPhone}`);
+    }
+    saveStore();
+    broadcastRoomUpdate(room);
+  });
+
+  socket.on("pin-room-message", ({ roomId, messageId }) => {
+    const actor = socket.data.userId;
+    const room = rooms.get(roomId);
+    if (!actor || !room || !isRoomAdmin(room, actor)) return;
+    room.pinnedMessageId = messageId || null;
+    logRoomAction(room, actor, messageId ? "ثبّت رسالة في الأعلى" : "ألغى تثبيت الرسالة");
+    saveStore();
+    broadcastRoomUpdate(room);
+  });
+
+  socket.on("delete-room-message", ({ roomId, messageId }) => {
+    const actor = socket.data.userId;
+    const room = rooms.get(roomId);
+    if (!actor || !room || !messageId) return;
+    const msg = (room.messages || []).find((m) => m.id === messageId);
+    if (!msg) return;
+    if (msg.senderPhone !== actor && !isRoomAdmin(room, actor)) return;
+    room.messages = room.messages.filter((m) => m.id !== messageId);
+    if (room.pinnedMessageId === messageId) room.pinnedMessageId = null;
+    logRoomAction(room, actor, "حذف رسالة من المجموعة");
+    saveStore();
+    broadcastRoomUpdate(room);
+  });
+
+  socket.on("react-room-message", ({ roomId, messageId, emoji }) => {
+    const actor = socket.data.userId;
+    const room = rooms.get(roomId);
+    if (!actor || !room || !messageId || !emoji) return;
+    const msg = (room.messages || []).find((m) => m.id === messageId);
+    if (!msg) return;
+    if (!msg.reactions || typeof msg.reactions !== "object") msg.reactions = {};
+    const cur = new Set(Array.isArray(msg.reactions[emoji]) ? msg.reactions[emoji] : []);
+    if (cur.has(actor)) cur.delete(actor); else cur.add(actor);
+    if (cur.size === 0) delete msg.reactions[emoji]; else msg.reactions[emoji] = Array.from(cur);
+    saveStore();
+    broadcastRoomUpdate(room);
+  });
+
+  socket.on("add-room-comment", ({ roomId, messageId, text }) => {
+    const actor = socket.data.userId;
+    const room = rooms.get(roomId);
+    const clean = String(text || "").trim().slice(0, 300);
+    if (!actor || !room || !messageId || !clean) return;
+    const msg = (room.messages || []).find((m) => m.id === messageId);
+    if (!msg) return;
+    if (!Array.isArray(msg.comments)) msg.comments = [];
+    const actorName = connectedUsers.get(actor)?.name || actor;
+    msg.comments.push(`${actorName}: ${clean}`);
+    if (msg.comments.length > 50) msg.comments.shift();
+    saveStore();
+    broadcastRoomUpdate(room);
+  });
+
+  socket.on("leave-room", ({ roomId }) => {
+    const actor = socket.data.userId;
+    const room = rooms.get(roomId);
+    if (!actor || !room) return;
+    if (room.ownerPhone === actor) {
+      const oldMembers = [...room.members];
+      rooms.delete(roomId);
+      saveStore();
+      for (const uid of oldMembers) {
+        const info = connectedUsers.get(uid);
+        const s = info ? io.sockets.sockets.get(info.socketId) : null;
+        if (s) emitUserRooms(uid, s);
+      }
+      return;
+    }
+    room.members = room.members.filter((m) => m !== actor);
+    room.admins = (room.admins || []).filter((a) => a !== actor);
+    logRoomAction(room, actor, "غادر المجموعة");
+    saveStore();
+    broadcastRoomUpdate(room);
+    emitUserRooms(actor, socket);
+  });
+
+  socket.on("send-room-message", ({ roomId, id, text, kind, mediaData, fileName, topicName, pollQuestion, pollOptions, quizCorrectIndex }) => {
     const sender = socket.data.userId;
     const room = rooms.get(roomId);
     if (!sender || !room || !allowSocketAction()) return;
-    const admins = Array.isArray(room.admins) ? room.admins : [room.ownerPhone];
-    if (room.isChannel && room.ownerPhone !== sender && !admins.includes(sender)) return;
+    const isAdmin = isRoomAdmin(room, sender);
+    if (room.isChannel && !isAdmin) return;
     if (!room.isChannel && !room.members.includes(sender)) return;
-    const senderName = connectedUsers.get(sender)?.name || sender;
+    if (!isAdmin && Array.isArray(room.mutedMembers) && room.mutedMembers.includes(sender)) return;
+    if (!isAdmin && room.allowMemberMedia === false && (kind === "image" || kind === "file")) return;
+    if (!isAdmin && room.allowMemberPolls === false && pollQuestion) return;
+    if (!isAdmin && room.slowModeSeconds > 0) {
+      const key = `${roomId}:${sender}`;
+      const last = roomSlowModeLastPost.get(key) || 0;
+      if (Date.now() - last < room.slowModeSeconds * 1000) return;
+      roomSlowModeLastPost.set(key, Date.now());
+    }
+    const senderName = (room.isChannel && room.signChannelMessages === false)
+      ? room.name
+      : (connectedUsers.get(sender)?.name || sender);
     const msg = {
       id: id || `rm_${Date.now()}`,
       roomId,
@@ -869,10 +1158,15 @@ io.on("connection", (socket) => {
       text: text ? String(text).slice(0, 4000) : "",
       mediaData: mediaData ? String(mediaData).slice(0, 6500000) : null,
       fileName: fileName ? String(fileName).slice(0, 140) : null,
+      topicName: topicName ? String(topicName).slice(0, 32) : "عام",
       pollQuestion: pollQuestion ? String(pollQuestion).slice(0, 200) : null,
+      quizCorrectIndex: quizCorrectIndex !== undefined && quizCorrectIndex !== null ? Number(quizCorrectIndex) : -1,
       pollOptions: Array.isArray(pollOptions)
         ? pollOptions.slice(0, 6).map((opt, idx) => ({ id: idx, label: String(opt), votes: [] }))
         : null,
+      reactions: {},
+      comments: [],
+      viewsCount: room.members.length || 1,
       timestamp: Date.now(),
     };
     room.messages.push(msg);
@@ -1182,6 +1476,61 @@ io.on("connection", (socket) => {
     for (const [uid, p] of participants.entries()) {
       if (uid !== userId) {
         io.to(p.socketId).emit("group-call-media-state", { roomId, userId, isMuted: Boolean(isMuted), isCameraOn: Boolean(isCameraOn) });
+      }
+    }
+  });
+
+  socket.on("group-call-raise-hand", ({ roomId, raised }) => {
+    const userId = socket.data.userId;
+    const participants = groupCalls.get(roomId);
+    if (!userId || !participants) return;
+    for (const [uid, p] of participants.entries()) {
+      if (uid !== userId) {
+        io.to(p.socketId).emit("group-call-raise-hand", { roomId, userId, raised: Boolean(raised) });
+      }
+    }
+  });
+
+  socket.on("group-call-admin-mute", ({ roomId, targetUserId }) => {
+    const actor = socket.data.userId;
+    const room = rooms.get(roomId);
+    const participants = groupCalls.get(roomId);
+    if (!actor || !room || !participants || !isRoomAdmin(room, actor)) return;
+    const target = participants.get(targetUserId);
+    if (target) {
+      target.isMuted = true;
+      io.to(target.socketId).emit("group-call-force-muted", { roomId, byAdmin: actor });
+      for (const [, p] of participants.entries()) {
+        io.to(p.socketId).emit("group-call-media-state", { roomId, userId: targetUserId, isMuted: true, isCameraOn: target.isCameraOn });
+      }
+    }
+  });
+
+  socket.on("group-call-admin-kick", ({ roomId, targetUserId }) => {
+    const actor = socket.data.userId;
+    const room = rooms.get(roomId);
+    const participants = groupCalls.get(roomId);
+    if (!actor || !room || !participants || !isRoomAdmin(room, actor)) return;
+    const target = participants.get(targetUserId);
+    if (target) {
+      participants.delete(targetUserId);
+      io.to(target.socketId).emit("group-call-kicked", { roomId, byAdmin: actor });
+      for (const [, p] of participants.entries()) {
+        io.to(p.socketId).emit("group-call-peer-left", { roomId, userId: targetUserId });
+      }
+    }
+  });
+
+  socket.on("group-call-stage-mode", ({ roomId, enabled }) => {
+    const actor = socket.data.userId;
+    const room = rooms.get(roomId);
+    const participants = groupCalls.get(roomId);
+    if (!actor || !room || !participants || !isRoomAdmin(room, actor)) return;
+    for (const [uid, p] of participants.entries()) {
+      io.to(p.socketId).emit("group-call-stage-mode", { roomId, enabled: Boolean(enabled) });
+      if (enabled && !isRoomAdmin(room, uid)) {
+        p.isMuted = true;
+        io.to(p.socketId).emit("group-call-force-muted", { roomId, byAdmin: actor });
       }
     }
   });

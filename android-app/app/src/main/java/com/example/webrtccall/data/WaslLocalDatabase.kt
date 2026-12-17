@@ -137,6 +137,11 @@ class WaslLocalDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
         writableDatabase.delete("direct_messages", "id = ?", arrayOf(messageId))
     }
 
+    fun clearMessagesForPeer(peerPhone: String) {
+        val norm = CallStorage.normalizePhone(peerPhone)
+        writableDatabase.delete("direct_messages", "peer_phone = ?", arrayOf(norm))
+    }
+
     fun reactMessage(messageId: String, emoji: String) {
         val cv = ContentValues().apply {
             if (emoji.isBlank()) putNull("reaction") else put("reaction", emoji)

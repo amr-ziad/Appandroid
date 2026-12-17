@@ -1,6 +1,9 @@
 package com.example.webrtccall.ui.screens
 
+import android.graphics.BitmapFactory
+import android.util.Base64
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,10 +17,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -30,6 +35,7 @@ import androidx.compose.material.icons.automirrored.rounded.CallMissed
 import androidx.compose.material.icons.automirrored.rounded.CallReceived
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddComment
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Bookmark
@@ -44,6 +50,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.Phone
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
@@ -79,7 +86,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -98,6 +107,8 @@ import com.example.webrtccall.model.ChatWallpaper
 import com.example.webrtccall.model.InternetStatus
 import com.example.webrtccall.model.OnlineUser
 import com.example.webrtccall.model.PrivacyVisibility
+import com.example.webrtccall.model.SearchCategory
+import com.example.webrtccall.model.StoryItem
 import com.example.webrtccall.ui.components.ConnectivityStatusBanner
 import com.example.webrtccall.ui.components.WaslAvatar
 import com.example.webrtccall.ui.theme.AcceptGreen
@@ -127,8 +138,21 @@ fun HomeScreen(
     onOpenChat: (peerPhone: String, peerName: String) -> Unit,
     onOpenRoom: (roomId: String) -> Unit,
     onCreateRoom: (name: String, isChannel: Boolean) -> Unit,
+    onJoinRoomByCode: (String) -> Unit = {},
+    onTogglePinChat: (String) -> Unit = {},
     onToggleArchiveChat: (String) -> Unit,
     onToggleMuteChat: (String) -> Unit,
+    onPublishTextStory: (caption: String) -> Unit = {},
+    onPickImageStory: () -> Unit = {},
+    onSelectSearchCategory: (SearchCategory) -> Unit = {},
+    onSwitchAccount: (phone: String, name: String) -> Unit = { _, _ -> },
+    onAddAccount: (phone: String, name: String) -> Unit = { _, _ -> },
+    onSetBubbleCornerDp: (Int) -> Unit = {},
+    onSetAutoLockMinutes: (Int) -> Unit = {},
+    onSetAutoCacheDays: (Int) -> Unit = {},
+    onTogglePowerSaving: () -> Unit = {},
+    onAddPrivacyException: (phone: String, allow: Boolean) -> Unit = { _, _ -> },
+    onRemovePrivacyException: (phone: String, allow: Boolean) -> Unit = { _, _ -> },
     onOpenSavedMessages: () -> Unit,
     onSyncDeviceContacts: () -> Unit,
     onAddContact: (phone: String, name: String) -> Unit,
@@ -176,6 +200,8 @@ fun HomeScreen(
     var isSearchVisible by remember { mutableStateOf(false) }
     var showNewChatDialog by remember { mutableStateOf(false) }
     var showAddContactDialog by remember { mutableStateOf(false) }
+    var showAddStoryDialog by remember { mutableStateOf(false) }
+    var viewingStory by remember { mutableStateOf<StoryItem?>(null) }
     var threadOptionsTarget by remember { mutableStateOf<ChatThread?>(null) }
 
     val filteredUsers = remember(state.onlineUsers, state.searchQuery) {
@@ -307,11 +333,26 @@ fun HomeScreen(
                         OutlinedTextField(
                             value = state.searchQuery,
                             onValueChange = onSearchQueryChange,
-                            placeholder = { Text("ابحث بالاسم أو رقم الجوال...", color = colors.textSecondary, fontSize = 13.sp) },
+                            placeholder = { Text("ابحث بالاسم أو رقم الجوال أو الرسائل...", color = colors.textSecondary, fontSize = 13.sp) },
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
+                        if (state.activeTab == AppTab.CHATS) {
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                SearchCategory.entries.forEach { cat ->
+                                    FilterChip(
+                                        selected = state.searchCategory == cat,
+                                        onClick = { onSelectSearchCategory(cat) },
+                                        label = { Text(cat.labelAr, fontSize = 11.sp) }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -380,6 +421,59 @@ fun HomeScreen(
             when (state.activeTab) {
                 AppTab.CHATS -> {
                     Column(modifier = Modifier.fillMaxSize()) {
+                        // Stories Bar (24h Ephemeral Stories among your contacts)
+                        LazyRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            item(key = "add_story") {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier.width(62.dp).clickable { showAddStoryDialog = true }
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(54.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.primary.copy(alpha = 0.16f))
+                                            .border(2.dp, colors.accent, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Rounded.Add, contentDescription = "إضافة قصة", tint = colors.accent, modifier = Modifier.size(26.dp))
+                                    }
+                                    Spacer(Modifier.height(3.dp))
+                                    Text("قصتي", color = colors.textPrimary, fontSize = 11.sp, maxLines = 1)
+                                }
+                            }
+                            items(state.stories, key = { it.id }) { st ->
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier.width(62.dp).clickable { viewingStory = st }
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(56.dp)
+                                            .clip(CircleShape)
+                                            .border(2.dp, Brush.linearGradient(listOf(WaslGold, AccentCyan, AcceptGreen)), CircleShape)
+                                            .padding(3.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        WaslAvatar(
+                                            seed = st.userId,
+                                            name = st.userName,
+                                            size = 48.dp,
+                                            avatarRef = st.imageBase64,
+                                            borderBg = colors.bg
+                                        )
+                                    }
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(st.userName, color = colors.textPrimary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+
                         // Chat Folders Bar (All / Personal / Groups & Channels / Unread / Archived)
                         Row(
                             modifier = Modifier
@@ -708,6 +802,14 @@ fun HomeScreen(
                         onDismissStatus = onDismissStatus,
                         onRequestExportBackup = onRequestExportBackup,
                         onRequestImportBackup = onRequestImportBackup,
+                        onSwitchAccount = onSwitchAccount,
+                        onAddAccount = onAddAccount,
+                        onSetBubbleCornerDp = onSetBubbleCornerDp,
+                        onSetAutoLockMinutes = onSetAutoLockMinutes,
+                        onSetAutoCacheDays = onSetAutoCacheDays,
+                        onTogglePowerSaving = onTogglePowerSaving,
+                        onAddPrivacyException = onAddPrivacyException,
+                        onRemovePrivacyException = onRemovePrivacyException,
                         onPreviewVoiceUi = onPreviewVoiceUi,
                         onLogout = onDisconnect
                     )
@@ -730,6 +832,94 @@ fun HomeScreen(
             onCreateRoom = { name, isChannel ->
                 showNewChatDialog = false
                 onCreateRoom(name, isChannel)
+            },
+            onJoinByCode = { code ->
+                showNewChatDialog = false
+                onJoinRoomByCode(code)
+            }
+        )
+    }
+
+    if (showAddStoryDialog) {
+        var storyCaption by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showAddStoryDialog = false },
+            containerColor = colors.surface,
+            title = { Text("نشر قصة جديدة (24 ساعة)", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("تظهر لجهات اتصالك فقط وتختفي تلقائيًا بعد 24 ساعة.", color = colors.textSecondary, fontSize = 12.sp)
+                    OutlinedTextField(
+                        value = storyCaption,
+                        onValueChange = { if (it.length <= 200) storyCaption = it },
+                        label = { Text("اكتب نص القصة...") },
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            showAddStoryDialog = false
+                            onPickImageStory()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("أو اختر صورة كقصة من المعرض", color = colors.accent, fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (storyCaption.trim().isNotEmpty()) {
+                            onPublishTextStory(storyCaption.trim())
+                            showAddStoryDialog = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                ) {
+                    Text("نشر القصة", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddStoryDialog = false }) {
+                    Text("إلغاء", color = colors.textSecondary)
+                }
+            }
+        )
+    }
+
+    viewingStory?.let { st ->
+        AlertDialog(
+            onDismissRequest = { viewingStory = null },
+            containerColor = colors.surface,
+            title = { Text(st.userName, color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (!st.imageBase64.isNullOrBlank()) {
+                        val bmp = remember(st.id) {
+                            runCatching {
+                                val bytes = Base64.decode(st.imageBase64, Base64.DEFAULT)
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                            }.getOrNull()
+                        }
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "قصة",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 280.dp).clip(RoundedCornerShape(16.dp))
+                            )
+                        }
+                    }
+                    if (st.caption.isNotBlank()) {
+                        Text(st.caption, color = colors.textPrimary, fontSize = 15.sp, textAlign = TextAlign.Center)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { viewingStory = null }) {
+                    Text("إغلاق", color = colors.accent)
+                }
             }
         )
     }
@@ -794,6 +984,14 @@ fun HomeScreen(
             title = { Text(target.peerName, color = colors.textPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = {
+                        onTogglePinChat(target.peerPhone)
+                        threadOptionsTarget = null
+                    }) {
+                        Icon(Icons.Rounded.PushPin, null, tint = WaslGold)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (target.isPinned) "إلغاء تثبيت المحادثة" else "تثبيت في أعلى المحادثات", color = colors.textPrimary)
+                    }
                     TextButton(onClick = {
                         onToggleMuteChat(target.peerPhone)
                         threadOptionsTarget = null
@@ -1032,6 +1230,15 @@ private fun TelegramChatThreadRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (thread.isPinned) {
+                        Spacer(Modifier.width(5.dp))
+                        Icon(
+                            Icons.Rounded.PushPin,
+                            contentDescription = "مثبّتة",
+                            tint = WaslGold,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
                     if (thread.isMuted) {
                         Spacer(Modifier.width(5.dp))
                         Icon(
@@ -1052,7 +1259,11 @@ private fun TelegramChatThreadRow(
             ) {
                 Text(
                     text = if (thread.isTyping) "يكتب الآن..." else thread.lastMessage,
-                    color = if (thread.isTyping) colors.accent else colors.textSecondary,
+                    color = when {
+                        thread.isTyping -> colors.accent
+                        thread.draftText.isNotBlank() -> RejectRed
+                        else -> colors.textSecondary
+                    },
                     fontSize = 13.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1310,12 +1521,14 @@ private fun NewChatByPhoneDialog(
     onDismiss: () -> Unit,
     onStartChat: (String) -> Unit,
     onStartAudioCall: (String) -> Unit,
-    onCreateRoom: (name: String, isChannel: Boolean) -> Unit
+    onCreateRoom: (name: String, isChannel: Boolean) -> Unit,
+    onJoinByCode: (String) -> Unit = {}
 ) {
     val colors = LocalWaslColors.current
-    var mode by remember { mutableStateOf(0) } // 0 = direct phone, 1 = group, 2 = channel
+    var mode by remember { mutableStateOf(0) } // 0 = direct phone, 1 = group, 2 = channel, 3 = join by code
     var targetPhone by remember { mutableStateOf("") }
     var roomName by remember { mutableStateOf("") }
+    var inviteCode by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1323,13 +1536,17 @@ private fun NewChatByPhoneDialog(
         title = { Text("جديد في وَصل", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                ) {
                     FilterChip(selected = mode == 0, onClick = { mode = 0 }, label = { Text("محادثة", fontSize = 11.sp) })
                     FilterChip(selected = mode == 1, onClick = { mode = 1 }, label = { Text("مجموعة", fontSize = 11.sp) })
                     FilterChip(selected = mode == 2, onClick = { mode = 2 }, label = { Text("قناة", fontSize = 11.sp) })
+                    FilterChip(selected = mode == 3, onClick = { mode = 3 }, label = { Text("انضمام برمز", fontSize = 11.sp) })
                 }
-                if (mode == 0) {
-                    OutlinedTextField(
+                when (mode) {
+                    0 -> OutlinedTextField(
                         value = targetPhone,
                         onValueChange = { targetPhone = it },
                         label = { Text("رقم الجوال (مع أو بدون مقدمة)") },
@@ -1338,8 +1555,15 @@ private fun NewChatByPhoneDialog(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                         modifier = Modifier.fillMaxWidth()
                     )
-                } else {
-                    OutlinedTextField(
+                    3 -> OutlinedTextField(
+                        value = inviteCode,
+                        onValueChange = { inviteCode = it.uppercase() },
+                        label = { Text("رمز دعوة المجموعة/القناة") },
+                        placeholder = { Text("مثال: A1B2C3") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    else -> OutlinedTextField(
                         value = roomName,
                         onValueChange = { roomName = it },
                         label = { Text(if (mode == 2) "اسم قناة البث" else "اسم المجموعة") },
@@ -1352,15 +1576,22 @@ private fun NewChatByPhoneDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (mode == 0) {
-                        if (targetPhone.filter { it.isDigit() }.length >= 7) onStartChat(targetPhone)
-                    } else {
-                        if (roomName.trim().isNotEmpty()) onCreateRoom(roomName.trim(), mode == 2)
+                    when (mode) {
+                        0 -> if (targetPhone.filter { it.isDigit() }.length >= 7) onStartChat(targetPhone)
+                        3 -> if (inviteCode.trim().length >= 4) onJoinByCode(inviteCode.trim())
+                        else -> if (roomName.trim().isNotEmpty()) onCreateRoom(roomName.trim(), mode == 2)
                     }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
             ) {
-                Text(if (mode == 0) "بدء المحادثة" else "إنشاء", color = Color.White)
+                Text(
+                    when (mode) {
+                        0 -> "بدء المحادثة"
+                        3 -> "انضمام"
+                        else -> "إنشاء"
+                    },
+                    color = Color.White
+                )
             }
         },
         dismissButton = {

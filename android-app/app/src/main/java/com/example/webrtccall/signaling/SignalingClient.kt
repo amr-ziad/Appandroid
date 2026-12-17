@@ -9,6 +9,7 @@ import com.example.webrtccall.model.MessageKind
 import com.example.webrtccall.model.OnlineUser
 import com.example.webrtccall.model.PollOptionItem
 import com.example.webrtccall.model.RoomMessage
+import com.example.webrtccall.model.StoryItem
 import io.socket.client.IO
 import io.socket.client.Socket
 import org.json.JSONArray
@@ -65,6 +66,9 @@ class SignalingClient(
         fun onGroupCallAnswer(roomId: String, fromUserId: String, sdp: SessionDescription) {}
         fun onGroupCallIce(roomId: String, fromUserId: String, candidate: IceCandidate) {}
         fun onGroupCallMediaState(roomId: String, userId: String, isMuted: Boolean, isCameraOn: Boolean) {}
+        fun onGroupCallRaiseHand(roomId: String, userId: String, raised: Boolean) {}
+        fun onStoriesListUpdated(stories: List<StoryItem>) {}
+        fun onStoryAdded(story: StoryItem) {}
     }
 
     private var socket: Socket? = null
@@ -303,6 +307,12 @@ class SignalingClient(
                                     for (j in 0 until membersArr.length()) add(membersArr.optString(j))
                                 }
                             }
+                            val topicsArr = obj.optJSONArray("topics")
+                            val topics = buildList {
+                                if (topicsArr != null) {
+                                    for (j in 0 until topicsArr.length()) add(topicsArr.optString(j))
+                                }
+                            }.ifEmpty { listOf("عام") }
                             add(
                                 ChatRoom(
                                     id = obj.optString("id"),
@@ -313,6 +323,10 @@ class SignalingClient(
                                     admins = admins,
                                     members = members,
                                     memberCount = obj.optInt("memberCount", members.size.coerceAtLeast(1)),
+                                    slowModeSeconds = obj.optInt("slowModeSeconds", 0),
+                                    protectContent = obj.optBoolean("protectContent", false),
+                                    inviteCode = obj.optString("inviteCode"),
+                                    topics = topics,
                                     messages = msgs
                                 )
                             )
@@ -440,6 +454,30 @@ class SignalingClient(
                         isMuted = obj.optBoolean("isMuted", false),
                         isCameraOn = obj.optBoolean("isCameraOn", false)
                     )
+                }
+
+                on("group-call-raise-hand") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    listener.onGroupCallRaiseHand(
+                        roomId = obj.optString("roomId"),
+                        userId = obj.optString("userId"),
+                        raised = obj.optBoolean("raised", false)
+                    )
+                }
+
+                on("stories-list") { args ->
+                    val arr = args.firstOrNull() as? JSONArray ?: return@on
+                    val list = buildList {
+                        for (i in 0 until arr.length()) {
+                            arr.optJSONObject(i)?.let { add(parseStory(it)) }
+                        }
+                    }
+                    listener.onStoriesListUpdated(list)
+                }
+
+                on("story-added") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    listener.onStoryAdded(parseStory(obj))
                 }
 
                 connect()
@@ -691,6 +729,42 @@ class SignalingClient(
         })
     }
 
+    fun sendUpdateRoomSettings(roomId: String, slowModeSeconds: Int, protectContent: Boolean) {
+        socket?.emit("update-room-settings", JSONObject().apply {
+            put("roomId", roomId)
+            put("slowModeSeconds", slowModeSeconds)
+            put("protectContent", protectContent)
+        })
+    }
+
+    fun sendAddRoomTopic(roomId: String, topicName: String) {
+        socket?.emit("add-room-topic", JSONObject().apply {
+            put("roomId", roomId)
+            put("topicName", topicName)
+        })
+    }
+
+    fun sendJoinRoomByCode(inviteCode: String) {
+        socket?.emit("join-room-by-code", JSONObject().apply {
+            put("inviteCode", inviteCode)
+        })
+    }
+
+    fun sendPublishStory(id: String, caption: String, imageBase64: String?) {
+        socket?.emit("publish-story", JSONObject().apply {
+            put("id", id)
+            put("caption", caption)
+            if (!imageBase64.isNullOrBlank()) put("imageBase64", imageBase64)
+        })
+    }
+
+    fun sendGroupCallRaiseHand(roomId: String, raised: Boolean) {
+        socket?.emit("group-call-raise-hand", JSONObject().apply {
+            put("roomId", roomId)
+            put("raised", raised)
+        })
+    }
+
     fun sendRoomMessage(
         roomId: String,
         id: String,
@@ -698,18 +772,22 @@ class SignalingClient(
         kind: String = "text",
         mediaData: String? = null,
         fileName: String? = null,
+        topicName: String = "عام",
         pollQuestion: String? = null,
-        pollOptions: List<String>? = null
+        pollOptions: List<String>? = null,
+        quizCorrectIndex: Int = -1
     ) {
         socket?.emit("send-room-message", JSONObject().apply {
             put("roomId", roomId)
             put("id", id)
             put("text", text)
             put("kind", kind)
+            put("topicName", topicName)
             if (!mediaData.isNullOrBlank()) put("mediaData", mediaData)
             if (!fileName.isNullOrBlank()) put("fileName", fileName)
             if (!pollQuestion.isNullOrBlank()) put("pollQuestion", pollQuestion)
             if (!pollOptions.isNullOrEmpty()) put("pollOptions", JSONArray(pollOptions))
+            if (quizCorrectIndex >= 0) put("quizCorrectIndex", quizCorrectIndex)
         })
     }
 
@@ -777,9 +855,21 @@ class SignalingClient(
         kind = MessageKind.fromRaw(obj.optString("kind", "text")),
         mediaData = obj.optString("mediaData").takeIf { it.isNotBlank() && it != "null" },
         fileName = obj.optString("fileName").takeIf { it.isNotBlank() && it != "null" },
+        topicName = obj.optString("topicName", "عام").ifBlank { "عام" },
         pollQuestion = obj.optString("pollQuestion").takeIf { it.isNotBlank() && it != "null" },
+        quizCorrectIndex = obj.optInt("quizCorrectIndex", -1),
         pollOptions = parsePollOptions(obj.optJSONArray("pollOptions")),
         timestampMillis = obj.optLong("timestamp", System.currentTimeMillis())
+    )
+
+    private fun parseStory(obj: JSONObject): StoryItem = StoryItem(
+        id = obj.optString("id"),
+        userId = obj.optString("userId"),
+        userName = obj.optString("userName"),
+        caption = obj.optString("caption"),
+        imageBase64 = obj.optString("imageBase64").takeIf { it.isNotBlank() && it != "null" },
+        createdAtMillis = obj.optLong("createdAt", System.currentTimeMillis()),
+        expiresAtMillis = obj.optLong("expiresAt", System.currentTimeMillis() + 86_400_000L)
     )
 
     private fun parsePollOptions(arr: JSONArray?): List<PollOptionItem> {
