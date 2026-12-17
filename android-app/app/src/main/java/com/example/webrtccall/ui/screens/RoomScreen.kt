@@ -47,21 +47,22 @@ import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.Poll
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Switch
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
@@ -87,7 +88,10 @@ import androidx.compose.ui.unit.sp
 import com.example.webrtccall.model.CallType
 import com.example.webrtccall.model.ChatRoom
 import com.example.webrtccall.model.MessageKind
+import com.example.webrtccall.model.OnlineUser
 import com.example.webrtccall.model.RoomMessage
+import com.example.webrtccall.data.CallStorage
+import com.example.webrtccall.ui.components.WaslAvatar
 import com.example.webrtccall.ui.theme.AcceptGreen
 import com.example.webrtccall.ui.theme.LocalWaslColors
 import com.example.webrtccall.ui.theme.RejectRed
@@ -97,6 +101,7 @@ import com.example.webrtccall.ui.theme.WaslGold
 fun RoomScreen(
     room: ChatRoom,
     myPhone: String,
+    availableContacts: List<OnlineUser> = emptyList(),
     onBack: () -> Unit,
     onSendMessage: (String) -> Unit,
     onSendTopicMessage: (text: String, topicName: String) -> Unit = { t, _ -> onSendMessage(t) },
@@ -106,6 +111,8 @@ fun RoomScreen(
     onCreateQuizPoll: (question: String, options: List<String>, correctIndex: Int) -> Unit = { q, o, _ -> onCreatePoll(q, o) },
     onVotePoll: (messageId: String, optionIndex: Int) -> Unit,
     onAddMember: (phone: String) -> Unit = {},
+    onAddMembers: (phones: List<String>) -> Unit = { list -> list.forEach { onAddMember(it) } },
+    onShareInviteCode: (roomName: String, inviteCode: String) -> Unit = { _, _ -> },
     onRemoveMember: (phone: String) -> Unit = {},
     onToggleAdmin: (phone: String) -> Unit = {},
     onUpdateRoomInfo: (name: String, description: String) -> Unit = { _, _ -> },
@@ -127,6 +134,7 @@ fun RoomScreen(
     var draft by remember { mutableStateOf("") }
     var activeTopic by remember(room.id) { mutableStateOf("عام") }
     var showPollDialog by remember { mutableStateOf(false) }
+    var showAddMembersDialog by remember { mutableStateOf(false) }
     var showManageDialog by remember { mutableStateOf(false) }
     var showAttachDialog by remember { mutableStateOf(false) }
     var showAuditLogDialog by remember { mutableStateOf(false) }
@@ -207,8 +215,13 @@ fun RoomScreen(
                         Icon(Icons.Rounded.Poll, contentDescription = "استطلاع رأي", tint = WaslGold)
                     }
                 }
+                if (isAdmin) {
+                    IconButton(onClick = { showAddMembersDialog = true }) {
+                        Icon(Icons.Rounded.GroupAdd, contentDescription = "إضافة أعضاء", tint = AcceptGreen)
+                    }
+                }
                 IconButton(onClick = { showManageDialog = true }) {
-                    Icon(Icons.Rounded.GroupAdd, contentDescription = "إدارة المجموعة", tint = colors.textPrimary)
+                    Icon(Icons.Rounded.AdminPanelSettings, contentDescription = "إدارة المجموعة", tint = colors.textPrimary)
                 }
             }
         }
@@ -260,6 +273,57 @@ fun RoomScreen(
                     if (isAdmin) {
                         IconButton(onClick = { onPinRoomMessage(null) }, modifier = Modifier.size(26.dp)) {
                             Icon(Icons.Rounded.Close, contentDescription = "إلغاء التثبيت", tint = colors.textSecondary, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Welcome Card for New Group/Channel with only Creator — Quick Add Friends / Phone / Invite
+        if (isAdmin && room.memberCount <= 1) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = colors.surface,
+                shadowElevation = 2.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = if (room.isChannel) "🎉 تم إنشاء القناة — اختر من تضيفه" else "🎉 تم إنشاء المجموعة — أضف من تختارهم",
+                        color = colors.textPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp
+                    )
+                    Text(
+                        text = "لم تتم إضافة أي شخص تلقائيًا. يمكنك الآن اختيار أصدقائك من وَصل أو إضافة رقم جوال أو مشاركة كود الدعوة.",
+                        color = colors.textSecondary,
+                        fontSize = 12.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { showAddMembersDialog = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.GroupAdd, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("إضافة أعضاء", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        if (room.inviteCode.isNotBlank()) {
+                            Button(
+                                onClick = { onShareInviteCode(room.name, room.inviteCode) },
+                                colors = ButtonDefaults.buttonColors(containerColor = WaslGold.copy(alpha = 0.22f)),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.Share, null, tint = WaslGold, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("مشاركة الدعوة", color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
@@ -395,6 +459,233 @@ fun RoomScreen(
     }
 
     // Room Members, Admins, Topics, Slow Mode, Protect Content & Invite Code Dialog
+    if (showAddMembersDialog) {
+        var mode by remember { mutableStateOf(0) } // 0 = أصدقاء وَصل, 1 = رقم جوال, 2 = دعوة
+        var searchQuery by remember { mutableStateOf("") }
+        var selectedPhones by remember { mutableStateOf<Set<String>>(emptySet()) }
+        var manualPhone by remember { mutableStateOf("") }
+
+        val candidates = remember(availableContacts, room.members, searchQuery) {
+            val q = searchQuery.trim()
+            availableContacts.filter { c ->
+                val alreadyMember = room.members.any { CallStorage.phonesMatch(it, c.userId) } ||
+                    CallStorage.phonesMatch(myPhone, c.userId)
+                !alreadyMember && (q.isEmpty() || c.name.contains(q, ignoreCase = true) || c.userId.contains(q, ignoreCase = true))
+            }
+        }
+
+        AlertDialog(
+            onDismissRequest = { showAddMembersDialog = false },
+            containerColor = colors.surface,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.GroupAdd, null, tint = AcceptGreen, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (room.isChannel) "إضافة مشتركين للقناة" else "إضافة أعضاء للمجموعة",
+                        color = colors.textPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp
+                    )
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(
+                            selected = mode == 0,
+                            onClick = { mode = 0 },
+                            label = { Text("أصدقاء وَصل (${candidates.size})", fontSize = 11.sp) }
+                        )
+                        FilterChip(
+                            selected = mode == 1,
+                            onClick = { mode = 1 },
+                            label = { Text("إضافة رقم", fontSize = 11.sp) }
+                        )
+                        FilterChip(
+                            selected = mode == 2,
+                            onClick = { mode = 2 },
+                            label = { Text("دعوة بكود", fontSize = 11.sp) }
+                        )
+                    }
+
+                    when (mode) {
+                        0 -> {
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                placeholder = { Text("ابحث في أصدقائك على وَصل...", fontSize = 12.sp) },
+                                leadingIcon = { Icon(Icons.Rounded.Search, null, modifier = Modifier.size(18.dp)) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (candidates.isEmpty()) {
+                                Surface(shape = RoundedCornerShape(12.dp), color = colors.bg, modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        text = "لا يوجد أصدقاء إضافيون متاحون حاليًا — يمكنك استخدام تبويب «إضافة رقم» أو «دعوة بكود».",
+                                        color = colors.textSecondary,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.padding(12.dp)
+                                    )
+                                }
+                            } else {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 260.dp)
+                                        .verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    candidates.forEach { friend ->
+                                        val isChecked = friend.userId in selectedPhones
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = if (isChecked) colors.primary.copy(alpha = 0.14f) else colors.bg,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable {
+                                                    selectedPhones = if (isChecked) selectedPhones - friend.userId else selectedPhones + friend.userId
+                                                }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Checkbox(
+                                                    checked = isChecked,
+                                                    onCheckedChange = { checked ->
+                                                        selectedPhones = if (checked) selectedPhones + friend.userId else selectedPhones - friend.userId
+                                                    }
+                                                )
+                                                Spacer(Modifier.width(4.dp))
+                                                WaslAvatar(
+                                                    seed = friend.userId,
+                                                    name = friend.name,
+                                                    size = 36.dp,
+                                                    avatarRef = friend.avatarBase64,
+                                                    isOnline = friend.isOnline,
+                                                    borderBg = colors.bg
+                                                )
+                                                Spacer(Modifier.width(10.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(friend.name, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Text(
+                                                        text = if (friend.isOnline) "متصل الآن • ${friend.userId}" else friend.userId,
+                                                        color = if (friend.isOnline) AcceptGreen else colors.textSecondary,
+                                                        fontSize = 11.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        1 -> {
+                            Text(
+                                "أدخل رقم الجوال لإضافته مباشرة إلى «${room.name}»:",
+                                color = colors.textSecondary,
+                                fontSize = 12.sp
+                            )
+                            OutlinedTextField(
+                                value = manualPhone,
+                                onValueChange = { manualPhone = it },
+                                label = { Text("رقم الجوال (مع أو بدون مقدمة)") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        else -> {
+                            Surface(shape = RoundedCornerShape(14.dp), color = colors.bg, modifier = Modifier.fillMaxWidth()) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text("رمز الدعوة للانضمام المباشر", color = colors.textSecondary, fontSize = 12.sp)
+                                    Text(
+                                        text = room.inviteCode.ifBlank { "غير متوفر" },
+                                        color = WaslGold,
+                                        fontSize = 22.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            onClick = {
+                                                if (room.inviteCode.isNotBlank()) {
+                                                    clipboard.setText(AnnotatedString(room.inviteCode))
+                                                }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = colors.card)
+                                        ) {
+                                            Text("نسخ الرمز", color = colors.accent, fontSize = 12.sp)
+                                        }
+                                        Button(
+                                            onClick = {
+                                                if (room.inviteCode.isNotBlank()) {
+                                                    onShareInviteCode(room.name, room.inviteCode)
+                                                }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                                        ) {
+                                            Icon(Icons.Rounded.Share, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("مشاركة الدعوة", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                when (mode) {
+                    0 -> Button(
+                        onClick = {
+                            if (selectedPhones.isNotEmpty()) {
+                                onAddMembers(selectedPhones.toList())
+                                showAddMembersDialog = false
+                            }
+                        },
+                        enabled = selectedPhones.isNotEmpty(),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                    ) {
+                        Text("إضافة (${selectedPhones.size})", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                    1 -> Button(
+                        onClick = {
+                            if (manualPhone.trim().length >= 7) {
+                                onAddMember(manualPhone.trim())
+                                showAddMembersDialog = false
+                            }
+                        },
+                        enabled = manualPhone.trim().length >= 7,
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                    ) {
+                        Text("إضافة الرقم", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                    else -> TextButton(onClick = { showAddMembersDialog = false }) {
+                        Text("تم", color = colors.accent, fontWeight = FontWeight.Bold)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddMembersDialog = false }) {
+                    Text("إغلاق", color = colors.textSecondary)
+                }
+            }
+        )
+    }
+
     if (showManageDialog) {
         var nameDraft by remember(room.name) { mutableStateOf(room.name) }
         var descDraft by remember(room.description) { mutableStateOf(room.description) }

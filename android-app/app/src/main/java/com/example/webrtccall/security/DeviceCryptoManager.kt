@@ -13,6 +13,7 @@ import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.PublicKey
 import java.security.SecureRandom
+import java.security.Signature
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
@@ -92,6 +93,69 @@ class DeviceCryptoManager(context: Context) {
         }.getOrDefault(storedBytes)
     }
 
+    fun encryptLocalString(plain: String): String {
+        if (plain.isEmpty() || plain.startsWith(LOCAL_STR_PREFIX)) return plain
+        val enc = encryptLocalBytes(plain.toByteArray(StandardCharsets.UTF_8))
+        return if (enc.isNotEmpty() && enc[0] == LOCAL_ENC_MAGIC) {
+            LOCAL_STR_PREFIX + Base64.encodeToString(enc, Base64.NO_WRAP)
+        } else {
+            plain
+        }
+    }
+
+    fun decryptLocalString(stored: String): String {
+        if (!stored.startsWith(LOCAL_STR_PREFIX)) return stored
+        return runCatching {
+            val raw = Base64.decode(stored.removePrefix(LOCAL_STR_PREFIX), Base64.NO_WRAP)
+            String(decryptLocalBytes(raw), StandardCharsets.UTF_8)
+        }.getOrDefault(stored)
+    }
+
+    /**
+     * Signs a server-issued authentication challenge nonce using SHA256withECDSA
+     * with this device's hardware-wrapped EC P-256 identity private key.
+     * Proves cryptographic ownership of the account without SMS/OTP.
+     */
+    fun signAuthChallenge(nonce: String): String? {
+        if (nonce.isBlank()) return null
+        val priv = cachedPrivateKey ?: run {
+            ensureDeviceKeyPair()
+            cachedPrivateKey
+        } ?: return null
+        return runCatching {
+            val sig = Signature.getInstance("SHA256withECDSA")
+            sig.initSign(priv, secureRandom)
+            sig.update(nonce.toByteArray(StandardCharsets.UTF_8))
+            Base64.encodeToString(sig.sign(), Base64.NO_WRAP)
+        }.onFailure {
+            Log.e(TAG, "ECDSA challenge signing failed", it)
+        }.getOrNull()
+    }
+
+    /**
+     * Returns (or creates) this account's Zero-Knowledge Recovery Key (WASL-XXXX-XXXX-XXXX).
+     * Only its SHA-256 hash is ever shared with the server so the user can recover
+     * their phone number on a new device if their old phone is lost.
+     */
+    fun getOrCreateRecoveryKey(): String {
+        val wrapped = prefs.getString(KEY_RECOVERY_WRAPPED, null)
+        if (!wrapped.isNullOrBlank()) {
+            val dec = decryptLocalString(wrapped)
+            if (dec.startsWith("WASL-")) return dec
+        }
+        return regenerateRecoveryKey()
+    }
+
+    fun regenerateRecoveryKey(): String {
+        val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        fun block() = (1..4).map { alphabet[secureRandom.nextInt(alphabet.length)] }.joinToString("")
+        val key = "WASL-${block()}-${block()}-${block()}"
+        prefs.edit().putString(KEY_RECOVERY_WRAPPED, encryptLocalString(key)).apply()
+        return key
+    }
+
+    fun getRecoveryKeyHash(): String = hashRecoveryKey(getOrCreateRecoveryKey())
+
     @Synchronized
     fun ensureDeviceKeyPair() {
         val existingWrappedPriv = prefs.getString(KEY_PRIVATE_WRAPPED, null)
@@ -163,25 +227,32 @@ class DeviceCryptoManager(context: Context) {
     }
 
     /**
-     * Encrypts plaintext using E2EE V2 (per-message random 16-byte HKDF salt + 12-byte GCM IV).
+     * Encrypts plaintext using E2EE V3 (True Per-Message Ephemeral ECDH P-256 Forward Secrecy
+     * + random 16-byte HKDF salt + 12-byte AES-256-GCM IV).
      */
     fun encryptWithPublicKey(peerPublicKeyBase64: String, plainText: String): String? {
         return runCatching {
+            val kpg = KeyPairGenerator.getInstance("EC")
+            kpg.initialize(ECGenParameterSpec("secp256r1"), secureRandom)
+            val ephemeralPair = kpg.generateKeyPair()
+
             val salt = ByteArray(16).also { secureRandom.nextBytes(it) }
-            val sharedKey = deriveSharedAesKey(peerPublicKeyBase64, salt) ?: return null
+            val sharedKey = deriveSharedAesKeyWithPrivate(ephemeralPair.private, peerPublicKeyBase64, salt) ?: return null
             val iv = ByteArray(12).also { secureRandom.nextBytes(it) }
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, sharedKey, GCMParameterSpec(128, iv))
             val cipherBytes = cipher.doFinal(plainText.toByteArray(StandardCharsets.UTF_8))
-            val combined = salt + iv + cipherBytes
-            E2EE_V2_PREFIX + Base64.encodeToString(combined, Base64.NO_WRAP)
+            val ephPubB64 = Base64.encodeToString(ephemeralPair.public.encoded, Base64.NO_WRAP)
+            val combined = Base64.encodeToString(salt + iv + cipherBytes, Base64.NO_WRAP)
+            "$E2EE_V3_PREFIX$ephPubB64:$combined"
         }.onFailure {
-            Log.e(TAG, "E2EE V2 encryption failed", it)
+            Log.e(TAG, "E2EE V3 encryption failed", it)
         }.getOrNull()
     }
 
     /**
-     * Strictly decrypts V2/V1 E2EE messages and flags any unencrypted payloads explicitly.
+     * Strictly decrypts V3 (Ephemeral Forward Secrecy), V2, and V1 E2EE messages
+     * and flags any unencrypted payloads explicitly.
      */
     fun decryptFromPeer(peerPhone: String, payload: String, senderPublicKeyBase64: String? = null): String {
         if (!senderPublicKeyBase64.isNullOrBlank()) {
@@ -191,6 +262,24 @@ class DeviceCryptoManager(context: Context) {
             ?: getPeerPublicKey(peerPhone)
 
         return when {
+            payload.startsWith(E2EE_V3_PREFIX) -> {
+                runCatching {
+                    val body = payload.removePrefix(E2EE_V3_PREFIX)
+                    val sep = body.indexOf(':')
+                    if (sep <= 0) return "🔒 حزمة مشفّرة V3 غير صالحة"
+                    val ephPubB64 = body.substring(0, sep)
+                    val raw = Base64.decode(body.substring(sep + 1), Base64.NO_WRAP)
+                    if (raw.size <= 28) return "🔒 حزمة مشفّرة غير صالحة"
+                    val salt = raw.copyOfRange(0, 16)
+                    val iv = raw.copyOfRange(16, 28)
+                    val cipherBytes = raw.copyOfRange(28, raw.size)
+                    val sharedKey = deriveSharedAesKey(ephPubB64, salt)
+                        ?: return "🔒 تعذّر اشتقاق مفتاح التشفير"
+                    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                    cipher.init(Cipher.DECRYPT_MODE, sharedKey, GCMParameterSpec(128, iv))
+                    String(cipher.doFinal(cipherBytes), StandardCharsets.UTF_8)
+                }.getOrDefault("🔒 فشل التحقق من التشفير (رسالة تالفة أو تغيّر المفتاح)")
+            }
             payload.startsWith(E2EE_V2_PREFIX) -> {
                 if (peerPubB64 == null) return "🔒 رسالة مشفّرة (بانتظار مفتاح الجهاز)"
                 runCatching {
@@ -311,6 +400,14 @@ class DeviceCryptoManager(context: Context) {
 
     private fun deriveSharedAesKey(peerPublicKeyBase64: String, salt: ByteArray): SecretKey? {
         val privKey = cachedPrivateKey ?: return null
+        return deriveSharedAesKeyWithPrivate(privKey, peerPublicKeyBase64, salt)
+    }
+
+    private fun deriveSharedAesKeyWithPrivate(
+        privKey: PrivateKey,
+        peerPublicKeyBase64: String,
+        salt: ByteArray
+    ): SecretKey? {
         val peerPubKey = decodePublicKey(peerPublicKeyBase64) ?: return null
 
         val ka = KeyAgreement.getInstance("ECDH")
@@ -350,11 +447,21 @@ class DeviceCryptoManager(context: Context) {
         private const val KEY_PIN_SALT = "pin_salt"
         private const val KEY_PIN_FAILS = "pin_fails"
         private const val KEY_PIN_LOCKOUT_UNTIL = "pin_lockout_until"
+        private const val KEY_RECOVERY_WRAPPED = "recovery_key_wrapped"
         private const val PBKDF2_ITERATIONS = 100_000
         private const val MAX_PIN_ATTEMPTS = 5
         private const val PIN_LOCKOUT_MS = 30_000L
         private val LEGACY_V1_SALT = "WASL-HKDF-SALT-V1".toByteArray(StandardCharsets.UTF_8)
+        const val LOCAL_STR_PREFIX = "WASL_LOC1:"
         const val E2EE_V1_PREFIX = "WASL_E2EE_V1:"
         const val E2EE_V2_PREFIX = "WASL_E2EE_V2:"
+        const val E2EE_V3_PREFIX = "WASL_E2EE_V3:"
+
+        fun hashRecoveryKey(rawKey: String): String {
+            val normalized = rawKey.trim().uppercase().replace(" ", "")
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(normalized.toByteArray(StandardCharsets.UTF_8))
+            return digest.joinToString("") { "%02x".format(it) }
+        }
     }
 }

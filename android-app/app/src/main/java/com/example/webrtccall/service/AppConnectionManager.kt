@@ -224,6 +224,31 @@ object AppConnectionManager {
     private val _stories = MutableStateFlow<List<StoryItem>>(emptyList())
     val stories: StateFlow<List<StoryItem>> = _stories.asStateFlow()
 
+    private val _pendingDeviceLoginRequest = MutableStateFlow<com.example.webrtccall.model.DeviceLoginRequest?>(null)
+    val pendingDeviceLoginRequest: StateFlow<com.example.webrtccall.model.DeviceLoginRequest?> = _pendingDeviceLoginRequest.asStateFlow()
+
+    private val _authSecurityNotice = MutableStateFlow<String?>(null)
+    val authSecurityNotice: StateFlow<String?> = _authSecurityNotice.asStateFlow()
+
+    private val _identityKeyChangedPeers = MutableStateFlow<Set<String>>(emptySet())
+    val identityKeyChangedPeers: StateFlow<Set<String>> = _identityKeyChangedPeers.asStateFlow()
+
+    @Volatile
+    private var pendingRecoveryKeyForNextConnect: String? = null
+
+    fun setPendingRecoveryKey(key: String?) {
+        pendingRecoveryKeyForNextConnect = key?.trim()?.takeIf { it.isNotBlank() }
+    }
+
+    fun dismissIdentityKeyChanged(peerPhone: String) {
+        val norm = CallStorage.normalizePhone(peerPhone)
+        _identityKeyChangedPeers.update { it - norm }
+    }
+
+    fun clearAuthSecurityNotice() {
+        _authSecurityNotice.value = null
+    }
+
     @Volatile
     var onUsernameLookupCallback: ((found: Boolean, user: OnlineUser?, username: String) -> Unit)? = null
 
@@ -308,6 +333,10 @@ object AppConnectionManager {
                             val hashes = knownPhones.mapNotNull { CallStorage.hashPhoneCoreSha256(it) }.distinct()
                             signalingClient?.sendSyncContacts(emptyList(), hashes)
                         }
+                        val favs = storage.getFavoriteContacts().toList()
+                        if (favs.isNotEmpty()) {
+                            signalingClient?.sendSyncFavorites(favs)
+                        }
                         flushPendingOutgoingQueue(ctx)
                     } else {
                         pingJob?.cancel()
@@ -340,6 +369,7 @@ object AppConnectionManager {
                             if (!u.publicKey.isNullOrBlank()) {
                                 val changed = crypto.savePeerPublicKey(norm, u.publicKey)
                                 if (changed) {
+                                    _identityKeyChangedPeers.update { it + norm }
                                     insertKeyChangedWarning(storage, norm, u.name)
                                 }
                             }
@@ -360,6 +390,7 @@ object AppConnectionManager {
                     if (!user.publicKey.isNullOrBlank()) {
                         val changed = crypto.savePeerPublicKey(norm, user.publicKey)
                         if (changed) {
+                            _identityKeyChangedPeers.update { it + norm }
                             insertKeyChangedWarning(storage, norm, user.name)
                         }
                     }
@@ -372,6 +403,10 @@ object AppConnectionManager {
                             compareByDescending<OnlineUser> { it.isOnline }
                                 .thenByDescending { it.lastSeenMillis }
                         )
+                    }
+                    // Auto-retry queued offline E2EE messages the instant this peer comes online!
+                    if (user.isOnline) {
+                        flushPendingOutgoingQueue(ctx)
                     }
                 }
 
@@ -670,14 +705,34 @@ object AppConnectionManager {
                     storage.markOutgoingReadByPeer(fromUserId)
                     _messagesVersion.update { it + 1 }
                 }
+                override fun onAuthError(reason: String) {
+                    _authSecurityNotice.value = "🛡️ $reason"
+                }
+
+                override fun onAuthPendingApproval(requestId: String, message: String) {
+                    _authSecurityNotice.value = "⏳ $message"
+                }
+
+                override fun onDeviceLoginRequest(request: com.example.webrtccall.model.DeviceLoginRequest) {
+                    _pendingDeviceLoginRequest.value = request
+                }
+
+                override fun onSessionTransferred(reason: String) {
+                    _authSecurityNotice.value = "🔐 $reason"
+                }
             }
         )
+        val recKey = pendingRecoveryKeyForNextConnect
+        pendingRecoveryKeyForNextConnect = null
         signalingClient?.connect(
             userId = phone,
             userName = name,
             fcmToken = storage.getFcmToken(),
             authToken = authToken,
-            publicKey = crypto.getDevicePublicKeyBase64()
+            publicKey = crypto.getDevicePublicKeyBase64(),
+            recoveryKey = recKey,
+            recoveryKeyHash = crypto.getRecoveryKeyHash(),
+            signChallenge = { nonce -> crypto.signAuthChallenge(nonce) }
         )
     }
 
@@ -866,8 +921,36 @@ object AppConnectionManager {
         signalingClient?.sendJoinRoomByCode(inviteCode)
     }
 
-    fun sendPublishStory(id: String, caption: String, imageBase64: String?) {
-        signalingClient?.sendPublishStory(id, caption, imageBase64)
+    fun sendPublishStory(
+        id: String,
+        caption: String,
+        imageBase64: String?,
+        bgColorIndex: Int = 0,
+        privacy: String = "contacts",
+        durationHours: Int = 24
+    ) {
+        signalingClient?.sendPublishStory(id, caption, imageBase64, bgColorIndex, privacy, durationHours)
+    }
+
+    fun sendViewStory(storyId: String, ownerId: String) {
+        signalingClient?.sendViewStory(storyId, ownerId)
+    }
+
+    fun sendDeleteStory(storyId: String) {
+        signalingClient?.sendDeleteStory(storyId)
+    }
+
+    fun sendRespondDeviceApproval(requestId: String, approved: Boolean) {
+        _pendingDeviceLoginRequest.value = null
+        signalingClient?.sendRespondDeviceApproval(requestId, approved)
+    }
+
+    fun sendUpdateRecoveryHash(hash: String) {
+        signalingClient?.sendUpdateRecoveryHash(hash)
+    }
+
+    fun sendSyncFavorites(phones: List<String>) {
+        signalingClient?.sendSyncFavorites(phones)
     }
 
     fun sendRoomMessage(

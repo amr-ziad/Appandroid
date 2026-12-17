@@ -75,6 +75,10 @@ class SignalingClient(
         fun onGroupCallStageMode(roomId: String, enabled: Boolean) {}
         fun onStoriesListUpdated(stories: List<StoryItem>) {}
         fun onStoryAdded(story: StoryItem) {}
+        fun onAuthError(reason: String) {}
+        fun onAuthPendingApproval(requestId: String, message: String) {}
+        fun onDeviceLoginRequest(request: com.example.webrtccall.model.DeviceLoginRequest) {}
+        fun onSessionTransferred(reason: String) {}
     }
 
     private var socket: Socket? = null
@@ -84,7 +88,10 @@ class SignalingClient(
         userName: String,
         fcmToken: String? = null,
         authToken: String? = null,
-        publicKey: String? = null
+        publicKey: String? = null,
+        recoveryKey: String? = null,
+        recoveryKeyHash: String? = null,
+        signChallenge: (String) -> String? = { null }
     ) {
         disconnect()
         try {
@@ -99,15 +106,57 @@ class SignalingClient(
 
             socket = IO.socket(serverUrl, options).apply {
                 on(Socket.EVENT_CONNECT) {
-                    Log.d(TAG, "Socket connected to $serverUrl")
+                    Log.d(TAG, "Socket connected to $serverUrl — requesting ECDSA auth challenge")
                     listener.onConnectionChanged(true)
+                    emit("request-auth-challenge", JSONObject().apply {
+                        put("userId", userId)
+                    })
+                }
+
+                on("auth-challenge") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    val nonce = obj.optString("nonce")
+                    val signature = if (nonce.isNotBlank()) signChallenge(nonce) else null
                     val payload = JSONObject().apply {
                         put("userId", userId)
                         put("name", userName)
                         if (!fcmToken.isNullOrBlank()) put("fcmToken", fcmToken)
                         if (!publicKey.isNullOrBlank()) put("publicKey", publicKey)
+                        if (!signature.isNullOrBlank()) put("challengeSignature", signature)
+                        if (!recoveryKey.isNullOrBlank()) put("recoveryKey", recoveryKey)
+                        if (!recoveryKeyHash.isNullOrBlank()) put("recoveryKeyHash", recoveryKeyHash)
                     }
                     emit("register", payload)
+                }
+
+                on("auth-error") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    listener.onAuthError(obj.optString("reason", "تعذّر التحقق من هوية الجهاز"))
+                }
+
+                on("auth-pending-approval") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    listener.onAuthPendingApproval(
+                        obj.optString("requestId"),
+                        obj.optString("message", "بانتظار موافقة جهازك الأصلي...")
+                    )
+                }
+
+                on("device-login-request") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    listener.onDeviceLoginRequest(
+                        com.example.webrtccall.model.DeviceLoginRequest(
+                            requestId = obj.optString("requestId"),
+                            userId = obj.optString("userId"),
+                            deviceLabel = obj.optString("deviceLabel", "جهاز جديد يحاول الدخول برقمك"),
+                            timestampMillis = obj.optLong("timestamp", System.currentTimeMillis())
+                        )
+                    )
+                }
+
+                on("session-transferred") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    listener.onSessionTransferred(obj.optString("reason", "تم نقل الجلسة إلى جهاز آخر"))
                 }
 
                 on(Socket.EVENT_DISCONNECT) {
@@ -830,11 +879,53 @@ class SignalingClient(
         })
     }
 
-    fun sendPublishStory(id: String, caption: String, imageBase64: String?) {
+    fun sendPublishStory(
+        id: String,
+        caption: String,
+        imageBase64: String?,
+        bgColorIndex: Int = 0,
+        privacy: String = "contacts",
+        durationHours: Int = 24
+    ) {
         socket?.emit("publish-story", JSONObject().apply {
             put("id", id)
             put("caption", caption)
+            put("bgColorIndex", bgColorIndex)
+            put("privacy", privacy)
+            put("durationHours", durationHours)
             if (!imageBase64.isNullOrBlank()) put("imageBase64", imageBase64)
+        })
+    }
+
+    fun sendViewStory(storyId: String, ownerId: String) {
+        socket?.emit("view-story", JSONObject().apply {
+            put("storyId", storyId)
+            put("ownerId", ownerId)
+        })
+    }
+
+    fun sendDeleteStory(storyId: String) {
+        socket?.emit("delete-story", JSONObject().apply {
+            put("storyId", storyId)
+        })
+    }
+
+    fun sendRespondDeviceApproval(requestId: String, approved: Boolean) {
+        socket?.emit("respond-device-approval", JSONObject().apply {
+            put("requestId", requestId)
+            put("approved", approved)
+        })
+    }
+
+    fun sendUpdateRecoveryHash(recoveryKeyHash: String) {
+        socket?.emit("update-recovery-hash", JSONObject().apply {
+            put("recoveryKeyHash", recoveryKeyHash)
+        })
+    }
+
+    fun sendSyncFavorites(phones: List<String>) {
+        socket?.emit("sync-favorites", JSONObject().apply {
+            put("phones", JSONArray(phones))
         })
     }
 
@@ -1068,6 +1159,10 @@ class SignalingClient(
         userName = obj.optString("userName"),
         caption = obj.optString("caption"),
         imageBase64 = obj.optString("imageBase64").takeIf { it.isNotBlank() && it != "null" },
+        bgColorIndex = obj.optInt("bgColorIndex", 0),
+        privacy = obj.optString("privacy", "contacts"),
+        durationHours = obj.optInt("durationHours", 24),
+        viewersCount = obj.optInt("viewersCount", 0),
         createdAtMillis = obj.optLong("createdAt", System.currentTimeMillis()),
         expiresAtMillis = obj.optLong("expiresAt", System.currentTimeMillis() + 86_400_000L)
     )

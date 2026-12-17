@@ -81,7 +81,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -133,6 +136,8 @@ fun TelegramFullSettingsScreen(
     onAddPrivacyException: (phone: String, allow: Boolean) -> Unit = { _, _ -> },
     onRemovePrivacyException: (phone: String, allow: Boolean) -> Unit = { _, _ -> },
     onRequestBatteryExemption: () -> Unit = {},
+    onRegenerateRecoveryKey: () -> Unit = {},
+    onQuickLockApp: () -> Unit = {},
     onPreviewVoiceUi: () -> Unit,
     onLogout: () -> Unit
 ) {
@@ -155,6 +160,8 @@ fun TelegramFullSettingsScreen(
     var showAccountsDialog by remember { mutableStateOf(false) }
     var showQrDialog by remember { mutableStateOf(false) }
     var showAdvancedDialog by remember { mutableStateOf(false) }
+    var showRecoveryKeyDialog by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
     var pinDraft by remember { mutableStateOf("") }
 
     Column(
@@ -266,6 +273,7 @@ fun TelegramFullSettingsScreen(
                         color = Color.White.copy(alpha = 0.14f),
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
+                            .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(50))
                             .clickable { showPhotoGalleryDialog = true }
                     ) {
                         Row(
@@ -273,8 +281,8 @@ fun TelegramFullSettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(Icons.Rounded.AddAPhoto, null, tint = Color.White, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("صوري (${state.profilePhotos.size})", color = Color.White, fontSize = 12.sp)
+                            Spacer(Modifier.width(5.dp))
+                            Text("صوري (${state.profilePhotos.size})", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                         }
                     }
                     Surface(
@@ -282,6 +290,7 @@ fun TelegramFullSettingsScreen(
                         color = Color.White.copy(alpha = 0.14f),
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
+                            .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(50))
                             .clickable { showEditProfileDialog = true }
                     ) {
                         Row(
@@ -289,8 +298,25 @@ fun TelegramFullSettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(Icons.Rounded.Edit, null, tint = Color.White, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("تعديل الملف", color = Color.White, fontSize = 12.sp)
+                            Spacer(Modifier.width(5.dp))
+                            Text("تعديل", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = WaslGold.copy(alpha = 0.22f),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .border(1.dp, WaslGold.copy(alpha = 0.5f), RoundedCornerShape(50))
+                            .clickable(onClick = onQuickLockApp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.Lock, null, tint = WaslGold, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("قفل الآن", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -387,6 +413,14 @@ fun TelegramFullSettingsScreen(
                         showPinDialog = true
                     }
                 }
+            )
+            HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
+            TelegramSettingsRow(
+                icon = Icons.Rounded.Key,
+                iconBg = WaslGold,
+                title = "درع منع الانتحال ورمز الاسترداد",
+                subtitle = "جهازك موثّق بتوقيع ECDSA • اعرض رمز الاسترداد",
+                onClick = { showRecoveryKeyDialog = true }
             )
             HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
             TelegramSettingsRow(
@@ -904,6 +938,57 @@ fun TelegramFullSettingsScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showChatSettingsDialog = false }) {
+                    Text("إغلاق", color = colors.accent)
+                }
+            }
+        )
+    }
+
+    if (showRecoveryKeyDialog) {
+        AlertDialog(
+            onDismissRequest = { showRecoveryKeyDialog = false },
+            containerColor = colors.surface,
+            title = { Text("🛡️ درع منع انتحال الشخصية", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "رقم جوالك مربوط تشفيريًا بمفتاح هذا الجهاز (ECDSA P-256). احتفظ برمز الاسترداد التالي في مكان آمن لتتمكن من نقل حسابك لو غيّرت هاتفك:",
+                        color = colors.textSecondary,
+                        fontSize = 12.sp
+                    )
+                    Surface(shape = RoundedCornerShape(14.dp), color = colors.bg, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = state.recoveryKey.ifBlank { "WASL-XXXX-XXXX-XXXX" },
+                            color = WaslGold,
+                            fontSize = 16.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                if (state.recoveryKey.isNotBlank()) {
+                                    clipboard.setText(AnnotatedString(state.recoveryKey))
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("نسخ الرمز", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = onRegenerateRecoveryKey,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("توليد جديد", color = colors.accent, fontSize = 12.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showRecoveryKeyDialog = false }) {
                     Text("إغلاق", color = colors.accent)
                 }
             }

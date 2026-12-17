@@ -97,6 +97,10 @@ data class StoryItem(
     val userName: String,
     val caption: String = "",
     val imageBase64: String? = null,
+    val bgColorIndex: Int = 0,
+    val privacy: String = "contacts",
+    val durationHours: Int = 24,
+    val viewersCount: Int = 0,
     val createdAtMillis: Long = System.currentTimeMillis(),
     val expiresAtMillis: Long = System.currentTimeMillis() + 86_400_000L
 )
@@ -301,6 +305,13 @@ data class StorageUsageStats(
     val cacheSizeBytes: Long = 0L
 )
 
+data class DeviceLoginRequest(
+    val requestId: String,
+    val userId: String,
+    val deviceLabel: String,
+    val timestampMillis: Long = System.currentTimeMillis()
+)
+
 data class CallUiState(
     val localUserId: String = "",
     val localUserName: String = "",
@@ -400,5 +411,10 @@ data class CallUiState(
     val unreadChatCount: Int = 0,
     val isChatOpen: Boolean = false,
     val isInPipMode: Boolean = false,
+    val isCallMinimized: Boolean = false,
+    val voiceRecordingSeconds: Int = 0,
+    val recoveryKey: String = "",
+    val pendingDeviceLoginRequest: DeviceLoginRequest? = null,
+    val identityKeyChangedPeers: Set<String> = emptySet(),
     val statusMessage: String? = null
 )

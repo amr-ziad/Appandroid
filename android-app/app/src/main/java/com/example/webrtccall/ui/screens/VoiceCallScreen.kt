@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
@@ -51,6 +52,8 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -74,6 +77,7 @@ fun VoiceCallScreen(
     onToggleMute: () -> Unit,
     onCycleAudioRoute: () -> Unit,
     onUpgradeToVideo: () -> Unit,
+    onMinimizeCall: () -> Unit = {},
     onToggleChat: () -> Unit,
     onSendChatMessage: (String) -> Unit,
     onAcceptCall: () -> Unit = {},
@@ -83,6 +87,7 @@ fun VoiceCallScreen(
 ) {
     val isConnected = state.phase == CallPhase.CONNECTED
     val isIncomingRinging = state.phase == CallPhase.INCOMING_RINGING
+    val haptics = LocalHapticFeedback.current
     val qualityColor = when (state.networkQuality) {
         NetworkQuality.EXCELLENT -> AcceptGreen
         NetworkQuality.GOOD -> AccentCyan
@@ -101,8 +106,8 @@ fun VoiceCallScreen(
             .fillMaxSize()
             .background(
                 Brush.radialGradient(
-                    colors = listOf(Color(0xFF172554), MidnightBg, Color(0xFF060913)),
-                    radius = 1100f
+                    colors = listOf(Color(0xFF0F3544), MidnightBg, Color(0xFF040910)),
+                    radius = 1200f
                 )
             )
     ) {
@@ -113,34 +118,56 @@ fun VoiceCallScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Top Encrypted & Live Network Quality Badge + DTLS-SRTP Verification Code
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = Color.White.copy(alpha = 0.08f),
-                    modifier = Modifier.border(
-                        width = 1.dp,
-                        color = Color.White.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(50)
-                    )
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+            // Top Encrypted & Live Network Quality Badge + Minimize Button + DTLS-SRTP Code
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    if (!isIncomingRinging) {
+                        IconButton(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onMinimizeCall()
+                            },
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.12f))
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "تصغير المكالمة للخلفية",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color.White.copy(alpha = 0.08f),
+                        modifier = Modifier.border(
+                            width = 1.dp,
+                            color = Color.White.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(50)
+                        )
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Lock,
-                            contentDescription = null,
-                            tint = qualityColor,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "مشفّرة DTLS-SRTP • ${state.connectionQualityLabel}",
-                            color = TextPrimary.copy(alpha = 0.92f),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = null,
+                                tint = qualityColor,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "مشفّرة DTLS-SRTP • ${state.connectionQualityLabel}",
+                                color = TextPrimary.copy(alpha = 0.92f),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
                     }
                 }
                 state.securityCode?.let { code ->
@@ -200,12 +227,14 @@ fun VoiceCallScreen(
                 } else {
                     Text(
                         text = when (state.phase) {
+                            CallPhase.INCOMING_RINGING -> "مكالمة صوتية واردة..."
                             CallPhase.OUTGOING_RINGING -> "جارٍ الرنين..."
                             CallPhase.CONNECTING -> "جارٍ تأمين الاتصال..."
                             else -> state.statusMessage ?: "جارٍ الاتصال..."
                         },
-                        color = AccentCyan,
-                        fontSize = 16.sp
+                        color = if (isIncomingRinging) AcceptGreen else AccentCyan,
+                        fontSize = 16.sp,
+                        fontWeight = if (isIncomingRinging) FontWeight.SemiBold else FontWeight.Normal
                     )
                 }
 
@@ -324,19 +353,41 @@ fun VoiceCallScreen(
                             }
 
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                IconButton(
-                                    onClick = onAcceptCall,
-                                    modifier = Modifier
-                                        .size(72.dp)
-                                        .clip(CircleShape)
-                                        .background(AcceptGreen)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Call,
-                                        contentDescription = "رد على المكالمة",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(32.dp)
+                                val acceptPulse = rememberInfiniteTransition(label = "voice_accept_pulse")
+                                val acceptHaloScale by acceptPulse.animateFloat(
+                                    initialValue = 1.0f,
+                                    targetValue = 1.24f,
+                                    animationSpec = infiniteRepeatable(
+                                        animation = tween(950, easing = FastOutSlowInEasing),
+                                        repeatMode = RepeatMode.Reverse
+                                    ),
+                                    label = "voice_accept_scale"
+                                )
+                                Box(contentAlignment = Alignment.Center) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(72.dp)
+                                            .scale(acceptHaloScale)
+                                            .clip(CircleShape)
+                                            .background(AcceptGreen.copy(alpha = 0.28f))
                                     )
+                                    IconButton(
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onAcceptCall()
+                                        },
+                                        modifier = Modifier
+                                            .size(72.dp)
+                                            .clip(CircleShape)
+                                            .background(AcceptGreen)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Call,
+                                            contentDescription = "رد على المكالمة",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(32.dp)
+                                        )
+                                    }
                                 }
                                 Spacer(Modifier.height(8.dp))
                                 Text("رد", color = AcceptGreen, fontSize = 14.sp, fontWeight = FontWeight.Bold)

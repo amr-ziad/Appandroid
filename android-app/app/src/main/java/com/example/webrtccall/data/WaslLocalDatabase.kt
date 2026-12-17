@@ -6,12 +6,15 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.example.webrtccall.model.DirectMessage
 import com.example.webrtccall.model.MessageKind
+import com.example.webrtccall.security.DeviceCryptoManager
 
 /**
  * High-performance local SQLite message database (zero external dependencies)
- * replacing the 500-message SharedPreferences JSON bottleneck with indexed queries.
+ * with AndroidKeyStore AES-256-GCM field-level encryption for message bodies & reply previews.
  */
 class WaslLocalDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
+
+    private val crypto = DeviceCryptoManager(context.applicationContext)
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -52,11 +55,11 @@ class WaslLocalDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
             put("id", msg.id)
             put("peer_phone", normPeer)
             put("peer_name", msg.peerName)
-            put("body", msg.text)
+            put("body", crypto.encryptLocalString(msg.text))
             put("is_from_me", if (msg.isFromMe) 1 else 0)
             put("kind", msg.kind.raw)
             put("reply_to_id", msg.replyToId)
-            put("reply_to_preview", msg.replyToPreview)
+            put("reply_to_preview", msg.replyToPreview?.let { crypto.encryptLocalString(it) })
             put("is_edited", if (msg.isEdited) 1 else 0)
             put("is_starred", if (msg.isStarred) 1 else 0)
             put("reaction", msg.reaction)
@@ -99,14 +102,18 @@ class WaslLocalDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
     }
 
     fun searchMessages(query: String): List<DirectMessage> {
-        val q = "%${query.trim()}%"
+        val q = query.trim()
+        if (q.isEmpty()) return emptyList()
         val out = mutableListOf<DirectMessage>()
         readableDatabase.rawQuery(
-            "SELECT * FROM direct_messages WHERE kind = 'text' AND body LIKE ? ORDER BY timestamp_ms DESC LIMIT 60",
-            arrayOf(q)
+            "SELECT * FROM direct_messages WHERE kind = 'text' ORDER BY timestamp_ms DESC LIMIT 400",
+            null
         ).use { c ->
-            while (c.moveToNext()) {
-                out.add(readRow(c))
+            while (c.moveToNext() && out.size < 60) {
+                val msg = readRow(c)
+                if (msg.text.contains(q, ignoreCase = true)) {
+                    out.add(msg)
+                }
             }
         }
         return out
@@ -127,7 +134,7 @@ class WaslLocalDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
 
     fun editMessage(messageId: String, newText: String) {
         val cv = ContentValues().apply {
-            put("body", newText)
+            put("body", crypto.encryptLocalString(newText))
             put("is_edited", 1)
         }
         writableDatabase.update("direct_messages", cv, "id = ?", arrayOf(messageId))
@@ -183,11 +190,11 @@ class WaslLocalDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
             id = c.getString(c.getColumnIndexOrThrow("id")),
             peerPhone = c.getString(c.getColumnIndexOrThrow("peer_phone")),
             peerName = c.getString(c.getColumnIndexOrThrow("peer_name")),
-            text = c.getString(c.getColumnIndexOrThrow("body")),
+            text = crypto.decryptLocalString(c.getString(c.getColumnIndexOrThrow("body"))),
             isFromMe = c.getInt(c.getColumnIndexOrThrow("is_from_me")) == 1,
             kind = MessageKind.fromRaw(c.getString(c.getColumnIndexOrThrow("kind"))),
             replyToId = c.getString(c.getColumnIndexOrThrow("reply_to_id")),
-            replyToPreview = c.getString(c.getColumnIndexOrThrow("reply_to_preview")),
+            replyToPreview = c.getString(c.getColumnIndexOrThrow("reply_to_preview"))?.let { crypto.decryptLocalString(it) },
             isEdited = c.getInt(c.getColumnIndexOrThrow("is_edited")) == 1,
             isStarred = c.getInt(c.getColumnIndexOrThrow("is_starred")) == 1,
             reaction = c.getString(c.getColumnIndexOrThrow("reaction")),

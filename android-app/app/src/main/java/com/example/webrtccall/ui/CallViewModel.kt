@@ -39,6 +39,7 @@ import com.example.webrtccall.model.PrivacyVisibility
 import com.example.webrtccall.model.ProfilePhotoItem
 import com.example.webrtccall.model.SearchCategory
 import com.example.webrtccall.model.StorageUsageStats
+import com.example.webrtccall.model.StoryItem
 import java.io.File
 import java.security.MessageDigest
 import com.example.webrtccall.service.AppConnectionManager
@@ -505,6 +506,25 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(stories = storyList) }
             }
         }
+        viewModelScope.launch {
+            AppConnectionManager.pendingDeviceLoginRequest.collect { req ->
+                _uiState.update { it.copy(pendingDeviceLoginRequest = req) }
+            }
+        }
+        viewModelScope.launch {
+            AppConnectionManager.authSecurityNotice.collect { notice ->
+                if (!notice.isNullOrBlank()) {
+                    _uiState.update { it.copy(statusMessage = notice) }
+                    AppConnectionManager.clearAuthSecurityNotice()
+                }
+            }
+        }
+        viewModelScope.launch {
+            AppConnectionManager.identityKeyChangedPeers.collect { peers ->
+                _uiState.update { it.copy(identityKeyChangedPeers = peers) }
+            }
+        }
+        _uiState.update { it.copy(recoveryKey = crypto.getOrCreateRecoveryKey()) }
         // Auto-remove old cached files exceeding autoCacheCleanDays
         viewModelScope.launch(Dispatchers.IO) {
             val maxAgeMs = storage.getAutoCacheCleanDays() * 86_400_000L
@@ -644,14 +664,14 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun loginWithPhone(rawPhone: String, userName: String) {
+    fun loginWithPhone(rawPhone: String, userName: String, recoveryKey: String? = null) {
         val cleanPhone = CallStorage.normalizePhone(rawPhone)
         val cleanName = userName.trim().ifEmpty { cleanPhone }
         if (cleanPhone.length < 7) {
             _uiState.update { it.copy(statusMessage = "يرجى إدخال رقم جوال صحيح") }
             return
         }
-
+        AppConnectionManager.setPendingRecoveryKey(recoveryKey)
         storage.saveSession(cleanPhone, cleanName)
         _uiState.update {
             it.copy(
@@ -713,8 +733,18 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun createRoom(name: String, isChannel: Boolean) {
-        val members = _uiState.value.onlineUsers.map { it.userId }
-        AppConnectionManager.sendCreateRoom(name, isChannel, members)
+        // Do NOT auto-add all contacts: create the group with ONLY the creator,
+        // then let the creator pick friends from Wasl, enter a phone, or share invite code.
+        AppConnectionManager.sendCreateRoom(name, isChannel, emptyList())
+        _uiState.update {
+            it.copy(
+                statusMessage = if (isChannel) {
+                    "تم إنشاء القناة «$name» — افتحها لإضافة المشتركين أو مشاركة كود الدعوة"
+                } else {
+                    "تم إنشاء المجموعة «$name» — افتحها الآن لإضافة من تختارهم من أصدقائك"
+                }
+            )
+        }
     }
 
     fun openRoom(roomId: String) {
@@ -747,7 +777,18 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addRoomMember(memberPhone: String) {
         val roomId = _uiState.value.openRoomId ?: return
-        AppConnectionManager.sendAddRoomMember(roomId, memberPhone)
+        val clean = CallStorage.normalizePhone(memberPhone)
+        if (clean.length < 7) return
+        AppConnectionManager.sendAddRoomMember(roomId, clean)
+        _uiState.update { it.copy(statusMessage = "تمت إضافة $clean إلى المجموعة") }
+    }
+
+    fun addRoomMembers(memberPhones: List<String>) {
+        val roomId = _uiState.value.openRoomId ?: return
+        val cleaned = memberPhones.map { CallStorage.normalizePhone(it) }.filter { it.length >= 7 }.distinct()
+        if (cleaned.isEmpty()) return
+        cleaned.forEach { AppConnectionManager.sendAddRoomMember(roomId, it) }
+        _uiState.update { it.copy(statusMessage = "تمت إضافة ${cleaned.size} عضو إلى المجموعة بنجاح") }
     }
 
     fun removeRoomMember(memberPhone: String) {
@@ -946,6 +987,53 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleFavoriteContact(phone: String) {
         val updated = storage.toggleFavoriteContact(phone)
         _uiState.update { it.copy(favoriteContacts = updated) }
+        AppConnectionManager.sendSyncFavorites(updated.toList())
+    }
+
+    fun respondDeviceLoginApproval(requestId: String, approved: Boolean) {
+        AppConnectionManager.sendRespondDeviceApproval(requestId, approved)
+        _uiState.update {
+            it.copy(
+                pendingDeviceLoginRequest = null,
+                statusMessage = if (approved) "تمت الموافقة على تسجيل دخول جهازك الجديد" else "تم رفض محاولة الدخول وحظرها 🛡️"
+            )
+        }
+    }
+
+    fun regenerateRecoveryKey() {
+        val newKey = crypto.regenerateRecoveryKey()
+        AppConnectionManager.sendUpdateRecoveryHash(crypto.getRecoveryKeyHash())
+        _uiState.update {
+            it.copy(
+                recoveryKey = newKey,
+                statusMessage = "تم توليد رمز استرداد جديد ومزامنته بأمان (Zero-Knowledge)"
+            )
+        }
+    }
+
+    fun dismissIdentityKeyAlert(peerPhone: String) {
+        AppConnectionManager.dismissIdentityKeyChanged(peerPhone)
+    }
+
+    fun deleteStory(storyId: String) {
+        AppConnectionManager.sendDeleteStory(storyId)
+        _uiState.update {
+            it.copy(
+                stories = it.stories.filterNot { s -> s.id == storyId },
+                statusMessage = "تم حذف قصتك بنجاح"
+            )
+        }
+    }
+
+    fun minimizeActiveCall() {
+        val ph = _uiState.value.phase
+        if (ph == CallPhase.CONNECTED || ph == CallPhase.CONNECTING || ph == CallPhase.OUTGOING_RINGING) {
+            _uiState.update { it.copy(isCallMinimized = true) }
+        }
+    }
+
+    fun restoreActiveCall() {
+        _uiState.update { it.copy(isCallMinimized = false) }
     }
 
     fun renameSavedContact(phone: String, newName: String) {
@@ -1058,18 +1146,65 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(searchCategory = cat) }
     }
 
-    fun publishTextStory(caption: String) {
+    fun publishTextStory(
+        caption: String,
+        bgColorIndex: Int = 0,
+        privacy: String = "contacts",
+        durationHours: Int = 24
+    ) {
         if (caption.isBlank()) return
-        AppConnectionManager.sendPublishStory(UUID.randomUUID().toString(), caption.trim(), null)
-        _uiState.update { it.copy(statusMessage = "تم نشر قصتك (24 ساعة) لجهات اتصالك") }
+        AppConnectionManager.sendPublishStory(
+            id = UUID.randomUUID().toString(),
+            caption = caption.trim(),
+            imageBase64 = null,
+            bgColorIndex = bgColorIndex,
+            privacy = privacy,
+            durationHours = durationHours
+        )
+        _uiState.update { it.copy(statusMessage = "تم نشر قصتك (${durationHours} ساعة) بنجاح") }
     }
 
-    fun publishImageStory(uri: Uri) {
+    fun publishImageStory(
+        uri: Uri,
+        caption: String = "",
+        privacy: String = "contacts",
+        durationHours: Int = 24
+    ) {
         viewModelScope.launch(Dispatchers.IO) {
             val b64 = ImageMediaHelper.compressUriToBase64(appContext, uri, maxDim = 640) ?: return@launch
-            AppConnectionManager.sendPublishStory(UUID.randomUUID().toString(), "", b64)
-            _uiState.update { it.copy(statusMessage = "تم نشر قصة الصورة (24 ساعة) لجهات اتصالك") }
+            AppConnectionManager.sendPublishStory(
+                id = UUID.randomUUID().toString(),
+                caption = caption.trim(),
+                imageBase64 = b64,
+                bgColorIndex = 0,
+                privacy = privacy,
+                durationHours = durationHours
+            )
+            _uiState.update { it.copy(statusMessage = "تم نشر قصة الصورة (${durationHours} ساعة) بنجاح") }
         }
+    }
+
+    fun markStoryViewed(story: StoryItem) {
+        if (story.userId != _uiState.value.localUserId) {
+            AppConnectionManager.sendViewStory(story.id, story.userId)
+        }
+    }
+
+    fun replyToStory(story: StoryItem, replyText: String) {
+        val clean = replyText.trim()
+        if (clean.isEmpty() || story.userId == _uiState.value.localUserId) return
+        val storyPreview = story.caption.take(36).ifBlank { "صورة القصة" }
+        val composed = "↩️ رد على قصتك ($storyPreview): $clean"
+        val prevOpen = _uiState.value.openChatPeerPhone
+        val prevName = _uiState.value.openChatPeerName
+        openChat(story.userId, story.userName)
+        sendDirectMessage(composed)
+        if (prevOpen == null) {
+            closeChat()
+        } else if (prevOpen != story.userId) {
+            openChat(prevOpen, prevName)
+        }
+        _uiState.update { it.copy(statusMessage = "تم إرسال ردّك المشفّر إلى ${story.userName}") }
     }
 
     fun switchOrAddAccount(phone: String, name: String) {
@@ -1824,12 +1959,26 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var voiceRecordingTimerJob: Job? = null
+
     fun toggleVoiceRecording() {
         if (!_uiState.value.isRecordingVoice) {
             val started = voiceNoteManager.startRecording()
-            _uiState.update { it.copy(isRecordingVoice = started) }
+            _uiState.update { it.copy(isRecordingVoice = started, voiceRecordingSeconds = 0) }
+            if (started) {
+                voiceRecordingTimerJob?.cancel()
+                voiceRecordingTimerJob = viewModelScope.launch {
+                    var secs = 0
+                    while (_uiState.value.isRecordingVoice) {
+                        delay(1000L)
+                        secs++
+                        _uiState.update { it.copy(voiceRecordingSeconds = secs) }
+                    }
+                }
+            }
         } else {
-            _uiState.update { it.copy(isRecordingVoice = false) }
+            voiceRecordingTimerJob?.cancel()
+            _uiState.update { it.copy(isRecordingVoice = false, voiceRecordingSeconds = 0) }
             val result = voiceNoteManager.stopAndEncode() ?: return
             val (base64Audio, durationSec) = result
             _uiState.update {
@@ -2000,6 +2149,19 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         crypto.setAppPin(pin)
         val enabled = crypto.isPinEnabled()
         _uiState.update { it.copy(isAppLockEnabled = enabled, isAppLocked = false) }
+    }
+
+    fun lockAppNow(): Boolean {
+        if (!crypto.isPinEnabled()) return false
+        _uiState.update { it.copy(isAppLocked = true) }
+        return true
+    }
+
+    fun setAppPinAndLock(pin: String) {
+        if (pin.length < 4) return
+        crypto.setAppPin(pin)
+        val enabled = crypto.isPinEnabled()
+        _uiState.update { it.copy(isAppLockEnabled = enabled, isAppLocked = enabled) }
     }
 
     fun unlockWithPin(candidate: String): Boolean {
@@ -2689,6 +2851,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 phase = CallPhase.IDLE,
+                isCallMinimized = false,
                 callId = null,
                 remoteUserId = null,
                 remoteUserName = "",

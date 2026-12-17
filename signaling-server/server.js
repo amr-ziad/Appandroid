@@ -63,7 +63,7 @@ setInterval(() => {
   }
 }, 120_000).unref();
 
-const JWT_SECRET = process.env.JWT_SECRET || "";
+const JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(32).toString("hex");
 const DATA_DIR = path.join(__dirname, "data");
 const STORE_PATH = path.join(DATA_DIR, "store.json");
 
@@ -92,8 +92,7 @@ function signJwt(payload, expiresInSeconds = 86400 * 7) {
 }
 
 function verifyJwt(token) {
-  if (!JWT_SECRET) return { valid: true, payload: null };
-  if (!token) return { valid: false };
+  if (!token || typeof token !== "string") return { valid: false };
   const parts = token.split(".");
   if (parts.length !== 3) return { valid: false };
   const [header, body, sig] = parts;
@@ -104,7 +103,11 @@ function verifyJwt(token) {
     .replace(/=/g, "")
     .replace(/\+/g, "-")
     .replace(/\//g, "_");
-  if (sig !== expected) return { valid: false };
+  const sigBuf = Buffer.from(sig, "utf8");
+  const expBuf = Buffer.from(expected, "utf8");
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return { valid: false };
+  }
   try {
     const payload = JSON.parse(Buffer.from(body, "base64").toString("utf8"));
     if (payload.exp && payload.exp < Math.floor(Date.now() / 1000)) {
@@ -163,6 +166,7 @@ async function flushStoreAsync() {
       callLogs: callLogs.slice(0, 200),
       userProfiles: Object.fromEntries(userProfiles.entries()),
       publicKeys: Object.fromEntries(publicKeys.entries()),
+      recoveryKeyHashes: Object.fromEntries(recoveryKeyHashes.entries()),
       blockedUsers: Object.fromEntries(
         Array.from(blockedUsers.entries()).map(([k, set]) => [k, Array.from(set)])
       ),
@@ -219,6 +223,29 @@ const activeStories = new Map(); // phone -> [{ id, userId, userName, caption, i
 const roomSlowModeLastPost = new Map(); // `${roomId}:${userId}` -> timestampMs
 const userProfiles = new Map(Object.entries(persisted.userProfiles || {})); // phone -> { name, lastSeen }
 const publicKeys = new Map(Object.entries(persisted.publicKeys || {})); // phone -> ecdhPublicKeyBase64
+const recoveryKeyHashes = new Map(Object.entries(persisted.recoveryKeyHashes || {})); // phone -> sha256(recoveryKey)
+const pendingAuthChallenges = new Map(); // socketId -> { nonce, expiresAt }
+const pendingDeviceApprovals = new Map(); // requestId -> { userId, newSocketId, newPublicKey, newName, newFcmToken, newRecoveryHash, expiresAt }
+const authFailedAttempts = new Map(); // `${ip}:${userId}` -> { count, lockedUntil }
+const userFavorites = new Map(); // phone -> Set<favoritePhone>
+
+function verifyEcdsaChallenge(spkiBase64, nonce, signatureBase64) {
+  try {
+    const keyDer = Buffer.from(String(spkiBase64), "base64");
+    const sigBuf = Buffer.from(String(signatureBase64), "base64");
+    const pubKeyObj = crypto.createPublicKey({ key: keyDer, format: "der", type: "spki" });
+    return crypto.verify("sha256", Buffer.from(String(nonce), "utf8"), pubKeyObj, sigBuf);
+  } catch {
+    return false;
+  }
+}
+
+function timingSafeHexEqual(a, b) {
+  if (!a || !b) return false;
+  const ba = Buffer.from(String(a), "utf8");
+  const bb = Buffer.from(String(b), "utf8");
+  return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
+}
 const blockedUsers = new Map(
   Object.entries(persisted.blockedUsers || {}).map(([k, arr]) => [k, new Set(Array.isArray(arr) ? arr : [])])
 );
@@ -436,6 +463,7 @@ function getVisibleStoriesFor(viewerPhone) {
   const now = Date.now();
   const watched = userContactWatchers.get(viewerPhone);
   const watchedCores = userContactCoreWatchers.get(viewerPhone);
+  const viewerCore = phoneCoreKey(viewerPhone);
   const result = [];
   for (const [ownerPhone, list] of activeStories.entries()) {
     const fresh = list.filter((s) => s.expiresAt > now);
@@ -450,8 +478,18 @@ function getVisibleStoriesFor(viewerPhone) {
       (watched && watched.has(ownerPhone)) ||
       (watchedCores && ownerCore.length >= 7 && watchedCores.has(ownerCore))
     );
-    if (isSelf || isContact) {
-      result.push(...fresh);
+    const ownerFavs = userFavorites.get(ownerPhone);
+    const isFavoriteOfOwner = Boolean(
+      ownerFavs && (ownerFavs.has(viewerPhone) || (viewerCore.length >= 7 && Array.from(ownerFavs).some((f) => phoneCoreKey(f) === viewerCore)))
+    );
+    for (const st of fresh) {
+      if (isSelf) {
+        result.push(st);
+      } else if (st.privacy === "favorites") {
+        if (isFavoriteOfOwner) result.push(st);
+      } else {
+        if (isContact) result.push(st);
+      }
     }
   }
   return result.sort((a, b) => b.createdAt - a.createdAt);
@@ -689,27 +727,18 @@ io.on("connection", (socket) => {
     socket.emit("pong-health", { sentAt: sentAt || Date.now(), serverAt: Date.now() });
   });
 
-  socket.on("register", ({ userId, name, fcmToken, publicKey }) => {
-    if (!userId || !allowSocketAction()) return;
-    // Prevent hijacking an active phone session with a mismatched device public key
-    const existingOnline = connectedUsers.get(userId);
-    const existingPubKey = publicKeys.get(userId);
-    if (
-      existingOnline &&
-      existingOnline.socketId !== socket.id &&
-      existingPubKey &&
-      publicKey &&
-      existingPubKey !== String(publicKey)
-    ) {
-      console.warn(`[Security] Blocked key-mismatch takeover attempt for ${userId}`);
-      socket.emit("auth-error", { reason: "Phone already active on another device key" });
-      return;
-    }
+  socket.on("request-auth-challenge", ({ userId } = {}) => {
+    const nonce = crypto.randomBytes(24).toString("hex");
+    pendingAuthChallenges.set(socket.id, { nonce, expiresAt: Date.now() + 60_000 });
+    const isExisting = Boolean(userId && publicKeys.has(userId));
+    socket.emit("auth-challenge", { nonce, isExistingAccount: isExisting });
+  });
 
-    socket.data.userId = userId;
+  function finalizeRegistration(targetSocket, { userId, name, fcmToken, publicKey, recoveryKeyHash }) {
+    targetSocket.data.userId = userId;
     const displayName = name || userProfiles.get(userId)?.name || userId;
     connectedUsers.set(userId, {
-      socketId: socket.id,
+      socketId: targetSocket.id,
       name: displayName,
       inCall: false,
     });
@@ -723,37 +752,172 @@ io.on("connection", (socket) => {
     if (publicKey) {
       publicKeys.set(userId, String(publicKey));
     }
+    if (recoveryKeyHash) {
+      recoveryKeyHashes.set(userId, String(recoveryKeyHash));
+    }
     saveStore();
     console.log(`[Register] ${userId} (${displayName}) [E2EE:${Boolean(publicKeys.get(userId))}]`);
+    targetSocket.emit("registered", {
+      userId,
+      name: displayName,
+      token: signJwt({ userId, name: displayName }),
+      verifiedDevice: true,
+    });
     notifyWatchersOfPresence(userId, isBrandNewJoin);
-    sendScopedContactsTo(userId, socket);
-    emitUserRooms(userId, socket);
-    socket.emit("stories-list", getVisibleStoriesFor(userId));
+    sendScopedContactsTo(userId, targetSocket);
+    emitUserRooms(userId, targetSocket);
+    targetSocket.emit("stories-list", getVisibleStoriesFor(userId));
 
     // Deliver any ephemeral RAM-queued encrypted envelopes immediately & wipe from RAM
     const queued = offlineMessages.get(userId);
     if (Array.isArray(queued) && queued.length > 0) {
       for (const msg of queued) {
-        socket.emit("chat-message", msg);
+        targetSocket.emit("chat-message", msg);
       }
       offlineMessages.delete(userId);
     }
+  }
+
+  socket.on("register", ({ userId, name, fcmToken, publicKey, challengeSignature, recoveryKey, recoveryKeyHash }) => {
+    if (!userId || !allowSocketAction()) return;
+    const ip = socket.handshake.address || "unknown";
+    const lockKey = `${ip}:${userId}`;
+    const failEntry = authFailedAttempts.get(lockKey);
+    if (failEntry && Date.now() < failEntry.lockedUntil) {
+      const rem = Math.ceil((failEntry.lockedUntil - Date.now()) / 1000);
+      socket.emit("auth-error", { reason: `تم حظر المحاولات مؤقتًا لحماية الحساب — انتظر ${rem} ثانية` });
+      return;
+    }
+
+    const existingOnline = connectedUsers.get(userId);
+    const existingPubKey = publicKeys.get(userId);
+    const keyMismatch = Boolean(existingPubKey && publicKey && existingPubKey !== String(publicKey));
+
+    // Layer 1: Cryptographic ECDSA Challenge Verification on same-device reconnect
+    if (!keyMismatch && existingPubKey && challengeSignature) {
+      const ch = pendingAuthChallenges.get(socket.id);
+      if (!ch || Date.now() > ch.expiresAt || !verifyEcdsaChallenge(existingPubKey, ch.nonce, challengeSignature)) {
+        console.warn(`[Security] Invalid ECDSA challenge signature for ${userId}`);
+        socket.emit("auth-error", { reason: "فشل التحقق التشفيري من توقيع الجهاز" });
+        return;
+      }
+      pendingAuthChallenges.delete(socket.id);
+    }
+
+    // Layer 2: Anti-Impersonation Guard on Device Key Mismatch (works even when owner is OFFLINE!)
+    if (keyMismatch) {
+      const storedRecHash = recoveryKeyHashes.get(userId);
+      const providedRecHash = recoveryKey
+        ? sha256Hex(String(recoveryKey).trim().toUpperCase().replace(/\s+/g, ""))
+        : "";
+
+      // Path A: Zero-Knowledge Recovery Key match -> Transfer device binding safely
+      if (storedRecHash && providedRecHash && timingSafeHexEqual(storedRecHash, providedRecHash)) {
+        console.log(`[Security] Account ${userId} transferred safely via Recovery Key`);
+        if (existingOnline && existingOnline.socketId !== socket.id) {
+          io.to(existingOnline.socketId).emit("session-transferred", {
+            reason: "تم نقل حسابك إلى جهاز جديد باستخدام رمز الاسترداد",
+          });
+        }
+        authFailedAttempts.delete(lockKey);
+        finalizeRegistration(socket, { userId, name, fcmToken, publicKey, recoveryKeyHash });
+        return;
+      }
+
+      // Path B: Owner is currently online -> Send Live Device Login Approval Request
+      if (existingOnline && existingOnline.socketId !== socket.id) {
+        const requestId = `req_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+        pendingDeviceApprovals.set(requestId, {
+          userId,
+          newSocketId: socket.id,
+          newPublicKey: String(publicKey),
+          newName: name || userProfiles.get(userId)?.name || userId,
+          newFcmToken: fcmToken || null,
+          newRecoveryHash: recoveryKeyHash || storedRecHash || null,
+          expiresAt: Date.now() + 90_000,
+        });
+        io.to(existingOnline.socketId).emit("device-login-request", {
+          requestId,
+          userId,
+          deviceLabel: name ? `جهاز جديد (${name})` : "جهاز جديد يحاول الدخول برقمك",
+          timestamp: Date.now(),
+        });
+        socket.emit("auth-pending-approval", {
+          requestId,
+          message: "تم إرسال طلب موافقة فوري لجهازك الأصلي — أو أدخل رمز الاسترداد (Recovery Key)",
+        });
+        return;
+      }
+
+      // Path C: Owner offline & no valid recovery key -> Record failure + Block Impersonation
+      const nextCount = (failEntry?.count || 0) + 1;
+      const lockedUntil = nextCount >= 3 ? Date.now() + 5 * 60_000 : 0;
+      authFailedAttempts.set(lockKey, { count: nextCount, lockedUntil });
+      console.warn(`[Security] Blocked offline impersonation attempt for ${userId} (attempt ${nextCount})`);
+      socket.emit("auth-error", {
+        reason: "هذا الرقم محمي بمفتاح جهاز آخر. أدخل رمز الاسترداد (Recovery Key) أو افتح التطبيق على جهازك الأصلي للموافقة.",
+      });
+      return;
+    }
+
+    authFailedAttempts.delete(lockKey);
+    finalizeRegistration(socket, { userId, name, fcmToken, publicKey, recoveryKeyHash });
   });
 
-  // 24h Ephemeral Stories (contacts-only, RAM-only)
-  socket.on("publish-story", ({ id, caption, imageBase64 }) => {
+  socket.on("respond-device-approval", ({ requestId, approved }) => {
+    const ownerId = socket.data.userId;
+    const req = pendingDeviceApprovals.get(requestId);
+    if (!ownerId || !req || req.userId !== ownerId) return;
+    pendingDeviceApprovals.delete(requestId);
+    const targetSocket = io.sockets.sockets.get(req.newSocketId);
+    if (!targetSocket) return;
+    if (approved && Date.now() <= req.expiresAt) {
+      finalizeRegistration(targetSocket, {
+        userId: req.userId,
+        name: req.newName,
+        fcmToken: req.newFcmToken,
+        publicKey: req.newPublicKey,
+        recoveryKeyHash: req.newRecoveryHash,
+      });
+      socket.emit("session-transferred", { reason: "تمت الموافقة ونقل الجلسة إلى جهازك الجديد بنجاح" });
+    } else {
+      targetSocket.emit("auth-error", { reason: "تم رفض محاولة الدخول من قِبل صاحب الحساب الأصلي 🛡️" });
+    }
+  });
+
+  socket.on("update-recovery-hash", ({ recoveryKeyHash }) => {
+    const userId = socket.data.userId;
+    if (!userId || !recoveryKeyHash) return;
+    recoveryKeyHashes.set(userId, String(recoveryKeyHash));
+    saveStore();
+  });
+
+  socket.on("sync-favorites", ({ phones }) => {
+    const userId = socket.data.userId;
+    if (!userId || !Array.isArray(phones)) return;
+    userFavorites.set(userId, new Set(phones.map((p) => String(p).trim()).filter(Boolean)));
+  });
+
+  // 24h Ephemeral Stories (contacts-only, RAM-only, Telegram-style gradient/privacy/duration/viewers)
+  socket.on("publish-story", ({ id, caption, imageBase64, bgColorIndex, privacy, durationHours }) => {
     const userId = socket.data.userId;
     if (!userId || !allowSocketAction()) return;
     if (!caption && !imageBase64) return;
     const now = Date.now();
+    const hours = [6, 12, 24, 48].includes(Number(durationHours)) ? Number(durationHours) : 24;
     const story = {
       id: id || `st_${now}`,
       userId,
       userName: connectedUsers.get(userId)?.name || userProfiles.get(userId)?.name || userId,
       caption: String(caption || "").slice(0, 240),
       imageBase64: imageBase64 ? String(imageBase64).slice(0, 450000) : null,
+      bgColorIndex: Number.isFinite(Number(bgColorIndex)) ? Number(bgColorIndex) : 0,
+      privacy: ["everyone", "contacts", "favorites"].includes(String(privacy)) ? String(privacy) : "contacts",
+      durationHours: hours,
+      viewers: [],
+      viewersCount: 0,
       createdAt: now,
-      expiresAt: now + 24 * 60 * 60 * 1000,
+      expiresAt: now + hours * 60 * 60 * 1000,
     };
     const list = (activeStories.get(userId) || []).filter((s) => s.expiresAt > now);
     list.unshift(story);
@@ -768,6 +932,36 @@ io.on("connection", (socket) => {
       if ((w && w.has(userId)) || (wc && myCore.length >= 7 && wc.has(myCore))) {
         io.to(info.socketId).emit("story-added", story);
       }
+    }
+  });
+
+  socket.on("view-story", ({ storyId, ownerId }) => {
+    const viewerId = socket.data.userId;
+    if (!viewerId || !storyId || !ownerId || viewerId === ownerId) return;
+    const list = activeStories.get(ownerId) || [];
+    const target = list.find((s) => s.id === storyId);
+    if (!target) return;
+    if (!Array.isArray(target.viewers)) target.viewers = [];
+    if (!target.viewers.includes(viewerId)) {
+      target.viewers.push(viewerId);
+      target.viewersCount = target.viewers.length;
+      const ownerSock = connectedUsers.get(ownerId)?.socketId;
+      if (ownerSock) {
+        io.to(ownerSock).emit("stories-list", getVisibleStoriesFor(ownerId));
+      }
+    }
+  });
+
+  socket.on("delete-story", ({ storyId }) => {
+    const userId = socket.data.userId;
+    if (!userId || !storyId) return;
+    const list = (activeStories.get(userId) || []).filter((s) => s.id !== storyId);
+    if (list.length === 0) activeStories.delete(userId);
+    else activeStories.set(userId, list);
+    socket.emit("stories-list", getVisibleStoriesFor(userId));
+    for (const [watcherId, info] of connectedUsers.entries()) {
+      if (watcherId === userId) continue;
+      io.to(info.socketId).emit("stories-list", getVisibleStoriesFor(watcherId));
     }
   });
 

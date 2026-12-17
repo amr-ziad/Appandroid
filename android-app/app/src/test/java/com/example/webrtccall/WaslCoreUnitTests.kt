@@ -1,7 +1,13 @@
 package com.example.webrtccall
 
 import com.example.webrtccall.data.CallStorage
+import com.example.webrtccall.security.DeviceCryptoManager
 import com.example.webrtccall.security.GroupCryptoManager
+import java.nio.charset.StandardCharsets
+import java.security.KeyPairGenerator
+import java.security.SecureRandom
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -71,5 +77,38 @@ class WaslCoreUnitTests {
         assertEquals(64, h1?.length)
         assertEquals(h1, h2)
         assertEquals(h2, h3)
+    }
+
+    @Test
+    fun recoveryKeyHash_isCaseAndWhitespaceInsensitiveAnd64HexChars() {
+        val h1 = DeviceCryptoManager.hashRecoveryKey("WASL-ABCD-1234-EFGH")
+        val h2 = DeviceCryptoManager.hashRecoveryKey("  wasl-abcd-1234-efgh ")
+        val h3 = DeviceCryptoManager.hashRecoveryKey("WASL-XXXX-9999-YYYY")
+        assertEquals(64, h1.length)
+        assertEquals(h1, h2)
+        assertNotEquals(h1, h3)
+    }
+
+    @Test
+    fun ecdsaChallengeResponse_verifiesValidSignatureAndRejectsForgedNonce() {
+        val kpg = KeyPairGenerator.getInstance("EC")
+        kpg.initialize(ECGenParameterSpec("secp256r1"), SecureRandom())
+        val pair = kpg.generateKeyPair()
+        val nonce = "wasl_challenge_nonce_9f8e7d6c"
+
+        val signer = Signature.getInstance("SHA256withECDSA")
+        signer.initSign(pair.private)
+        signer.update(nonce.toByteArray(StandardCharsets.UTF_8))
+        val sig = signer.sign()
+
+        val verifier = Signature.getInstance("SHA256withECDSA")
+        verifier.initVerify(pair.public)
+        verifier.update(nonce.toByteArray(StandardCharsets.UTF_8))
+        assertTrue(verifier.verify(sig))
+
+        val forgedVerifier = Signature.getInstance("SHA256withECDSA")
+        forgedVerifier.initVerify(pair.public)
+        forgedVerifier.update("forged_nonce".toByteArray(StandardCharsets.UTF_8))
+        assertFalse(forgedVerifier.verify(sig))
     }
 }

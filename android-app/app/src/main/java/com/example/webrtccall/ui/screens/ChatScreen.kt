@@ -89,6 +89,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -97,10 +98,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -156,6 +161,9 @@ fun ChatScreen(
     pinnedMessageId: String?,
     selfDestructSeconds: Int,
     isRecordingVoice: Boolean,
+    voiceRecordingSeconds: Int = 0,
+    isIdentityKeyChanged: Boolean = false,
+    onDismissIdentityKeyAlert: () -> Unit = {},
     playingVoiceMsgId: String?,
     voicePlaybackSpeed: Float = 1.0f,
     voicePlaybackProgress: Float = 0f,
@@ -201,6 +209,9 @@ fun ChatScreen(
     val colors = LocalWaslColors.current
     val ctx = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val haptics = LocalHapticFeedback.current
+    val coroutineScope = rememberCoroutineScope()
+    var highlightedMsgId by remember { mutableStateOf<String?>(null) }
     var draft by remember(peerPhone) { mutableStateOf(initialDraft) }
     var showSecurityDialog by remember { mutableStateOf(false) }
     var showProfileDialog by remember { mutableStateOf(false) }
@@ -520,15 +531,61 @@ fun ChatScreen(
                 }
             }
 
+            if (isIdentityKeyChanged) {
+                item(key = "identity_key_changed") {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = WaslGold.copy(alpha = 0.16f),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.Shield, null, tint = WaslGold, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    "تغيّر مفتاح تشفير جهاز $peerName",
+                                    color = WaslGold,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                            }
+                            Text(
+                                "قد يكون انتقل لجهاز جديد أو أعاد تثبيت وَصل. يُنصح بالتحقق من رقم الأمان (Safety Number).",
+                                color = colors.textPrimary,
+                                fontSize = 11.sp
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = { showSecurityDialog = true }) {
+                                    Text("التحقق من رقم الأمان", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                                TextButton(onClick = onDismissIdentityKeyAlert) {
+                                    Text("فهمت", color = colors.textSecondary, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             items(paginatedMessages, key = { it.id }) { msg ->
                 val isUploading = msg.id in uploadingMessageIds ||
                     (msg.isFromMe && !msg.isDelivered && msg.kind != MessageKind.TEXT && internetStatus != InternetStatus.GOOD)
                 val uploadPct = uploadProgressMap[msg.id]
                 val isSelected = msg.id in multiSelectIds
+                val isHighlighted = highlightedMsgId == msg.id
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(if (isSelected) colors.primary.copy(alpha = 0.22f) else Color.Transparent)
+                        .background(
+                            when {
+                                isSelected -> colors.primary.copy(alpha = 0.22f)
+                                isHighlighted -> WaslGold.copy(alpha = 0.25f)
+                                else -> Color.Transparent
+                            }
+                        )
                         .then(
                             if (multiSelectIds.isNotEmpty()) {
                                 Modifier.clickable {
@@ -546,10 +603,27 @@ fun ChatScreen(
                         voicePlaybackProgress = if (playingVoiceMsgId == msg.id) voicePlaybackProgress else 0f,
                         isUploading = isUploading,
                         uploadPercent = uploadPct,
-                        onLongPress = { actionTargetMsg = msg },
+                        onLongPress = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            actionTargetMsg = msg
+                        },
                         onSwipeReply = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             editingMsg = null
                             replyingTo = msg
+                        },
+                        onJumpToReply = { replyId ->
+                            val targetIdx = paginatedMessages.indexOfFirst { it.id == replyId }
+                            if (targetIdx >= 0) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                coroutineScope.launch {
+                                    val headerOffset = 1 + (if (displayedMessages.size > visibleLimit) 1 else 0) + (if (isIdentityKeyChanged) 1 else 0)
+                                    listState.animateScrollToItem(targetIdx + headerOffset)
+                                    highlightedMsgId = replyId
+                                    delay(1400L)
+                                    if (highlightedMsgId == replyId) highlightedMsgId = null
+                                }
+                            }
                         },
                         onOpenImageFullScreen = { bmp -> fullScreenBitmap = bmp },
                         onTogglePlayVoice = { onTogglePlayVoice(msg.id, msg.text) },
@@ -608,9 +682,14 @@ fun ChatScreen(
         }
 
         // Composer Bar (Image + Input + Voice Note / Send)
-        Surface(color = colors.surface, modifier = Modifier.fillMaxWidth()) {
+        Surface(
+            color = colors.surface,
+            shadowElevation = 8.dp,
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = { showAttachDialog = true }) {
@@ -628,10 +707,14 @@ fun ChatScreen(
                         onTypingChanged(it.isNotBlank())
                     },
                     placeholder = {
+                        val recMin = voiceRecordingSeconds / 60
+                        val recSec = voiceRecordingSeconds % 60
+                        val recTimer = String.format("%02d:%02d", recMin, recSec)
                         Text(
-                            text = if (isRecordingVoice) "جارٍ التسجيل الصوتي... اضغط للإرسال" else "رسالة مشفّرة...",
+                            text = if (isRecordingVoice) "🔴 جاري التسجيل $recTimer — اضغط للإيقاف" else "رسالة مشفّرة...",
                             color = if (isRecordingVoice) RejectRed else colors.textSecondary,
-                            fontSize = 13.sp
+                            fontSize = 13.sp,
+                            fontWeight = if (isRecordingVoice) FontWeight.Bold else FontWeight.Normal
                         )
                     },
                     shape = RoundedCornerShape(24.dp),
@@ -688,7 +771,10 @@ fun ChatScreen(
                     }
                 } else {
                     IconButton(
-                        onClick = onToggleVoiceRecord,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onToggleVoiceRecord()
+                        },
                         modifier = Modifier
                             .size(44.dp)
                             .clip(CircleShape)
@@ -1479,6 +1565,7 @@ private fun WaslMessageBubble(
     uploadPercent: Int?,
     onLongPress: () -> Unit,
     onSwipeReply: () -> Unit,
+    onJumpToReply: (String) -> Unit = {},
     onOpenImageFullScreen: (Bitmap) -> Unit,
     onTogglePlayVoice: () -> Unit,
     onCycleVoiceSpeed: () -> Unit
@@ -1537,7 +1624,11 @@ private fun WaslMessageBubble(
                         Surface(
                             color = Color.Black.copy(alpha = 0.2f),
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { message.replyToId?.let { onJumpToReply(it) } }
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(

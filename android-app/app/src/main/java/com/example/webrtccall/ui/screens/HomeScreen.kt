@@ -2,12 +2,16 @@ package com.example.webrtccall.ui.screens
 
 import android.graphics.BitmapFactory
 import android.util.Base64
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,11 +39,13 @@ import androidx.compose.material.icons.automirrored.rounded.CallMissed
 import androidx.compose.material.icons.automirrored.rounded.CallReceived
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddComment
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Contacts
@@ -59,6 +65,8 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -70,21 +78,29 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -92,7 +108,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -103,6 +122,7 @@ import com.example.webrtccall.data.CallStorage
 import com.example.webrtccall.model.AppTab
 import com.example.webrtccall.model.CallDirection
 import com.example.webrtccall.model.CallHistoryItem
+import com.example.webrtccall.model.CallPhase
 import com.example.webrtccall.model.CallType
 import com.example.webrtccall.model.CallUiState
 import com.example.webrtccall.model.ChatFolder
@@ -135,7 +155,11 @@ import java.util.Locale
 @Composable
 fun HomeScreen(
     state: CallUiState,
-    onLoginWithPhone: (phone: String, name: String) -> Unit,
+    onLoginWithPhone: (phone: String, name: String, recoveryKey: String?) -> Unit,
+    onRespondDeviceApproval: (requestId: String, approved: Boolean) -> Unit = { _, _ -> },
+    onRegenerateRecoveryKey: () -> Unit = {},
+    onRestoreActiveCall: () -> Unit = {},
+    onEndActiveCall: () -> Unit = {},
     onDisconnect: () -> Unit,
     onSelectTab: (AppTab) -> Unit,
     onSelectFolder: (ChatFolder) -> Unit,
@@ -152,8 +176,11 @@ fun HomeScreen(
     onTogglePinChat: (String) -> Unit = {},
     onToggleArchiveChat: (String) -> Unit,
     onToggleMuteChat: (String) -> Unit,
-    onPublishTextStory: (caption: String) -> Unit = {},
+    onPublishTextStory: (caption: String, bgColorIndex: Int, privacy: String, durationHours: Int) -> Unit = { _, _, _, _ -> },
     onPickImageStory: () -> Unit = {},
+    onMarkStoryViewed: (StoryItem) -> Unit = {},
+    onReplyToStory: (StoryItem, String) -> Unit = { _, _ -> },
+    onDeleteStory: (String) -> Unit = {},
     onSelectSearchCategory: (SearchCategory) -> Unit = {},
     onSwitchAccount: (phone: String, name: String) -> Unit = { _, _ -> },
     onAddAccount: (phone: String, name: String) -> Unit = { _, _ -> },
@@ -179,6 +206,8 @@ fun HomeScreen(
     onSelectWallpaper: (ChatWallpaper) -> Unit,
     onToggleScreenshotBlocked: () -> Unit,
     onSetAppPin: (String?) -> Unit,
+    onLockAppNow: () -> Boolean = { false },
+    onSetPinAndLock: (String) -> Unit = {},
     onUnblockUser: (String) -> Unit,
     onPickProfilePhoto: () -> Unit,
     onSelectActivePhoto: (String) -> Unit,
@@ -218,8 +247,12 @@ fun HomeScreen(
     var showAddStoryDialog by remember { mutableStateOf(false) }
     var showStarredDialog by remember { mutableStateOf(false) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var showQuickLockSetupDialog by remember { mutableStateOf(false) }
+    var quickLockPinDraft by remember { mutableStateOf("") }
     var callFilterMissedOnly by remember { mutableStateOf(false) }
-    var viewingStory by remember { mutableStateOf<StoryItem?>(null) }
+    var viewingStoryList by remember { mutableStateOf<List<StoryItem>>(emptyList()) }
+    var viewingStoryStartIndex by remember { mutableIntStateOf(0) }
+    var seenStoryIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var threadOptionsTarget by remember { mutableStateOf<ChatThread?>(null) }
     var contactOptionsTarget by remember { mutableStateOf<OnlineUser?>(null) }
 
@@ -300,9 +333,9 @@ fun HomeScreen(
                                     fontSize = 20.sp,
                                     fontWeight = FontWeight.Bold
                                 )
-                                Spacer(Modifier.width(8.dp))
+                                Spacer(Modifier.width(6.dp))
                                 Icon(
-                                    imageVector = Icons.Rounded.Lock,
+                                    imageVector = Icons.Rounded.Shield,
                                     contentDescription = "مشفّر",
                                     tint = WaslGold,
                                     modifier = Modifier.size(16.dp)
@@ -340,25 +373,67 @@ fun HomeScreen(
                             }
                         }
 
-                        if (state.activeTab == AppTab.CHATS || state.activeTab == AppTab.CONTACTS) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (state.activeTab == AppTab.CHATS) {
-                                    IconButton(onClick = onRequestToggleVaultUnlock) {
-                                        Icon(
-                                            imageVector = if (state.isVaultUnlocked) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
-                                            contentDescription = "الخزنة السرية",
-                                            tint = if (state.isVaultUnlocked) WaslGold else colors.textSecondary
-                                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            // One-Tap App Lock Button (visible across all tabs — Telegram style!)
+                            Surface(
+                                shape = CircleShape,
+                                color = if (state.isAppLockEnabled) WaslGold.copy(alpha = 0.16f) else colors.card,
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (state.isAppLockEnabled) WaslGold.copy(alpha = 0.45f) else colors.divider,
+                                        shape = CircleShape
+                                    )
+                                    .clickable {
+                                        if (state.isAppLockEnabled) {
+                                            onLockAppNow()
+                                        } else {
+                                            quickLockPinDraft = ""
+                                            showQuickLockSetupDialog = true
+                                        }
                                     }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (state.isAppLockEnabled) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                                        contentDescription = if (state.isAppLockEnabled) "قفل التطبيق الآن" else "تفعيل قفل التطبيق",
+                                        tint = if (state.isAppLockEnabled) WaslGold else colors.textSecondary,
+                                        modifier = Modifier.size(19.dp)
+                                    )
                                 }
-                                IconButton(onClick = {
-                                    isSearchVisible = !isSearchVisible
-                                    if (!isSearchVisible) onSearchQueryChange("")
-                                }) {
+                            }
+
+                            if (state.activeTab == AppTab.CHATS) {
+                                IconButton(
+                                    onClick = onRequestToggleVaultUnlock,
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (state.isVaultUnlocked) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                                        contentDescription = "الخزنة السرية",
+                                        tint = if (state.isVaultUnlocked) colors.accent else colors.textSecondary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            if (state.activeTab == AppTab.CHATS || state.activeTab == AppTab.CONTACTS) {
+                                IconButton(
+                                    onClick = {
+                                        isSearchVisible = !isSearchVisible
+                                        if (!isSearchVisible) onSearchQueryChange("")
+                                    },
+                                    modifier = Modifier.size(38.dp)
+                                ) {
                                     Icon(
                                         imageVector = if (isSearchVisible) Icons.Rounded.Close else Icons.Rounded.Search,
                                         contentDescription = "بحث",
-                                        tint = colors.textPrimary
+                                        tint = colors.textPrimary,
+                                        modifier = Modifier.size(21.dp)
                                     )
                                 }
                             }
@@ -394,6 +469,42 @@ fun HomeScreen(
                 }
             }
             ConnectivityStatusBanner(status = state.internetStatus, pingMs = state.serverPingMs)
+            val hasMinimizedCall = state.isCallMinimized &&
+                state.phase != CallPhase.IDLE && state.phase != CallPhase.ENDED
+            if (hasMinimizedCall) {
+                Surface(
+                    color = AcceptGreen,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onRestoreActiveCall)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Call, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            val mins = state.elapsedSeconds / 60
+                            val secs = state.elapsedSeconds % 60
+                            Text(
+                                text = "مكالمة جارية • ${state.remoteUserName} (${String.format("%02d:%02d", mins, secs)}) — اضغط للعودة",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(onClick = onEndActiveCall, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Rounded.CallEnd, contentDescription = "إنهاء", tint = Color.White, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
         },
         floatingActionButton = {
             if (state.activeTab == AppTab.CHATS || state.activeTab == AppTab.CONTACTS) {
@@ -408,42 +519,83 @@ fun HomeScreen(
             }
         },
         bottomBar = {
+            val totalUnread = remember(state.chatThreads) {
+                state.chatThreads.sumOf { if (!it.isArchived && !it.isHiddenVault) it.unreadCount else 0 }
+            }
+            val missedCalls = remember(state.callHistory) {
+                state.callHistory.count { it.direction == CallDirection.MISSED }
+            }
             Surface(
                 color = colors.surface,
-                shadowElevation = 10.dp,
+                shadowElevation = 12.dp,
+                shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
                 modifier = Modifier.border(
-                    width = 0.5.dp,
+                    width = 0.6.dp,
                     color = colors.divider,
-                    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+                    shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
                 )
             ) {
                 NavigationBar(containerColor = Color.Transparent, tonalElevation = 0.dp) {
                     NavigationBarItem(
                         selected = state.activeTab == AppTab.CHATS,
                         onClick = { onSelectTab(AppTab.CHATS) },
-                        icon = { Icon(Icons.AutoMirrored.Rounded.Chat, contentDescription = null) },
-                        label = { Text("المحادثات", fontSize = 11.sp, fontWeight = FontWeight.Medium) },
+                        icon = {
+                            Box {
+                                Icon(Icons.AutoMirrored.Rounded.Chat, contentDescription = null)
+                                if (totalUnread > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .clip(CircleShape)
+                                            .background(colors.primary)
+                                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = if (totalUnread > 99) "99+" else "$totalUnread",
+                                            color = Color.White,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                        label = { Text("المحادثات", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
                         colors = tgNavItemColors()
                     )
                     NavigationBarItem(
                         selected = state.activeTab == AppTab.CALLS,
                         onClick = { onSelectTab(AppTab.CALLS) },
-                        icon = { Icon(Icons.Rounded.Call, contentDescription = null) },
-                        label = { Text("المكالمات", fontSize = 11.sp, fontWeight = FontWeight.Medium) },
+                        icon = {
+                            Box {
+                                Icon(Icons.Rounded.Call, contentDescription = null)
+                                if (missedCalls > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(RejectRed)
+                                    )
+                                }
+                            }
+                        },
+                        label = { Text("المكالمات", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
                         colors = tgNavItemColors()
                     )
                     NavigationBarItem(
                         selected = state.activeTab == AppTab.CONTACTS,
                         onClick = { onSelectTab(AppTab.CONTACTS) },
                         icon = { Icon(Icons.Rounded.People, contentDescription = null) },
-                        label = { Text("المتصلون", fontSize = 11.sp, fontWeight = FontWeight.Medium) },
+                        label = { Text("المتصلون", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
                         colors = tgNavItemColors()
                     )
                     NavigationBarItem(
                         selected = state.activeTab == AppTab.SETTINGS,
                         onClick = { onSelectTab(AppTab.SETTINGS) },
                         icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
-                        label = { Text("الإعدادات", fontSize = 11.sp, fontWeight = FontWeight.Medium) },
+                        label = { Text("الإعدادات", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
                         colors = tgNavItemColors()
                     )
                 }
@@ -455,58 +607,117 @@ fun HomeScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            when (state.activeTab) {
+            Crossfade(
+                targetState = state.activeTab,
+                animationSpec = tween(220),
+                label = "home_tab_transition"
+            ) { currentTab ->
+            when (currentTab) {
                 AppTab.CHATS -> {
                     Column(modifier = Modifier.fillMaxSize()) {
-                        // Stories Bar (24h Ephemeral Stories among your contacts)
+                        // Telegram-Style Stories Strip (Grouped by Author + Unseen Glowing Rings)
+                        val storiesByAuthor = remember(state.stories) {
+                            state.stories.groupBy { it.userId }.values.toList()
+                        }
                         LazyRow(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             item(key = "add_story") {
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    modifier = Modifier.width(62.dp).clickable { showAddStoryDialog = true }
+                                    modifier = Modifier.width(66.dp).clickable { showAddStoryDialog = true }
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(54.dp)
-                                            .clip(CircleShape)
-                                            .background(colors.primary.copy(alpha = 0.16f))
-                                            .border(2.dp, colors.accent, CircleShape),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(Icons.Rounded.Add, contentDescription = "إضافة قصة", tint = colors.accent, modifier = Modifier.size(26.dp))
+                                    Box(contentAlignment = Alignment.BottomEnd) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(58.dp)
+                                                .clip(CircleShape)
+                                                .border(2.dp, colors.primary.copy(alpha = 0.45f), CircleShape)
+                                                .padding(3.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            WaslAvatar(
+                                                seed = state.localUserId,
+                                                name = state.localUserName,
+                                                size = 50.dp,
+                                                avatarRef = state.profilePhotos.firstOrNull { it.id == state.activeProfilePhotoId }?.storedRef,
+                                                borderBg = colors.bg
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(21.dp)
+                                                .clip(CircleShape)
+                                                .background(colors.primary)
+                                                .border(2.dp, colors.bg, CircleShape),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Rounded.Add, contentDescription = "إضافة قصة", tint = Color.White, modifier = Modifier.size(14.dp))
+                                        }
                                     }
-                                    Spacer(Modifier.height(3.dp))
-                                    Text("قصتي", color = colors.textPrimary, fontSize = 11.sp, maxLines = 1)
+                                    Spacer(Modifier.height(4.dp))
+                                    Text("قصتي", color = colors.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                                 }
                             }
-                            items(state.stories, key = { it.id }) { st ->
+                            items(storiesByAuthor, key = { it.first().userId }) { authorStories ->
+                                val latest = authorStories.first()
+                                val allSeen = authorStories.all { it.id in seenStoryIds }
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    modifier = Modifier.width(62.dp).clickable { viewingStory = st }
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(56.dp)
-                                            .clip(CircleShape)
-                                            .border(2.dp, Brush.linearGradient(listOf(WaslGold, AccentCyan, AcceptGreen)), CircleShape)
-                                            .padding(3.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        WaslAvatar(
-                                            seed = st.userId,
-                                            name = st.userName,
-                                            size = 48.dp,
-                                            avatarRef = st.imageBase64,
-                                            borderBg = colors.bg
-                                        )
+                                    modifier = Modifier.width(66.dp).clickable {
+                                        viewingStoryList = authorStories
+                                        viewingStoryStartIndex = 0
                                     }
-                                    Spacer(Modifier.height(3.dp))
-                                    Text(st.userName, color = colors.textPrimary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                ) {
+                                    Box(contentAlignment = Alignment.TopEnd) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(58.dp)
+                                                .clip(CircleShape)
+                                                .border(
+                                                    width = if (allSeen) 1.5.dp else 2.5.dp,
+                                                    brush = if (allSeen) {
+                                                        Brush.linearGradient(listOf(colors.divider, colors.textSecondary.copy(alpha = 0.4f)))
+                                                    } else {
+                                                        Brush.linearGradient(listOf(AcceptGreen, AccentCyan, WaslGold))
+                                                    },
+                                                    shape = CircleShape
+                                                )
+                                                .padding(3.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            WaslAvatar(
+                                                seed = latest.userId,
+                                                name = latest.userName,
+                                                size = 50.dp,
+                                                avatarRef = latest.imageBase64,
+                                                borderBg = colors.bg
+                                            )
+                                        }
+                                        if (authorStories.size > 1) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .background(colors.primary)
+                                                    .border(1.5.dp, colors.bg, CircleShape)
+                                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                                            ) {
+                                                Text("${authorStories.size}", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = if (latest.userId == state.localUserId) "قصصي" else latest.userName,
+                                        color = colors.textPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (allSeen) FontWeight.Normal else FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }
@@ -621,20 +832,29 @@ fun HomeScreen(
                                 TelegramChatThreadRow(
                                     thread = thread,
                                     onClick = { onOpenChat(thread.peerPhone, thread.peerName) },
-                                    onLongClick = { threadOptionsTarget = thread }
+                                    onLongClick = { threadOptionsTarget = thread },
+                                    onSwipePin = { onTogglePinChat(thread.peerPhone) },
+                                    onSwipeArchive = { onToggleArchiveChat(thread.peerPhone) }
                                 )
                                 HorizontalDivider(color = colors.divider, thickness = 0.8.dp)
                             }
 
                             if (filteredThreads.isEmpty() && filteredRooms.isEmpty()) {
-                                item {
-                                    EmptyStateBox(
-                                        icon = Icons.AutoMirrored.Rounded.Chat,
-                                        title = "لا توجد محادثات في هذا المجلد",
-                                        subtitle = "ابدأ محادثة مشفّرة من جهاز لجهاز أو أنشئ مجموعة أو قناة بث بضغطة واحدة.",
-                                        actionLabel = "بدء محادثة جديدة",
-                                        onAction = { showNewChatDialog = true }
-                                    )
+                                if (state.internetStatus == InternetStatus.CONNECTING) {
+                                    items(5, key = { "skel_$it" }) {
+                                        SkeletonChatRow()
+                                        HorizontalDivider(color = colors.divider, thickness = 0.6.dp)
+                                    }
+                                } else {
+                                    item {
+                                        EmptyStateBox(
+                                            icon = Icons.AutoMirrored.Rounded.Chat,
+                                            title = "لا توجد محادثات في هذا المجلد",
+                                            subtitle = "ابدأ محادثة مشفّرة من جهاز لجهاز أو أنشئ مجموعة أو قناة بث بضغطة واحدة.",
+                                            actionLabel = "بدء محادثة جديدة",
+                                            onAction = { showNewChatDialog = true }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -943,12 +1163,132 @@ fun HomeScreen(
                         onAddPrivacyException = onAddPrivacyException,
                         onRemovePrivacyException = onRemovePrivacyException,
                         onRequestBatteryExemption = onRequestBatteryExemption,
+                        onRegenerateRecoveryKey = onRegenerateRecoveryKey,
+                        onQuickLockApp = {
+                            if (state.isAppLockEnabled) {
+                                onLockAppNow()
+                            } else {
+                                quickLockPinDraft = ""
+                                showQuickLockSetupDialog = true
+                            }
+                        },
                         onPreviewVoiceUi = onPreviewVoiceUi,
                         onLogout = onDisconnect
                     )
                 }
             }
+            }
         }
+    }
+
+    state.pendingDeviceLoginRequest?.let { req ->
+        AlertDialog(
+            onDismissRequest = {},
+            containerColor = colors.surface,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Shield, null, tint = RejectRed, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("🚨 محاولة دخول من جهاز جديد!", color = RejectRed, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "يحاول «${req.deviceLabel}» تسجيل الدخول باستخدام رقمك (${req.userId}).",
+                        color = colors.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "إذا لم تكن أنت من يحاول الدخول من جهاز آخر، اضغط «رفض وحظر» فورًا لحماية حسابك.",
+                        color = colors.textSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { onRespondDeviceApproval(req.requestId, true) },
+                    colors = ButtonDefaults.buttonColors(containerColor = AcceptGreen)
+                ) {
+                    Text("نعم، هذا أنا (موافقة)", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                Button(
+                    onClick = { onRespondDeviceApproval(req.requestId, false) },
+                    colors = ButtonDefaults.buttonColors(containerColor = RejectRed)
+                ) {
+                    Text("رفض وحظر 🛡️", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
+    if (showQuickLockSetupDialog) {
+        AlertDialog(
+            onDismissRequest = { showQuickLockSetupDialog = false },
+            containerColor = colors.surface,
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(WaslGold.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Lock, null, tint = WaslGold, modifier = Modifier.size(20.dp))
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Text("قفل التطبيق السريع", color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "اختر رمز أمان من 4 أرقام لقفل تطبيق «وَصل» فورًا بضغطة واحدة من الشريط العلوي (مع دعم فتح البصمة).",
+                        color = colors.textSecondary,
+                        fontSize = 12.sp
+                    )
+                    OutlinedTextField(
+                        value = quickLockPinDraft,
+                        onValueChange = { input ->
+                            if (input.length <= 4 && input.all { it.isDigit() }) {
+                                quickLockPinDraft = input
+                            }
+                        },
+                        label = { Text("رمز القفل (4 أرقام)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (quickLockPinDraft.length == 4) {
+                            val pin = quickLockPinDraft
+                            showQuickLockSetupDialog = false
+                            quickLockPinDraft = ""
+                            onSetPinAndLock(pin)
+                        }
+                    },
+                    enabled = quickLockPinDraft.length == 4,
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                ) {
+                    Text("تفعيل وقفل الآن", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showQuickLockSetupDialog = false }) {
+                    Text("إلغاء", color = colors.textSecondary)
+                }
+            }
+        )
     }
 
     if (showNewChatDialog) {
@@ -1040,28 +1380,104 @@ fun HomeScreen(
 
     if (showAddStoryDialog) {
         var storyCaption by remember { mutableStateOf("") }
+        var selectedBgIndex by remember { mutableIntStateOf(0) }
+        var selectedPrivacy by remember { mutableStateOf("contacts") }
+        var selectedHours by remember { mutableIntStateOf(24) }
+        val bgGradients = remember { telegramStoryGradients() }
+
         AlertDialog(
             onDismissRequest = { showAddStoryDialog = false },
             containerColor = colors.surface,
-            title = { Text("نشر قصة جديدة (24 ساعة)", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            title = { Text("إنشاء قصة جديدة ✨", color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 17.sp) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("تظهر لجهات اتصالك فقط وتختفي تلقائيًا بعد 24 ساعة.", color = colors.textSecondary, fontSize = 12.sp)
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // Live Telegram-Style Gradient Preview Card
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(118.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Brush.linearGradient(bgGradients[selectedBgIndex % bgGradients.size]))
+                            .padding(14.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = storyCaption.ifBlank { "اكتب نص قصتك هنا لتظهر بهذا الشكل..." },
+                            color = Color.White.copy(alpha = if (storyCaption.isBlank()) 0.7f else 1f),
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    // Gradient Color Swatches
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        bgGradients.forEachIndexed { idx, pair ->
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(Brush.linearGradient(pair))
+                                    .border(
+                                        width = if (selectedBgIndex == idx) 2.5.dp else 1.dp,
+                                        color = if (selectedBgIndex == idx) Color.White else Color.White.copy(alpha = 0.3f),
+                                        shape = CircleShape
+                                    )
+                                    .clickable { selectedBgIndex = idx }
+                            )
+                        }
+                    }
+
                     OutlinedTextField(
                         value = storyCaption,
                         onValueChange = { if (it.length <= 200) storyCaption = it },
-                        label = { Text("اكتب نص القصة...") },
+                        label = { Text("نص القصة (${storyCaption.length}/200)") },
                         maxLines = 3,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    // Privacy Selector (Like Telegram)
+                    Text("من يمكنه مشاهدة القصة؟", color = colors.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("contacts" to "جهات اتصالي", "everyone" to "الجميع", "favorites" to "المفضلون").forEach { (key, lbl) ->
+                            FilterChip(
+                                selected = selectedPrivacy == key,
+                                onClick = { selectedPrivacy = key },
+                                label = { Text(lbl, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+
+                    // Duration Selector (6h / 12h / 24h / 48h)
+                    Text("مدة بقاء القصة", color = colors.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(6, 12, 24, 48).forEach { hrs ->
+                            FilterChip(
+                                selected = selectedHours == hrs,
+                                onClick = { selectedHours = hrs },
+                                label = { Text("${hrs}س", fontSize = 11.sp) }
+                            )
+                        }
+                    }
+
                     OutlinedButton(
                         onClick = {
                             showAddStoryDialog = false
                             onPickImageStory()
                         },
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("أو اختر صورة كقصة من المعرض", color = colors.accent, fontSize = 12.sp)
+                        Text("📷 أو اختر صورة كقصة من المعرض", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             },
@@ -1069,13 +1485,14 @@ fun HomeScreen(
                 Button(
                     onClick = {
                         if (storyCaption.trim().isNotEmpty()) {
-                            onPublishTextStory(storyCaption.trim())
+                            onPublishTextStory(storyCaption.trim(), selectedBgIndex, selectedPrivacy, selectedHours)
                             showAddStoryDialog = false
                         }
                     },
+                    enabled = storyCaption.trim().isNotEmpty(),
                     colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
                 ) {
-                    Text("نشر القصة", color = Color.White)
+                    Text("نشر القصة", color = Color.White, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -1086,39 +1503,23 @@ fun HomeScreen(
         )
     }
 
-    viewingStory?.let { st ->
-        AlertDialog(
-            onDismissRequest = { viewingStory = null },
-            containerColor = colors.surface,
-            title = { Text(st.userName, color = colors.textPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (!st.imageBase64.isNullOrBlank()) {
-                        val bmp = remember(st.id) {
-                            runCatching {
-                                val bytes = Base64.decode(st.imageBase64, Base64.DEFAULT)
-                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                            }.getOrNull()
-                        }
-                        if (bmp != null) {
-                            Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = "قصة",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 280.dp).clip(RoundedCornerShape(16.dp))
-                            )
-                        }
-                    }
-                    if (st.caption.isNotBlank()) {
-                        Text(st.caption, color = colors.textPrimary, fontSize = 15.sp, textAlign = TextAlign.Center)
-                    }
-                }
+    if (viewingStoryList.isNotEmpty()) {
+        TelegramFullScreenStoryViewer(
+            stories = viewingStoryList,
+            initialIndex = viewingStoryStartIndex,
+            myPhone = state.localUserId,
+            onStoryShown = { st ->
+                seenStoryIds = seenStoryIds + st.id
+                onMarkStoryViewed(st)
             },
-            confirmButton = {
-                TextButton(onClick = { viewingStory = null }) {
-                    Text("إغلاق", color = colors.accent)
-                }
-            }
+            onReply = { st, txt ->
+                onReplyToStory(st, txt)
+            },
+            onDeleteMyStory = { id ->
+                onDeleteStory(id)
+                viewingStoryList = viewingStoryList.filterNot { it.id == id }
+            },
+            onDismiss = { viewingStoryList = emptyList() }
         )
     }
 
@@ -1296,12 +1697,14 @@ private fun TelegramPhoneLoginScreen(
     initialPhone: String,
     initialName: String,
     statusMessage: String?,
-    onLogin: (phone: String, name: String) -> Unit,
+    onLogin: (phone: String, name: String, recoveryKey: String?) -> Unit,
     onPreviewVoiceUi: () -> Unit
 ) {
     var countryCode by remember { mutableStateOf("+970") }
     var phoneNumber by remember { mutableStateOf(initialPhone.removePrefix("+970")) }
     var fullName by remember { mutableStateOf(initialName) }
+    var showRecoveryField by remember { mutableStateOf(false) }
+    var recoveryKeyInput by remember { mutableStateOf("") }
 
     Box(
         modifier = Modifier
@@ -1406,12 +1809,36 @@ private fun TelegramPhoneLoginScreen(
                             )
                         }
 
+                        Spacer(Modifier.height(8.dp))
+
+                        TextButton(
+                            onClick = { showRecoveryField = !showRecoveryField },
+                            modifier = Modifier.align(Alignment.Start)
+                        ) {
+                            Text(
+                                text = if (showRecoveryField) "إخفاء رمز الاسترداد" else "🔐 تنتقل من جهاز قديم؟ أدخل رمز الاسترداد",
+                                color = WaslGold,
+                                fontSize = 11.sp
+                            )
+                        }
+
+                        if (showRecoveryField) {
+                            OutlinedTextField(
+                                value = recoveryKeyInput,
+                                onValueChange = { recoveryKeyInput = it.uppercase() },
+                                label = { Text("رمز الاسترداد (WASL-XXXX-XXXX-XXXX)") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
                         statusMessage?.let { msg ->
                             Spacer(Modifier.height(10.dp))
                             Text(msg, color = RejectRed, fontSize = 12.sp)
                         }
 
-                        Spacer(Modifier.height(18.dp))
+                        Spacer(Modifier.height(14.dp))
 
                         Button(
                             onClick = {
@@ -1420,7 +1847,7 @@ private fun TelegramPhoneLoginScreen(
                                 } else {
                                     "${countryCode.trim()}${phoneNumber.trim().trimStart('0')}"
                                 }
-                                onLogin(combined, fullName)
+                                onLogin(combined, fullName, recoveryKeyInput.trim().takeIf { it.isNotBlank() })
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1462,9 +1889,13 @@ private fun TelegramPhoneLoginScreen(
 private fun TelegramChatThreadRow(
     thread: ChatThread,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    onSwipePin: () -> Unit = {},
+    onSwipeArchive: () -> Unit = {}
 ) {
     val colors = LocalWaslColors.current
+    val haptics = LocalHapticFeedback.current
+    var dragAccum by remember { mutableFloatStateOf(0f) }
     val timeText = remember(thread.lastTimestampMillis) {
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(thread.lastTimestampMillis))
     }
@@ -1472,7 +1903,29 @@ private fun TelegramChatThreadRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .pointerInput(thread.peerPhone) {
+                detectHorizontalDragGestures(
+                    onDragEnd = {
+                        when {
+                            dragAccum > 130f -> {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onSwipePin()
+                            }
+                            dragAccum < -130f -> {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onSwipeArchive()
+                            }
+                        }
+                        dragAccum = 0f
+                    },
+                    onDragCancel = { dragAccum = 0f },
+                    onHorizontalDrag = { _, dragAmount -> dragAccum += dragAmount }
+                )
+            }
+            .combinedClickable(onClick = onClick, onLongClick = {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                onLongClick()
+            })
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1957,4 +2410,365 @@ private fun tgNavItemColors(): androidx.compose.material3.NavigationBarItemColor
         unselectedTextColor = colors.textSecondary,
         indicatorColor = colors.primary.copy(alpha = 0.18f)
     )
+}
+
+private fun telegramStoryGradients(): List<List<Color>> = listOf(
+    listOf(Color(0xFF0F766E), Color(0xFF0284C7)), // Teal Ocean
+    listOf(Color(0xFFEC4899), Color(0xFFF97316)), // Sunset Coral
+    listOf(Color(0xFF4F46E5), Color(0xFF9333EA)), // Royal Indigo
+    listOf(Color(0xFF059669), Color(0xFF10B981)), // Emerald Forest
+    listOf(Color(0xFF1E293B), Color(0xFFB45309)), // Midnight Gold
+    listOf(Color(0xFFBE123C), Color(0xFF7C3AED))  // Berry Rose
+)
+
+@Composable
+private fun SkeletonChatRow() {
+    val colors = LocalWaslColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(50.dp)
+                .clip(CircleShape)
+                .background(colors.card)
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.45f)
+                    .height(13.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(colors.card)
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.78f)
+                    .height(10.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(colors.card.copy(alpha = 0.65f))
+            )
+        }
+    }
+}
+
+@Composable
+private fun TelegramFullScreenStoryViewer(
+    stories: List<StoryItem>,
+    initialIndex: Int,
+    myPhone: String,
+    onStoryShown: (StoryItem) -> Unit,
+    onReply: (StoryItem, String) -> Unit,
+    onDeleteMyStory: (String) -> Unit = {},
+    onDismiss: () -> Unit
+) {
+    var currentIndex by remember(stories) { mutableIntStateOf(initialIndex.coerceIn(0, (stories.size - 1).coerceAtLeast(0))) }
+    var progress by remember(currentIndex) { mutableFloatStateOf(0f) }
+    var isPausedByHold by remember { mutableStateOf(false) }
+    var replyDraft by remember { mutableStateOf("") }
+    val story = stories.getOrNull(currentIndex) ?: return
+    val isMine = story.userId == myPhone
+    val gradients = remember { telegramStoryGradients() }
+
+    LaunchedEffect(story.id) {
+        onStoryShown(story)
+    }
+
+    // Auto-advance segmented progress bar (pauses on Hold-to-Pause or while typing a reply)
+    LaunchedEffect(currentIndex, replyDraft.isNotEmpty(), isPausedByHold) {
+        if (replyDraft.isNotEmpty() || isPausedByHold) return@LaunchedEffect
+        val steps = 100
+        val startStep = (progress * steps).toInt()
+        for (i in startStep..steps) {
+            progress = i / steps.toFloat()
+            delay(55L)
+        }
+        if (currentIndex + 1 < stories.size) {
+            currentIndex++
+        } else {
+            onDismiss()
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    if (story.imageBase64.isNullOrBlank()) {
+                        Brush.linearGradient(gradients[story.bgColorIndex.coerceAtLeast(0) % gradients.size])
+                    } else {
+                        Brush.verticalGradient(listOf(Color(0xFF060C12), Color.Black))
+                    }
+                )
+        ) {
+            // Story Image or Bold Centered Text
+            if (!story.imageBase64.isNullOrBlank()) {
+                val bmp = remember(story.id) {
+                    runCatching {
+                        val bytes = Base64.decode(story.imageBase64, Base64.DEFAULT)
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    }.getOrNull()
+                }
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = "قصة",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                if (story.caption.isNotBlank()) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 132.dp, start = 20.dp, end = 20.dp)
+                    ) {
+                        Text(
+                            text = story.caption,
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                        )
+                    }
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = story.caption,
+                        color = Color.White,
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        lineHeight = 36.sp
+                    )
+                }
+            }
+
+            // Left/Right Tap Zones + Press-and-Hold to Pause (like Telegram)
+            Row(modifier = Modifier.fillMaxSize().padding(top = 110.dp, bottom = 140.dp)) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxSize()
+                        .pointerInput(currentIndex) {
+                            detectTapGestures(
+                                onPress = {
+                                    isPausedByHold = true
+                                    tryAwaitRelease()
+                                    isPausedByHold = false
+                                },
+                                onTap = {
+                                    if (currentIndex > 0) currentIndex-- else progress = 0f
+                                }
+                            )
+                        }
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxSize()
+                        .pointerInput(currentIndex, stories.size) {
+                            detectTapGestures(
+                                onPress = {
+                                    isPausedByHold = true
+                                    tryAwaitRelease()
+                                    isPausedByHold = false
+                                },
+                                onTap = {
+                                    if (currentIndex + 1 < stories.size) currentIndex++ else onDismiss()
+                                }
+                            )
+                        }
+                )
+            }
+
+            // Top Segmented Progress Bars + Author Header
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.65f), Color.Transparent)))
+                    .padding(top = 38.dp, start = 14.dp, end = 14.dp, bottom = 18.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    stories.forEachIndexed { idx, _ ->
+                        val segProgress = when {
+                            idx < currentIndex -> 1f
+                            idx == currentIndex -> progress
+                            else -> 0f
+                        }
+                        LinearProgressIndicator(
+                            progress = { segProgress },
+                            color = Color.White,
+                            trackColor = Color.White.copy(alpha = 0.3f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(50))
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    WaslAvatar(
+                        seed = story.userId,
+                        name = story.userName,
+                        size = 40.dp,
+                        avatarRef = story.imageBase64,
+                        borderBg = Color.Black
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isMine) "قصتي" else story.userName,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        )
+                        val relTime = remember(story.createdAtMillis) {
+                            CallStorage.formatSmartLastSeen(story.createdAtMillis)
+                                .replace("آخر ظهور ", "")
+                        }
+                        val privacyLabel = when (story.privacy) {
+                            "everyone" -> "الجميع"
+                            "favorites" -> "المفضلون"
+                            else -> "جهات اتصالي"
+                        }
+                        Text(
+                            text = "$relTime • $privacyLabel • ${story.durationHours}س",
+                            color = Color.White.copy(alpha = 0.78f),
+                            fontSize = 11.sp
+                        )
+                    }
+                    if (isMine) {
+                        IconButton(onClick = { onDeleteMyStory(story.id) }) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "حذف قصتي", tint = RejectRed)
+                        }
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = "إغلاق", tint = Color.White)
+                    }
+                }
+            }
+
+            // Bottom Bar: Viewers Count (for own stories) OR Quick Reactions + Encrypted Reply (for friends)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))))
+                    .padding(horizontal = 16.dp, vertical = 22.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (isMine) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color.White.copy(alpha = 0.16f),
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.Visibility, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "شاهدها ${story.viewersCount} شخص",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                } else {
+                    // Quick Emoji Reactions
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        listOf("❤️", "🔥", "😂", "😍", "👏").forEach { emoji ->
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.White.copy(alpha = 0.16f),
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        onReply(story, emoji)
+                                        onDismiss()
+                                    }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(emoji, fontSize = 20.sp)
+                                }
+                            }
+                        }
+                    }
+
+                    // Encrypted Reply Input
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = replyDraft,
+                            onValueChange = { replyDraft = it },
+                            placeholder = { Text("الرد على قصة ${story.userName}...", color = Color.White.copy(alpha = 0.65f), fontSize = 13.sp) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(24.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = Color.White.copy(alpha = 0.14f),
+                                unfocusedContainerColor = Color.White.copy(alpha = 0.12f),
+                                focusedBorderColor = AccentCyan,
+                                unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White
+                            ),
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        IconButton(
+                            onClick = {
+                                if (replyDraft.trim().isNotEmpty()) {
+                                    onReply(story, replyDraft.trim())
+                                    replyDraft = ""
+                                    onDismiss()
+                                }
+                            },
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(TgBlue)
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "إرسال رد", tint = Color.White, modifier = Modifier.size(20.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

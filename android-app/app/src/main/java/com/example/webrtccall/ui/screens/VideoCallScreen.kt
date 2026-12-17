@@ -1,5 +1,11 @@
 package com.example.webrtccall.ui.screens
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -34,9 +40,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
@@ -160,14 +168,17 @@ fun VideoCallScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = if (state.phase == CallPhase.CONNECTED) {
-                                "${formatDuration(state.elapsedSeconds)} • ${state.connectionQualityLabel}"
-                            } else {
-                                "جارٍ الاتصال..."
+                            text = when (state.phase) {
+                                CallPhase.CONNECTED -> "${formatDuration(state.elapsedSeconds)} • ${state.connectionQualityLabel}"
+                                CallPhase.INCOMING_RINGING -> "مكالمة فيديو واردة..."
+                                CallPhase.OUTGOING_RINGING -> "جارٍ الرنين..."
+                                CallPhase.CONNECTING -> "جارٍ تأمين الاتصال..."
+                                else -> "جارٍ الاتصال..."
                             },
-                            color = AccentCyan,
+                            color = if (isIncomingRinging) AcceptGreen else AccentCyan,
                             fontSize = 13.sp,
-                            fontFamily = FontFamily.Monospace
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = if (isIncomingRinging) FontWeight.Bold else FontWeight.Normal
                         )
                         state.securityCode?.let { code ->
                             Spacer(Modifier.height(3.dp))
@@ -306,19 +317,38 @@ fun VideoCallScreen(
                         }
 
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            IconButton(
-                                onClick = onAcceptCall,
-                                modifier = Modifier
-                                    .size(68.dp)
-                                    .clip(CircleShape)
-                                    .background(AcceptGreen)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Videocam,
-                                    contentDescription = "رد بالفيديو",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(30.dp)
+                            val videoAcceptPulse = rememberInfiniteTransition(label = "video_accept_pulse")
+                            val videoHaloScale by videoAcceptPulse.animateFloat(
+                                initialValue = 1.0f,
+                                targetValue = 1.24f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(950, easing = FastOutSlowInEasing),
+                                    repeatMode = RepeatMode.Reverse
+                                ),
+                                label = "video_accept_scale"
+                            )
+                            Box(contentAlignment = Alignment.Center) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(68.dp)
+                                        .scale(videoHaloScale)
+                                        .clip(CircleShape)
+                                        .background(AcceptGreen.copy(alpha = 0.28f))
                                 )
+                                IconButton(
+                                    onClick = onAcceptCall,
+                                    modifier = Modifier
+                                        .size(68.dp)
+                                        .clip(CircleShape)
+                                        .background(AcceptGreen)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Videocam,
+                                        contentDescription = "رد بالفيديو",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(30.dp)
+                                    )
+                                }
                             }
                             Spacer(Modifier.height(6.dp))
                             Text("رد بالفيديو", color = AcceptGreen, fontSize = 13.sp, fontWeight = FontWeight.Bold)

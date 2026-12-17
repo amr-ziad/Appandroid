@@ -206,7 +206,7 @@ class MainActivity : ComponentActivity() {
                             onLeaveCall = { viewModel.leaveGroupCall() }
                         )
                     }
-                    inActiveCall && state.callType == CallType.VIDEO -> {
+                    inActiveCall && !state.isCallMinimized && state.callType == CallType.VIDEO -> {
                         VideoCallScreen(
                             state = state,
                             eglBase = viewModel.webRtcClient.eglBase,
@@ -256,12 +256,13 @@ class MainActivity : ComponentActivity() {
                             onEndCall = { viewModel.endCall() }
                         )
                     }
-                    inActiveCall -> {
+                    inActiveCall && !state.isCallMinimized -> {
                         VoiceCallScreen(
                             state = state,
                             onToggleMute = { viewModel.toggleMute() },
                             onCycleAudioRoute = { viewModel.cycleAudioRoute() },
                             onUpgradeToVideo = { viewModel.upgradeToVideo() },
+                            onMinimizeCall = { viewModel.minimizeActiveCall() },
                             onToggleChat = { viewModel.toggleChatSheet() },
                             onSendChatMessage = { viewModel.sendChatMessage(it) },
                             onAcceptCall = {
@@ -341,6 +342,9 @@ class MainActivity : ComponentActivity() {
                             pinnedMessageId = state.pinnedMessageId,
                             selfDestructSeconds = state.selfDestructSeconds,
                             isRecordingVoice = state.isRecordingVoice,
+                            voiceRecordingSeconds = state.voiceRecordingSeconds,
+                            isIdentityKeyChanged = CallStorage.normalizePhone(peerPhone) in state.identityKeyChangedPeers,
+                            onDismissIdentityKeyAlert = { viewModel.dismissIdentityKeyAlert(peerPhone) },
                             playingVoiceMsgId = state.playingVoiceMsgId,
                             voicePlaybackSpeed = state.voicePlaybackSpeed,
                             voicePlaybackProgress = state.voicePlaybackProgress,
@@ -452,6 +456,7 @@ class MainActivity : ComponentActivity() {
                             RoomScreen(
                                 room = activeRoom,
                                 myPhone = state.localUserId,
+                                availableContacts = state.onlineUsers,
                                 onBack = { viewModel.closeRoom() },
                                 onSendMessage = { viewModel.sendRoomMessage(it) },
                                 onSendTopicMessage = { t, topic -> viewModel.sendRoomTopicMessage(t, topic) },
@@ -461,6 +466,17 @@ class MainActivity : ComponentActivity() {
                                 onCreateQuizPoll = { q, opts, idx -> viewModel.createRoomQuizPoll(q, opts, idx) },
                                 onVotePoll = { msgId, idx -> viewModel.voteRoomPoll(msgId, idx) },
                                 onAddMember = { phone -> viewModel.addRoomMember(phone) },
+                                onAddMembers = { phones -> viewModel.addRoomMembers(phones) },
+                                onShareInviteCode = { roomName, code ->
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(
+                                            Intent.EXTRA_TEXT,
+                                            "انضمّ إلينا في «$roomName» على تطبيق وَصل المشفّر (E2EE)!\nرمز الدعوة للانضمام: $code"
+                                        )
+                                    }
+                                    startActivity(Intent.createChooser(shareIntent, "مشاركة دعوة $roomName"))
+                                },
                                 onRemoveMember = { phone -> viewModel.removeRoomMember(phone) },
                                 onToggleAdmin = { phone -> viewModel.toggleRoomAdmin(phone) },
                                 onUpdateRoomInfo = { n, d -> viewModel.updateRoomInfo(n, d) },
@@ -484,8 +500,20 @@ class MainActivity : ComponentActivity() {
                     else -> {
                         HomeScreen(
                             state = state,
-                            onLoginWithPhone = { phone, name ->
-                                viewModel.loginWithPhone(phone, name)
+                            onLoginWithPhone = { phone, name, recoveryKey ->
+                                viewModel.loginWithPhone(phone, name, recoveryKey)
+                            },
+                            onRespondDeviceApproval = { reqId, approved ->
+                                viewModel.respondDeviceLoginApproval(reqId, approved)
+                            },
+                            onRegenerateRecoveryKey = {
+                                viewModel.regenerateRecoveryKey()
+                            },
+                            onRestoreActiveCall = {
+                                viewModel.restoreActiveCall()
+                            },
+                            onEndActiveCall = {
+                                viewModel.endCall()
                             },
                             onDisconnect = {
                                 viewModel.disconnectSession()
@@ -556,11 +584,20 @@ class MainActivity : ComponentActivity() {
                             onToggleMuteChat = { phone ->
                                 viewModel.toggleMuteChat(phone)
                             },
-                            onPublishTextStory = { caption ->
-                                viewModel.publishTextStory(caption)
+                            onPublishTextStory = { caption, bgIdx, privacy, hours ->
+                                viewModel.publishTextStory(caption, bgIdx, privacy, hours)
                             },
                             onPickImageStory = {
                                 storyImagePickerLauncher.launch("image/*")
+                            },
+                            onMarkStoryViewed = { story ->
+                                viewModel.markStoryViewed(story)
+                            },
+                            onReplyToStory = { story, replyText ->
+                                viewModel.replyToStory(story, replyText)
+                            },
+                            onDeleteStory = { storyId ->
+                                viewModel.deleteStory(storyId)
                             },
                             onSelectSearchCategory = { cat ->
                                 viewModel.selectSearchCategory(cat)
@@ -655,6 +692,12 @@ class MainActivity : ComponentActivity() {
                             },
                             onSetAppPin = { pin ->
                                 viewModel.setAppPin(pin)
+                            },
+                            onLockAppNow = {
+                                viewModel.lockAppNow()
+                            },
+                            onSetPinAndLock = { pin ->
+                                viewModel.setAppPinAndLock(pin)
                             },
                             onUnblockUser = { phone ->
                                 viewModel.unblockUser(phone)
