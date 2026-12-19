@@ -45,14 +45,18 @@ import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PersonRemove
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Poll
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
@@ -109,6 +113,11 @@ fun RoomScreen(
     room: ChatRoom,
     myPhone: String,
     availableContacts: List<OnlineUser> = emptyList(),
+    isRecordingVoice: Boolean = false,
+    voiceRecordingSeconds: Int = 0,
+    playingVoiceMsgId: String? = null,
+    onToggleRoomVoiceRecord: () -> Unit = {},
+    onTogglePlayRoomVoice: (messageId: String, base64Audio: String) -> Unit = { _, _ -> },
     onBack: () -> Unit,
     onSendMessage: (String) -> Unit,
     onSendTopicMessage: (text: String, topicName: String) -> Unit = { t, _ -> onSendMessage(t) },
@@ -432,6 +441,11 @@ fun RoomScreen(
                     isFromMe = msg.senderPhone == myPhone,
                     myPhone = myPhone,
                     isChannel = room.isChannel,
+                    isPlayingVoice = playingVoiceMsgId == msg.id,
+                    onTogglePlayVoice = {
+                        val b64 = msg.mediaData
+                        if (!b64.isNullOrBlank()) onTogglePlayRoomVoice(msg.id, b64)
+                    },
                     onVote = { optIdx -> onVotePoll(msg.id, optIdx) },
                     onTapMessage = { selectedMsgForAction = msg },
                     onOpenComments = { commentTargetMsg = msg }
@@ -472,10 +486,13 @@ fun RoomScreen(
                         value = draft,
                         onValueChange = { draft = it },
                         placeholder = {
+                            val recTimer = String.format("%02d:%02d", voiceRecordingSeconds / 60, voiceRecordingSeconds % 60)
                             Text(
-                                if (room.isChannel) "انشر في القناة..." else "رسالة للمجموعة...",
-                                color = colors.textSecondary,
-                                fontSize = 14.sp
+                                text = if (isRecordingVoice) "🔴 تسجيل صوتي $recTimer — اضغط للإرسال"
+                                else if (room.isChannel) "انشر في القناة..." else "رسالة للمجموعة...",
+                                color = if (isRecordingVoice) RejectRed else colors.textSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = if (isRecordingVoice) FontWeight.Bold else FontWeight.Normal
                             )
                         },
                         shape = RoundedCornerShape(24.dp),
@@ -490,20 +507,36 @@ fun RoomScreen(
                         modifier = Modifier.weight(1f)
                     )
                     Spacer(Modifier.width(8.dp))
-                    IconButton(
-                        onClick = {
-                            val t = draft.trim()
-                            if (t.isNotEmpty()) {
-                                val r = replyingToRoomMsg
-                                val finalBody = if (r != null) "↩️ ${r.senderName}: ${r.text.take(36)}\n$t" else t
-                                onSendTopicMessage(finalBody, activeTopic)
-                                replyingToRoomMsg = null
-                                draft = ""
-                            }
-                        },
-                        modifier = Modifier.size(46.dp).clip(CircleShape).background(colors.primary)
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "إرسال", tint = Color.White)
+                    if (draft.trim().isNotEmpty() || !canAttach) {
+                        IconButton(
+                            onClick = {
+                                val t = draft.trim()
+                                if (t.isNotEmpty()) {
+                                    val r = replyingToRoomMsg
+                                    val finalBody = if (r != null) "↩️ ${r.senderName}: ${r.text.take(36)}\n$t" else t
+                                    onSendTopicMessage(finalBody, activeTopic)
+                                    replyingToRoomMsg = null
+                                    draft = ""
+                                }
+                            },
+                            modifier = Modifier.size(46.dp).clip(CircleShape).background(colors.primary)
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "إرسال", tint = Color.White)
+                        }
+                    } else {
+                        IconButton(
+                            onClick = onToggleRoomVoiceRecord,
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(CircleShape)
+                                .background(if (isRecordingVoice) RejectRed else colors.primary)
+                        ) {
+                            Icon(
+                                imageVector = if (isRecordingVoice) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                                contentDescription = "رسالة صوتية للمجموعة",
+                                tint = Color.White
+                            )
+                        }
                     }
                 }
             }
@@ -1315,6 +1348,8 @@ private fun RoomMessageBubble(
     isFromMe: Boolean,
     myPhone: String,
     isChannel: Boolean = false,
+    isPlayingVoice: Boolean = false,
+    onTogglePlayVoice: () -> Unit = {},
     onVote: (Int) -> Unit,
     onTapMessage: () -> Unit = {},
     onOpenComments: () -> Unit = {}
@@ -1385,6 +1420,42 @@ private fun RoomMessageBubble(
                                     modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50))
                                 )
                             }
+                        }
+                    }
+                } else if (message.kind == MessageKind.VOICE && !message.mediaData.isNullOrBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = onTogglePlayVoice)
+                            .padding(vertical = 4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(colors.primary),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isPlayingVoice) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = "تشغيل الرسالة الصوتية",
+                                tint = Color.White
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = message.text.ifBlank { "🎤 رسالة صوتية" },
+                                color = colors.textPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (isPlayingVoice) "جارٍ التشغيل..." else "اضغط للاستماع",
+                                color = colors.accent,
+                                fontSize = 11.sp
+                            )
                         }
                     }
                 } else if (message.kind == MessageKind.IMAGE && !message.mediaData.isNullOrBlank()) {

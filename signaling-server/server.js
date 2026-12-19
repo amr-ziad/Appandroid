@@ -633,6 +633,57 @@ app.post("/api/fcm/test", requireJwtRest, async (req, res) => {
   res.json({ ok: sent });
 });
 
+// Ephemeral 24h Encrypted Media Blob Relay (Zero-Knowledge: server only holds AES-256-GCM ciphertext up to 25MB)
+const encryptedMediaBlobs = new Map(); // mediaId -> { buffer: Buffer, expiresAt: number }
+const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
+setInterval(() => {
+  const now = Date.now();
+  for (const [id, entry] of encryptedMediaBlobs.entries()) {
+    if (now > entry.expiresAt) encryptedMediaBlobs.delete(id);
+  }
+}, 15 * 60_000).unref();
+
+app.post("/api/media/upload", (req, res) => {
+  const chunks = [];
+  let total = 0;
+  let aborted = false;
+  req.on("data", (chunk) => {
+    total += chunk.length;
+    if (total > MAX_MEDIA_BYTES) {
+      aborted = true;
+      res.status(413).json({ ok: false, error: "File too large (max 25MB)" });
+      req.destroy();
+      return;
+    }
+    chunks.push(chunk);
+  });
+  req.on("end", () => {
+    if (aborted) return;
+    const buffer = Buffer.concat(chunks);
+    if (buffer.length === 0) return res.status(400).json({ ok: false, error: "Empty payload" });
+    const mediaId = `m_${Date.now()}_${crypto.randomBytes(6).toString("hex")}`;
+    // Cap total in-RAM blobs to 120MB to protect server memory
+    let memTotal = buffer.length;
+    for (const [k, v] of encryptedMediaBlobs.entries()) {
+      memTotal += v.buffer.length;
+      if (memTotal > 120 * 1024 * 1024) encryptedMediaBlobs.delete(k);
+    }
+    encryptedMediaBlobs.set(mediaId, { buffer, expiresAt: Date.now() + 24 * 60 * 60 * 1000 });
+    res.json({ ok: true, mediaId, sizeBytes: buffer.length });
+  });
+});
+
+app.get("/api/media/:mediaId", (req, res) => {
+  const entry = encryptedMediaBlobs.get(req.params.mediaId);
+  if (!entry || Date.now() > entry.expiresAt) {
+    encryptedMediaBlobs.delete(req.params.mediaId);
+    return res.status(404).json({ ok: false, error: "Media expired or not found" });
+  }
+  res.setHeader("Content-Type", "application/octet-stream");
+  res.setHeader("Content-Length", String(entry.buffer.length));
+  res.send(entry.buffer);
+});
+
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: { origin: "*" },

@@ -78,11 +78,13 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -145,6 +147,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
     peerPhone: String,
@@ -1117,46 +1120,55 @@ fun ChatScreen(
         )
     }
 
-    // Attachment Picker Dialog (Gallery, Camera, Document)
+    // Telegram-Style Modern Attachment ModalBottomSheet (2x3 Colorful Grid)
     if (showAttachDialog) {
-        AlertDialog(
+        ModalBottomSheet(
             onDismissRequest = { showAttachDialog = false },
-            containerColor = colors.surface,
-            title = { Text("إرسال مرفق مشفّر", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    MessageActionItem(Icons.Rounded.Image, "صورة من المعرض", colors.accent) {
-                        showAttachDialog = false
-                        onPickImage()
+            containerColor = colors.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Text(
+                    text = "إرسال مرفق مشفّر E2EE",
+                    color = colors.textPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    AttachGridItem(Icons.Rounded.Image, "صورة", colors.accent) {
+                        showAttachDialog = false; onPickImage()
                     }
-                    MessageActionItem(Icons.Rounded.PhotoCamera, "التقاط صورة بالكاميرا", AcceptGreen) {
-                        showAttachDialog = false
-                        onTakePhoto()
+                    AttachGridItem(Icons.Rounded.PhotoCamera, "كاميرا", AcceptGreen) {
+                        showAttachDialog = false; onTakePhoto()
                     }
-                    MessageActionItem(Icons.Rounded.VideoLibrary, "مقطع فيديو من المعرض", Color(0xFFA855F7)) {
-                        showAttachDialog = false
-                        onPickVideo()
-                    }
-                    MessageActionItem(Icons.Rounded.Description, "ملف أو مستند (PDF / DOC / ZIP)", WaslGold) {
-                        showAttachDialog = false
-                        onPickFile()
-                    }
-                    MessageActionItem(Icons.Rounded.LocationOn, "مشاركة موقع جغرافي مشفّر", Color(0xFFEF4444)) {
-                        showAttachDialog = false
-                        showLocationDialog = true
-                    }
-                    MessageActionItem(Icons.Rounded.Person, "مشاركة بطاقة جهة اتصال", Color(0xFF0EA5E9)) {
-                        showAttachDialog = false
-                        showContactCardDialog = true
+                    AttachGridItem(Icons.Rounded.VideoLibrary, "فيديو", Color(0xFFA855F7)) {
+                        showAttachDialog = false; onPickVideo()
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showAttachDialog = false }) {
-                    Text("إلغاء", color = colors.textSecondary)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    AttachGridItem(Icons.Rounded.Description, "ملف", WaslGold) {
+                        showAttachDialog = false; onPickFile()
+                    }
+                    AttachGridItem(Icons.Rounded.LocationOn, "موقع", Color(0xFFEF4444)) {
+                        showAttachDialog = false; showLocationDialog = true
+                    }
+                    AttachGridItem(Icons.Rounded.Person, "جهة اتصال", Color(0xFF0EA5E9)) {
+                        showAttachDialog = false; showContactCardDialog = true
+                    }
                 }
+                Spacer(Modifier.height(14.dp))
             }
-        )
+        }
     }
 
     // Forward Message Dialog
@@ -2114,4 +2126,34 @@ internal fun formatChatDateDivider(timestampMillis: Long): String {
     val yesterday = now - 86_400_000L
     if (isSameCalendarDay(timestampMillis, yesterday)) return "أمس"
     return SimpleDateFormat("dd MMM yyyy", Locale("ar")).format(Date(timestampMillis))
+}
+
+@Composable
+private fun AttachGridItem(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit
+) {
+    val colors = LocalWaslColors.current
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .width(86.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(54.dp)
+                .clip(CircleShape)
+                .background(tint.copy(alpha = 0.18f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(26.dp))
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(label, color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+    }
 }

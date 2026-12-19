@@ -848,6 +848,37 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun toggleRoomVoiceRecording() {
+        val roomId = _uiState.value.openRoomId ?: return
+        if (!_uiState.value.isRecordingVoice) {
+            val started = voiceNoteManager.startRecording()
+            _uiState.update { it.copy(isRecordingVoice = started, voiceRecordingSeconds = 0) }
+            if (started) {
+                voiceRecordingTimerJob?.cancel()
+                voiceRecordingTimerJob = viewModelScope.launch {
+                    var secs = 0
+                    while (_uiState.value.isRecordingVoice) {
+                        delay(1000L)
+                        secs++
+                        _uiState.update { it.copy(voiceRecordingSeconds = secs) }
+                    }
+                }
+            }
+        } else {
+            voiceRecordingTimerJob?.cancel()
+            _uiState.update { it.copy(isRecordingVoice = false, voiceRecordingSeconds = 0) }
+            val result = voiceNoteManager.stopAndEncode() ?: return
+            val (base64Audio, durationSec) = result
+            AppConnectionManager.sendRoomMessage(
+                roomId = roomId,
+                id = UUID.randomUUID().toString(),
+                text = "🎤 رسالة صوتية (${durationSec} ث)",
+                kind = MessageKind.VOICE.raw,
+                mediaData = base64Audio
+            )
+        }
+    }
+
     fun startGroupCall(roomId: String, roomName: String, callType: CallType) {
         val myPhone = _uiState.value.localUserId
         val room = _uiState.value.rooms.firstOrNull { it.id == roomId }
