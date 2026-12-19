@@ -8,6 +8,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.scale
 import androidx.compose.runtime.getValue
 import androidx.compose.foundation.layout.Arrangement
@@ -148,7 +149,9 @@ fun GroupCallScreen(
                     Surface(
                         shape = RoundedCornerShape(50),
                         color = if (groupCall.stageMode) WaslGold.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f),
-                        modifier = Modifier.clip(RoundedCornerShape(50))
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable(onClick = onToggleStageMode)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),

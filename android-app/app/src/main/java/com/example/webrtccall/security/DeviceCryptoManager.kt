@@ -365,6 +365,11 @@ class DeviceCryptoManager(context: Context) {
         return rem.coerceAtLeast(0L)
     }
 
+    fun getRemainingPinAttempts(): Int {
+        val fails = prefs.getInt(KEY_PIN_FAILS, 0)
+        return (MAX_PIN_ATTEMPTS - fails).coerceIn(0, MAX_PIN_ATTEMPTS)
+    }
+
     fun verifyPin(candidate: String): Boolean {
         if (getPinLockoutRemainingSeconds() > 0L) return false
         val saltB64 = prefs.getString(KEY_PIN_SALT, null) ?: return true

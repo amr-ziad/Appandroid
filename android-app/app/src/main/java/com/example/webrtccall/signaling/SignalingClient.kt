@@ -98,7 +98,8 @@ class SignalingClient(
             val optionsBuilder = IO.Options.builder()
                 .setReconnection(true)
                 .setReconnectionAttempts(Int.MAX_VALUE)
-                .setReconnectionDelay(1500)
+                .setReconnectionDelay(600)
+                .setReconnectionDelayMax(3000)
             if (!authToken.isNullOrBlank()) {
                 optionsBuilder.setAuth(mapOf("token" to authToken))
             }
@@ -929,6 +930,33 @@ class SignalingClient(
         })
     }
 
+    fun sendSyncRooms(rooms: List<ChatRoom>) {
+        if (rooms.isEmpty()) return
+        val arr = JSONArray()
+        rooms.forEach { r ->
+            arr.put(JSONObject().apply {
+                put("id", r.id)
+                put("name", r.name)
+                put("description", r.description)
+                put("isChannel", r.isChannel)
+                put("ownerPhone", r.ownerPhone)
+                put("admins", JSONArray(r.admins))
+                put("members", JSONArray(r.members))
+                put("inviteCode", r.inviteCode)
+                put("topics", JSONArray(r.topics))
+                put("slowModeSeconds", r.slowModeSeconds)
+                put("protectContent", r.protectContent)
+                put("allowMemberMedia", r.allowMemberMedia)
+                put("allowMemberPolls", r.allowMemberPolls)
+                put("signChannelMessages", r.signChannelMessages)
+                put("requireJoinApproval", r.requireJoinApproval)
+            })
+        }
+        socket?.emit("sync-rooms", JSONObject().apply {
+            put("rooms", arr)
+        })
+    }
+
     fun sendGroupCallRaiseHand(roomId: String, raised: Boolean) {
         socket?.emit("group-call-raise-hand", JSONObject().apply {
             put("roomId", roomId)
@@ -1187,6 +1215,16 @@ class SignalingClient(
         socket?.emit("ping-health", JSONObject().apply {
             put("sentAt", System.currentTimeMillis())
         })
+    }
+
+    fun sendPresenceState(online: Boolean) {
+        socket?.emit("client-presence-state", JSONObject().apply {
+            put("online", online)
+        })
+    }
+
+    fun sendRequestPresenceRefresh() {
+        socket?.emit("request-presence-refresh", JSONObject())
     }
 
     fun isConnected(): Boolean = socket?.connected() == true

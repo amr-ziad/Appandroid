@@ -2,6 +2,7 @@ package com.example.webrtccall.ui.screens
 
 import android.graphics.BitmapFactory
 import android.util.Base64
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -56,6 +57,8 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.Phone
@@ -159,6 +162,7 @@ fun HomeScreen(
     onRespondDeviceApproval: (requestId: String, approved: Boolean) -> Unit = { _, _ -> },
     onRegenerateRecoveryKey: () -> Unit = {},
     onRestoreActiveCall: () -> Unit = {},
+    onToggleActiveCallMute: () -> Unit = {},
     onEndActiveCall: () -> Unit = {},
     onDisconnect: () -> Unit,
     onSelectTab: (AppTab) -> Unit,
@@ -178,6 +182,7 @@ fun HomeScreen(
     onToggleMuteChat: (String) -> Unit,
     onPublishTextStory: (caption: String, bgColorIndex: Int, privacy: String, durationHours: Int) -> Unit = { _, _, _, _ -> },
     onPickImageStory: () -> Unit = {},
+    onPickImageStoryWithMeta: (caption: String, privacy: String, durationHours: Int) -> Unit = { _, _, _ -> onPickImageStory() },
     onMarkStoryViewed: (StoryItem) -> Unit = {},
     onReplyToStory: (StoryItem, String) -> Unit = { _, _ -> },
     onDeleteStory: (String) -> Unit = {},
@@ -250,7 +255,18 @@ fun HomeScreen(
     var showQuickLockSetupDialog by remember { mutableStateOf(false) }
     var quickLockPinDraft by remember { mutableStateOf("") }
     var callFilterMissedOnly by remember { mutableStateOf(false) }
+    var lastSwipedArchivedPhone by remember { mutableStateOf<Pair<String, String>?>(null) }
     var viewingStoryList by remember { mutableStateOf<List<StoryItem>>(emptyList()) }
+
+    BackHandler(enabled = isSearchVisible || state.activeTab != AppTab.CHATS) {
+        when {
+            isSearchVisible -> {
+                isSearchVisible = false
+                onSearchQueryChange("")
+            }
+            state.activeTab != AppTab.CHATS -> onSelectTab(AppTab.CHATS)
+        }
+    }
     var viewingStoryStartIndex by remember { mutableIntStateOf(0) }
     var seenStoryIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var threadOptionsTarget by remember { mutableStateOf<ChatThread?>(null) }
@@ -496,11 +512,22 @@ fun HomeScreen(
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
                         }
-                        IconButton(onClick = onEndActiveCall, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Rounded.CallEnd, contentDescription = "إنهاء", tint = Color.White, modifier = Modifier.size(18.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = onToggleActiveCallMute, modifier = Modifier.size(30.dp)) {
+                                Icon(
+                                    imageVector = if (state.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                                    contentDescription = "كتم الصوت",
+                                    tint = if (state.isMuted) WaslGold else Color.White,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(onClick = onEndActiveCall, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Rounded.CallEnd, contentDescription = "إنهاء", tint = Color.White, modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
                 }
@@ -522,8 +549,11 @@ fun HomeScreen(
             val totalUnread = remember(state.chatThreads) {
                 state.chatThreads.sumOf { if (!it.isArchived && !it.isHiddenVault) it.unreadCount else 0 }
             }
-            val missedCalls = remember(state.callHistory) {
-                state.callHistory.count { it.direction == CallDirection.MISSED }
+            val missedCalls = remember(state.callHistory, state.lastSeenCallsTabMillis, state.activeTab) {
+                if (state.activeTab == AppTab.CALLS) 0
+                else state.callHistory.count {
+                    it.direction == CallDirection.MISSED && it.timestampMillis > state.lastSeenCallsTabMillis
+                }
             }
             Surface(
                 color = colors.surface,
@@ -834,7 +864,10 @@ fun HomeScreen(
                                     onClick = { onOpenChat(thread.peerPhone, thread.peerName) },
                                     onLongClick = { threadOptionsTarget = thread },
                                     onSwipePin = { onTogglePinChat(thread.peerPhone) },
-                                    onSwipeArchive = { onToggleArchiveChat(thread.peerPhone) }
+                                    onSwipeArchive = {
+                                        onToggleArchiveChat(thread.peerPhone)
+                                        lastSwipedArchivedPhone = thread.peerPhone to thread.peerName
+                                    }
                                 )
                                 HorizontalDivider(color = colors.divider, thickness = 0.8.dp)
                             }
@@ -1178,6 +1211,46 @@ fun HomeScreen(
                 }
             }
             }
+
+            // Floating Undo Banner after Swipe-to-Archive
+            lastSwipedArchivedPhone?.let { (archivedPhone, archivedName) ->
+                LaunchedEffect(archivedPhone) {
+                    delay(4500L)
+                    if (lastSwipedArchivedPhone?.first == archivedPhone) {
+                        lastSwipedArchivedPhone = null
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.surface,
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                        .fillMaxWidth()
+                        .border(1.dp, colors.accent.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "تمت أرشفة محادثة $archivedName",
+                            color = colors.textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = {
+                            onToggleArchiveChat(archivedPhone)
+                            lastSwipedArchivedPhone = null
+                        }) {
+                            Text("تراجع", color = WaslGold, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1472,12 +1545,12 @@ fun HomeScreen(
                     OutlinedButton(
                         onClick = {
                             showAddStoryDialog = false
-                            onPickImageStory()
+                            onPickImageStoryWithMeta(storyCaption.trim(), selectedPrivacy, selectedHours)
                         },
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("📷 أو اختر صورة كقصة من المعرض", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text("📷 اختر صورة كقصة (مع التعليق والخصوصية والمدة أعلاه)", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             },
@@ -1783,6 +1856,30 @@ private fun TelegramPhoneLoginScreen(
                         )
 
                         Spacer(Modifier.height(12.dp))
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(bottom = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                "+970" to "🇵🇸 +970",
+                                "+972" to "+972",
+                                "+966" to "🇸🇦 +966",
+                                "+20" to "🇪🇬 +20",
+                                "+971" to "🇦🇪 +971",
+                                "+962" to "🇯🇴 +962",
+                                "+965" to "🇰🇼 +965"
+                            ).forEach { (code, label) ->
+                                FilterChip(
+                                    selected = countryCode == code,
+                                    onClick = { countryCode = code },
+                                    label = { Text(label, fontSize = 11.sp) }
+                                )
+                            }
+                        }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),

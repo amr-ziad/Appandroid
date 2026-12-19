@@ -416,5 +416,6 @@ data class CallUiState(
     val recoveryKey: String = "",
     val pendingDeviceLoginRequest: DeviceLoginRequest? = null,
     val identityKeyChangedPeers: Set<String> = emptySet(),
+    val lastSeenCallsTabMillis: Long = 0L,
     val statusMessage: String? = null
 )

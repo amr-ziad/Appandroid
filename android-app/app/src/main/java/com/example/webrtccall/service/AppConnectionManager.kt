@@ -140,19 +140,24 @@ object AppConnectionManager {
 
             cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    hasSystemInternet = true
+                    val caps = cm.getNetworkCapabilities(network)
+                    val validated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+                    hasSystemInternet = validated
                     if (_isConnected.value) {
                         signalingClient?.sendHealthPing()
+                        signalingClient?.sendRequestPresenceRefresh()
                     } else {
                         _internetStatus.value = InternetStatus.CONNECTING
-                        ensureConnected(ctx)
+                        ensureConnected(ctx, forceReconnect = true)
                     }
                 }
 
                 override fun onLost(network: Network) {
                     val active = cm.activeNetwork
+                    val caps = cm.getNetworkCapabilities(active)
                     val stillOnline = active != null &&
-                        cm.getNetworkCapabilities(active)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+                        caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true &&
+                        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                     hasSystemInternet = stillOnline
                     if (!stillOnline) {
                         _internetStatus.value = InternetStatus.NO_INTERNET
@@ -161,7 +166,8 @@ object AppConnectionManager {
                 }
 
                 override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                    val hasNet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    val hasNet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                     hasSystemInternet = hasNet
                     if (!hasNet) {
                         _internetStatus.value = InternetStatus.NO_INTERNET
@@ -170,7 +176,13 @@ object AppConnectionManager {
                         val downKbps = caps.linkDownstreamBandwidthKbps
                         if (downKbps in 1..300) {
                             _internetStatus.value = InternetStatus.WEAK
+                        } else if (_internetStatus.value == InternetStatus.NO_INTERNET) {
+                            _internetStatus.value = InternetStatus.GOOD
+                            signalingClient?.sendHealthPing()
                         }
+                    } else {
+                        _internetStatus.value = InternetStatus.CONNECTING
+                        ensureConnected(ctx)
                     }
                 }
             })
@@ -178,15 +190,49 @@ object AppConnectionManager {
         }
     }
 
+    @Volatile
+    private var lastPongAtMillis: Long = 0L
+
     private fun startPingMonitor() {
         pingJob?.cancel()
+        lastPongAtMillis = System.currentTimeMillis()
         pingJob = scope.launch {
             while (isActive) {
                 if (signalingClient?.isConnected() == true) {
                     signalingClient?.sendHealthPing()
+                    val sincePong = System.currentTimeMillis() - lastPongAtMillis
+                    if (sincePong > 9_000L) {
+                        _serverPingMs.value = null
+                        _internetStatus.value = if (hasSystemInternet) InternetStatus.CONNECTING else InternetStatus.NO_INTERNET
+                        appContext?.let { ensureConnected(it, forceReconnect = true) }
+                    } else if (sincePong > 5_000L && _internetStatus.value == InternetStatus.GOOD) {
+                        _internetStatus.value = InternetStatus.WEAK
+                    }
+                } else if (hasSystemInternet) {
+                    _internetStatus.value = InternetStatus.CONNECTING
+                } else {
+                    _internetStatus.value = InternetStatus.NO_INTERNET
                 }
-                delay(12_000L)
+                delay(3_500L)
             }
+        }
+    }
+
+    fun onAppForegrounded(context: Context) {
+        val ctx = context.applicationContext
+        appContext = ctx
+        if (signalingClient?.isConnected() == true) {
+            signalingClient?.sendPresenceState(true)
+            signalingClient?.sendHealthPing()
+            signalingClient?.sendRequestPresenceRefresh()
+        } else {
+            ensureConnected(ctx)
+        }
+    }
+
+    fun onAppBackgrounded() {
+        if (signalingClient?.isConnected() == true) {
+            signalingClient?.sendPresenceState(false)
         }
     }
 
@@ -285,6 +331,10 @@ object AppConnectionManager {
         appContext = ctx
         startNetworkHealthWatcher(ctx)
         val storage = CallStorage(ctx)
+        if (_rooms.value.isEmpty()) {
+            val cached = storage.loadRooms()
+            if (cached.isNotEmpty()) _rooms.value = cached
+        }
         if (!storage.isLoggedIn()) return
 
         if (hasSystemInternet && !isSocketConnected()) {
@@ -350,6 +400,7 @@ object AppConnectionManager {
                 }
 
                 override fun onHealthPongReceived(rttMs: Int) {
+                    lastPongAtMillis = System.currentTimeMillis()
                     _serverPingMs.value = rttMs
                     if (_isConnected.value && hasSystemInternet) {
                         _internetStatus.value = if (rttMs > 450) {
@@ -581,13 +632,22 @@ object AppConnectionManager {
 
                 override fun onRoomsListUpdated(rooms: List<ChatRoom>) {
                     val gc = getGroupCrypto(ctx)
-                    val decryptedRooms = rooms.map { r ->
+                    val decryptedServerRooms = rooms.map { r ->
                         r.copy(messages = r.messages.map { m ->
                             if (m.text.startsWith(GroupCryptoManager.PREFIX)) m.copy(text = gc.decryptForRoom(r.id, m.text))
                             else m
                         })
                     }
-                    _rooms.value = decryptedRooms
+                    val localRooms = _rooms.value.ifEmpty { storage.loadRooms() }
+                    val leftIds = storage.getExplicitlyLeftRoomIds()
+                    val serverIds = decryptedServerRooms.map { it.id }.toSet()
+                    val missingOnServer = localRooms.filter { it.id !in serverIds && it.id !in leftIds }
+                    val merged = CallStorage.mergeRooms(localRooms, decryptedServerRooms, leftIds)
+                    _rooms.value = merged
+                    storage.saveRooms(merged)
+                    if (missingOnServer.isNotEmpty()) {
+                        signalingClient?.sendSyncRooms(missingOnServer)
+                    }
                 }
 
                 override fun onRoomMessageReceived(message: RoomMessage) {
@@ -598,10 +658,11 @@ object AppConnectionManager {
                     _rooms.update { list ->
                         list.map { room ->
                             if (room.id == decryptedMsg.roomId && room.messages.none { it.id == decryptedMsg.id }) {
-                                room.copy(messages = room.messages + decryptedMsg)
+                                room.copy(messages = (room.messages + decryptedMsg).takeLast(120))
                             } else room
                         }
                     }
+                    storage.saveRooms(_rooms.value)
                 }
 
                 override fun onRoomKeyReceived(roomId: String, fromUserId: String, senderPublicKey: String?, encryptedKey: String) {
@@ -620,6 +681,7 @@ object AppConnectionManager {
                                 } else r
                             }
                         }
+                        storage.saveRooms(_rooms.value)
                     }
                 }
 
@@ -1028,6 +1090,13 @@ object AppConnectionManager {
     }
 
     fun sendLeaveRoom(roomId: String) {
+        appContext?.let { ctx ->
+            val st = CallStorage(ctx)
+            st.markRoomExplicitlyLeft(roomId)
+            val remaining = _rooms.value.filterNot { it.id == roomId }
+            _rooms.value = remaining
+            st.saveRooms(remaining)
+        }
         signalingClient?.sendLeaveRoom(roomId)
     }
 

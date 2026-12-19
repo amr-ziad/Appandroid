@@ -2,6 +2,7 @@ package com.example.webrtccall.ui.screens
 
 import android.graphics.BitmapFactory
 import android.util.Base64
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -29,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Comment
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
+import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.AttachFile
@@ -43,6 +46,7 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PersonRemove
 import androidx.compose.material.icons.rounded.Poll
 import androidx.compose.material.icons.rounded.PushPin
@@ -55,11 +59,14 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Switch
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -130,9 +137,14 @@ fun RoomScreen(
     onStartGroupCall: (CallType) -> Unit = {}
 ) {
     val colors = LocalWaslColors.current
+    val ctx = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var draft by remember { mutableStateOf("") }
     var activeTopic by remember(room.id) { mutableStateOf("عام") }
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var showRoomSearch by remember { mutableStateOf(false) }
+    var roomSearchQuery by remember { mutableStateOf("") }
+    var replyingToRoomMsg by remember { mutableStateOf<RoomMessage?>(null) }
     var showPollDialog by remember { mutableStateOf(false) }
     var showAddMembersDialog by remember { mutableStateOf(false) }
     var showManageDialog by remember { mutableStateOf(false) }
@@ -150,9 +162,13 @@ fun RoomScreen(
     val pinnedMsg = remember(room.messages, room.pinnedMessageId) {
         room.messages.firstOrNull { it.id == room.pinnedMessageId }
     }
-    val topicMessages = remember(room.messages, activeTopic, room.topics) {
-        if (room.topics.size <= 1) room.messages
+    val topicMessages = remember(room.messages, activeTopic, room.topics, roomSearchQuery) {
+        val base = if (room.topics.size <= 1) room.messages
         else room.messages.filter { it.topicName == activeTopic || (activeTopic == "عام" && it.topicName.isBlank()) }
+        val q = roomSearchQuery.trim()
+        if (q.isEmpty()) base else base.filter {
+            it.text.contains(q, ignoreCase = true) || it.senderName.contains(q, ignoreCase = true)
+        }
     }
 
     Column(
@@ -210,19 +226,79 @@ fun RoomScreen(
                         Icon(Icons.Rounded.Videocam, contentDescription = "مكالمة جماعية فيديو", tint = colors.accent)
                     }
                 }
-                if (canPost && canPoll) {
-                    IconButton(onClick = { showPollDialog = true }) {
-                        Icon(Icons.Rounded.Poll, contentDescription = "استطلاع رأي", tint = WaslGold)
-                    }
-                }
                 if (isAdmin) {
                     IconButton(onClick = { showAddMembersDialog = true }) {
                         Icon(Icons.Rounded.GroupAdd, contentDescription = "إضافة أعضاء", tint = AcceptGreen)
                     }
                 }
-                IconButton(onClick = { showManageDialog = true }) {
-                    Icon(Icons.Rounded.AdminPanelSettings, contentDescription = "إدارة المجموعة", tint = colors.textPrimary)
+                Box {
+                    IconButton(onClick = { showOverflowMenu = true }) {
+                        Icon(Icons.Rounded.MoreVert, contentDescription = "خيارات المجموعة", tint = colors.textPrimary)
+                    }
+                    DropdownMenu(
+                        expanded = showOverflowMenu,
+                        onDismissRequest = { showOverflowMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("بحث داخل المجموعة") },
+                            leadingIcon = { Icon(Icons.Rounded.Search, null, tint = colors.accent) },
+                            onClick = {
+                                showOverflowMenu = false
+                                showRoomSearch = !showRoomSearch
+                                if (!showRoomSearch) roomSearchQuery = ""
+                            }
+                        )
+                        if (canPost && canPoll) {
+                            DropdownMenuItem(
+                                text = { Text("إنشاء استطلاع رأي / اختبار") },
+                                leadingIcon = { Icon(Icons.Rounded.Poll, null, tint = WaslGold) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showPollDialog = true
+                                }
+                            )
+                        }
+                        if (isAdmin) {
+                            DropdownMenuItem(
+                                text = { Text("إضافة أعضاء") },
+                                leadingIcon = { Icon(Icons.Rounded.GroupAdd, null, tint = AcceptGreen) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showAddMembersDialog = true
+                                }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("إدارة ${if (room.isChannel) "القناة" else "المجموعة"} والصلاحيات") },
+                            leadingIcon = { Icon(Icons.Rounded.AdminPanelSettings, null, tint = colors.textPrimary) },
+                            onClick = {
+                                showOverflowMenu = false
+                                showManageDialog = true
+                            }
+                        )
+                    }
                 }
+            }
+        }
+
+        if (showRoomSearch) {
+            Surface(color = colors.surface, modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = roomSearchQuery,
+                    onValueChange = { roomSearchQuery = it },
+                    placeholder = { Text("ابحث في رسائل المجموعة...", fontSize = 13.sp) },
+                    singleLine = true,
+                    trailingIcon = {
+                        IconButton(onClick = {
+                            roomSearchQuery = ""
+                            showRoomSearch = false
+                        }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "إغلاق البحث")
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+                )
             }
         }
 
@@ -337,7 +413,20 @@ fun RoomScreen(
             contentPadding = PaddingValues(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(topicMessages, key = { it.id }) { msg ->
+            itemsIndexed(topicMessages, key = { _, it -> it.id }) { idx, msg ->
+                val prev = topicMessages.getOrNull(idx - 1)
+                if (prev == null || !isSameCalendarDay(prev.timestampMillis, msg.timestampMillis)) {
+                    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
+                        Surface(shape = RoundedCornerShape(50), color = colors.surface.copy(alpha = 0.88f)) {
+                            Text(
+                                text = formatChatDateDivider(msg.timestampMillis),
+                                color = colors.textSecondary,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
                 RoomMessageBubble(
                     message = msg,
                     isFromMe = msg.senderPhone == myPhone,
@@ -351,6 +440,24 @@ fun RoomScreen(
         }
 
         if (canPost) {
+            replyingToRoomMsg?.let { rMsg ->
+                Surface(color = colors.surface, modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.Reply, null, tint = colors.accent, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("رد على ${rMsg.senderName}", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(rMsg.text.take(50), color = colors.textSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        IconButton(onClick = { replyingToRoomMsg = null }, modifier = Modifier.size(26.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = "إلغاء الرد", tint = colors.textSecondary, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
             Surface(color = colors.surface, modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
@@ -387,7 +494,10 @@ fun RoomScreen(
                         onClick = {
                             val t = draft.trim()
                             if (t.isNotEmpty()) {
-                                onSendTopicMessage(t, activeTopic)
+                                val r = replyingToRoomMsg
+                                val finalBody = if (r != null) "↩️ ${r.senderName}: ${r.text.take(36)}\n$t" else t
+                                onSendTopicMessage(finalBody, activeTopic)
+                                replyingToRoomMsg = null
                                 draft = ""
                             }
                         },
@@ -622,6 +732,7 @@ fun RoomScreen(
                                             onClick = {
                                                 if (room.inviteCode.isNotBlank()) {
                                                     clipboard.setText(AnnotatedString(room.inviteCode))
+                                                    Toast.makeText(ctx, "تم نسخ رمز الدعوة ✓", Toast.LENGTH_SHORT).show()
                                                 }
                                             },
                                             colors = ButtonDefaults.buttonColors(containerColor = colors.card)
@@ -726,7 +837,10 @@ fun RoomScreen(
                                     modifier = Modifier.clickable { clipboard.setText(AnnotatedString(room.inviteCode)) }
                                 )
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    TextButton(onClick = { clipboard.setText(AnnotatedString(room.inviteCode)) }) {
+                                    TextButton(onClick = {
+                                        clipboard.setText(AnnotatedString(room.inviteCode))
+                                        Toast.makeText(ctx, "تم نسخ رمز الدعوة ✓", Toast.LENGTH_SHORT).show()
+                                    }) {
                                         Text("نسخ", color = colors.accent, fontSize = 11.sp)
                                     }
                                     if (isAdmin) {
@@ -1050,6 +1164,34 @@ fun RoomScreen(
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (canPost) {
+                        TextButton(onClick = {
+                            replyingToRoomMsg = msg
+                            selectedMsgForAction = null
+                        }) {
+                            Icon(Icons.AutoMirrored.Rounded.Reply, null, tint = colors.accent)
+                            Spacer(Modifier.width(8.dp))
+                            Text("رد على الرسالة", color = colors.textPrimary)
+                        }
+                    }
+                    if (msg.text.isNotBlank()) {
+                        TextButton(onClick = {
+                            if (room.protectContent && !isAdmin) {
+                                Toast.makeText(ctx, "🔒 النسخ معطّل في هذه المجموعة المحمية", Toast.LENGTH_SHORT).show()
+                            } else {
+                                clipboard.setText(AnnotatedString(msg.text))
+                                Toast.makeText(ctx, "تم نسخ النص ✓", Toast.LENGTH_SHORT).show()
+                            }
+                            selectedMsgForAction = null
+                        }) {
+                            Icon(Icons.Rounded.Lock, null, tint = if (room.protectContent && !isAdmin) RejectRed else colors.textSecondary)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (room.protectContent && !isAdmin) "النسخ محمي ومقفل" else "نسخ النص",
+                                color = if (room.protectContent && !isAdmin) RejectRed else colors.textPrimary
+                            )
+                        }
+                    }
                     TextButton(onClick = {
                         commentTargetMsg = msg
                         selectedMsgForAction = null

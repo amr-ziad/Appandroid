@@ -1,6 +1,8 @@
 package com.example.webrtccall.ui.screens
 
+import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -27,6 +29,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -50,6 +53,8 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
@@ -127,6 +132,7 @@ import com.example.webrtccall.model.ChatWallpaper
 import com.example.webrtccall.model.DirectMessage
 import com.example.webrtccall.model.InternetStatus
 import com.example.webrtccall.model.MessageKind
+import com.example.webrtccall.model.OnlineUser
 import com.example.webrtccall.model.PendingAttachment
 import com.example.webrtccall.ui.components.ConnectivityStatusBanner
 import com.example.webrtccall.ui.components.WaslAvatar
@@ -172,6 +178,7 @@ fun ChatScreen(
     uploadProgressMap: Map<String, Int> = emptyMap(),
     messages: List<DirectMessage>,
     forwardTargets: List<Pair<String, String>> = emptyList(),
+    availableContacts: List<OnlineUser> = emptyList(),
     quickReplies: List<String> = emptyList(),
     onAddQuickReply: (String) -> Unit = {},
     onBack: () -> Unit,
@@ -481,12 +488,15 @@ fun ChatScreen(
             }
         }
 
-        // Messages Area
-        LazyColumn(
-            state = listState,
+        // Messages Area with Date Dividers + Floating Scroll-to-Bottom Button
+        Box(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+        ) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -570,7 +580,28 @@ fun ChatScreen(
                 }
             }
 
-            items(paginatedMessages, key = { it.id }) { msg ->
+            itemsIndexed(paginatedMessages, key = { _, it -> it.id }) { idx, msg ->
+                val prevMsg = paginatedMessages.getOrNull(idx - 1)
+                val showDateHeader = prevMsg == null || !isSameCalendarDay(prevMsg.timestampMillis, msg.timestampMillis)
+                if (showDateHeader) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = colors.surface.copy(alpha = 0.88f)
+                        ) {
+                            Text(
+                                text = formatChatDateDivider(msg.timestampMillis),
+                                color = colors.textSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
                 val isUploading = msg.id in uploadingMessageIds ||
                     (msg.isFromMe && !msg.isDelivered && msg.kind != MessageKind.TEXT && internetStatus != InternetStatus.GOOD)
                 val uploadPct = uploadProgressMap[msg.id]
@@ -629,6 +660,37 @@ fun ChatScreen(
                         onTogglePlayVoice = { onTogglePlayVoice(msg.id, msg.text) },
                         onCycleVoiceSpeed = onCycleVoiceSpeed
                     )
+                }
+            }
+        }
+
+            val showScrollDown = paginatedMessages.size > 6 &&
+                (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) < (listState.layoutInfo.totalItemsCount - 2)
+            if (showScrollDown) {
+                Surface(
+                    shape = CircleShape,
+                    color = colors.surface,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(14.dp)
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            coroutineScope.launch {
+                                val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                                listState.animateScrollToItem(lastIdx)
+                            }
+                        }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "النزول لآخر رسالة",
+                            tint = colors.accent,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
                 }
             }
         }
@@ -1431,7 +1493,7 @@ fun ChatScreen(
         )
     }
 
-    // Contact Card Share Dialog
+    // Contact Card Share Dialog (Pick from Wasl Friends OR Enter Manually)
     if (showContactCardDialog) {
         var cName by remember { mutableStateOf("") }
         var cPhone by remember { mutableStateOf("") }
@@ -1441,7 +1503,38 @@ fun ChatScreen(
             title = { Text("مشاركة بطاقة جهة اتصال", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = cName, onValueChange = { cName = it }, label = { Text("الاسم") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    if (availableContacts.isNotEmpty()) {
+                        Text("اختر بسرعة من أصدقائك على وَصل:", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        LazyColumn(modifier = Modifier.heightIn(max = 150.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            items(availableContacts.take(15), key = { it.userId }) { friend ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = colors.bg,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            onSendContactCard(friend.name, friend.userId)
+                                            showContactCardDialog = false
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        WaslAvatar(seed = friend.userId, name = friend.name, size = 30.dp, avatarRef = friend.avatarBase64, borderBg = colors.bg)
+                                        Spacer(Modifier.width(8.dp))
+                                        Column {
+                                            Text(friend.name, color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                            Text(friend.userId, color = colors.textSecondary, fontSize = 10.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalDivider(color = colors.divider)
+                    }
+                    OutlinedTextField(value = cName, onValueChange = { cName = it }, label = { Text("أو أدخل الاسم يدويًا") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = cPhone, onValueChange = { cPhone = it }, label = { Text("رقم الجوال") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
             },
@@ -1673,13 +1766,54 @@ private fun WaslMessageBubble(
                                 val displayStr = if (isSpoiler) cleanText.removePrefix("||").removeSuffix("||") else cleanText
                                 val styled = remember(displayStr) { formatRichText(displayStr) }
                                 Text(text = styled, color = colors.textPrimary, fontSize = (15f * fontScale).sp)
+                                val firstUrl = remember(displayStr) {
+                                    Regex("https?://\\S+").find(displayStr)?.value
+                                }
+                                if (!firstUrl.isNullOrBlank()) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = Color.Black.copy(alpha = 0.2f),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                runCatching {
+                                                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(firstUrl)))
+                                                }
+                                            }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(Icons.Rounded.Link, null, tint = colors.accent, modifier = Modifier.size(14.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = "فتح الرابط في المتصفح",
+                                                color = colors.accent,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                         MessageKind.LOCATION -> {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.padding(vertical = 4.dp)
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        runCatching {
+                                            val geoUri = Uri.parse("geo:0,0?q=${Uri.encode(message.text)}")
+                                            ctx.startActivity(Intent(Intent.ACTION_VIEW, geoUri))
+                                        }
+                                    }
+                                    .padding(vertical = 4.dp)
                             ) {
                                 Box(
                                     modifier = Modifier.size(40.dp).clip(CircleShape).background(RejectRed.copy(alpha = 0.2f)),
@@ -1688,7 +1822,7 @@ private fun WaslMessageBubble(
                                     Icon(Icons.Rounded.LocationOn, null, tint = RejectRed, modifier = Modifier.size(22.dp))
                                 }
                                 Column {
-                                    Text("موقع جغرافي مشفّر", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text("موقع جغرافي مشفّر • اضغط للفتح في الخرائط", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                     Text(message.text, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                                 }
                             }
@@ -1965,4 +2099,19 @@ private fun formatRichText(raw: String): AnnotatedString = buildAnnotatedString 
         append(ch)
         i++
     }
+}
+
+internal fun isSameCalendarDay(t1: Long, t2: Long): Boolean {
+    val c1 = java.util.Calendar.getInstance().apply { timeInMillis = t1 }
+    val c2 = java.util.Calendar.getInstance().apply { timeInMillis = t2 }
+    return c1.get(java.util.Calendar.YEAR) == c2.get(java.util.Calendar.YEAR) &&
+        c1.get(java.util.Calendar.DAY_OF_YEAR) == c2.get(java.util.Calendar.DAY_OF_YEAR)
+}
+
+internal fun formatChatDateDivider(timestampMillis: Long): String {
+    val now = System.currentTimeMillis()
+    if (isSameCalendarDay(timestampMillis, now)) return "اليوم"
+    val yesterday = now - 86_400_000L
+    if (isSameCalendarDay(timestampMillis, yesterday)) return "أمس"
+    return SimpleDateFormat("dd MMM yyyy", Locale("ar")).format(Date(timestampMillis))
 }

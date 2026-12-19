@@ -524,7 +524,13 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(identityKeyChangedPeers = peers) }
             }
         }
-        _uiState.update { it.copy(recoveryKey = crypto.getOrCreateRecoveryKey()) }
+        _uiState.update {
+            it.copy(
+                rooms = storage.loadRooms(),
+                recoveryKey = crypto.getOrCreateRecoveryKey(),
+                lastSeenCallsTabMillis = storage.getLastSeenCallsTabMillis()
+            )
+        }
         // Auto-remove old cached files exceeding autoCacheCleanDays
         viewModelScope.launch(Dispatchers.IO) {
             val maxAgeMs = storage.getAutoCacheCleanDays() * 86_400_000L
@@ -715,7 +721,13 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
     // --- Telegram-Style Navigation & Direct Messaging ---
 
     fun selectTab(tab: AppTab) {
-        _uiState.update { it.copy(activeTab = tab) }
+        if (tab == AppTab.CALLS) {
+            val now = System.currentTimeMillis()
+            storage.setLastSeenCallsTabMillis(now)
+            _uiState.update { it.copy(activeTab = tab, lastSeenCallsTabMillis = now) }
+        } else {
+            _uiState.update { it.copy(activeTab = tab) }
+        }
     }
 
     fun selectFolder(folder: ChatFolder) {
@@ -1430,6 +1442,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             AppConnectionManager.sendSyncContacts(listOf(norm))
         }
         storage.markThreadRead(norm)
+        AppConnectionManager.notifyMessagesChanged()
         AppConnectionManager.sendMessageRead(norm)
         val msgs = storage.loadMessagesForPeer(norm)
         val initialSafety = crypto.computeSafetyNumber(norm)
@@ -2213,6 +2226,8 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun getPinLockoutRemainingSeconds(): Long = crypto.getPinLockoutRemainingSeconds()
+
+    fun getRemainingPinAttempts(): Int = crypto.getRemainingPinAttempts()
 
     fun blockUser(phone: String) {
         val updated = storage.blockPhone(phone)

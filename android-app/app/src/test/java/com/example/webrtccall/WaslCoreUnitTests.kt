@@ -1,6 +1,8 @@
 package com.example.webrtccall
 
 import com.example.webrtccall.data.CallStorage
+import com.example.webrtccall.model.ChatRoom
+import com.example.webrtccall.model.RoomMessage
 import com.example.webrtccall.security.DeviceCryptoManager
 import com.example.webrtccall.security.GroupCryptoManager
 import java.nio.charset.StandardCharsets
@@ -110,5 +112,27 @@ class WaslCoreUnitTests {
         forgedVerifier.initVerify(pair.public)
         forgedVerifier.update("forged_nonce".toByteArray(StandardCharsets.UTF_8))
         assertFalse(forgedVerifier.verify(sig))
+    }
+
+    @Test
+    fun mergeRooms_preservesLocalRoomsAfterServerRestartAndUnionsMessages() {
+        val m1 = RoomMessage(id = "m1", roomId = "r1", senderPhone = "+970599111111", senderName = "أحمد", text = "أهلاً", timestampMillis = 1000L)
+        val m2 = RoomMessage(id = "m2", roomId = "r1", senderPhone = "+970599222222", senderName = "خالد", text = "مرحباً", timestampMillis = 2000L)
+        val localRoom1 = ChatRoom(id = "r1", name = "مجموعة العمل", isChannel = false, ownerPhone = "+970599111111", members = listOf("+970599111111"), memberCount = 1, messages = listOf(m1))
+        val localOnlyRoom = ChatRoom(id = "r2", name = "العائلة", isChannel = false, ownerPhone = "+970599111111", members = listOf("+970599111111"), memberCount = 1, messages = emptyList())
+        val remoteRoom1 = ChatRoom(id = "r1", name = "مجموعة العمل", isChannel = false, ownerPhone = "+970599111111", members = listOf("+970599111111", "+970599222222"), memberCount = 2, messages = listOf(m2))
+
+        // Server restarted and lost r2; merge must keep r2 and union m1+m2 for r1!
+        val merged = CallStorage.mergeRooms(listOf(localRoom1, localOnlyRoom), listOf(remoteRoom1))
+        assertEquals(2, merged.size)
+        val r1 = merged.first { it.id == "r1" }
+        assertEquals(listOf("m1", "m2"), r1.messages.map { it.id })
+        assertEquals(2, r1.memberCount)
+        assertTrue(merged.any { it.id == "r2" })
+
+        // Explicitly left room must stay removed
+        val mergedAfterLeave = CallStorage.mergeRooms(listOf(localRoom1, localOnlyRoom), listOf(remoteRoom1), setOf("r2"))
+        assertEquals(1, mergedAfterLeave.size)
+        assertFalse(mergedAfterLeave.any { it.id == "r2" })
     }
 }

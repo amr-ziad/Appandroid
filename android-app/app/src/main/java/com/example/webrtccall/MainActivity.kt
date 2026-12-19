@@ -39,6 +39,10 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: CallViewModel by viewModels()
     private var pendingBackupPassphrase: String = ""
+    private var lastBackgroundedAtMillis: Long = 0L
+    private var pendingStoryCaption: String = ""
+    private var pendingStoryPrivacy: String = "contacts"
+    private var pendingStoryHours: Int = 24
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -96,7 +100,13 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.GetContent()
     ) { uri ->
         if (uri != null) {
-            viewModel.publishImageStory(uri)
+            viewModel.publishImageStory(
+                uri = uri,
+                caption = pendingStoryCaption,
+                privacy = pendingStoryPrivacy,
+                durationHours = pendingStoryHours
+            )
+            pendingStoryCaption = ""
         }
     }
 
@@ -166,8 +176,11 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                DisposableEffect(state.isScreenshotBlocked) {
-                    if (state.isScreenshotBlocked) {
+                val openRoomProtected = state.openRoomId != null &&
+                    state.rooms.firstOrNull { it.id == state.openRoomId }?.protectContent == true
+                val shouldBlockScreenshots = state.isScreenshotBlocked || openRoomProtected
+                DisposableEffect(shouldBlockScreenshots) {
+                    if (shouldBlockScreenshots) {
                         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     } else {
                         window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -180,6 +193,8 @@ class MainActivity : ComponentActivity() {
                         AppLockScreen(
                             onVerifyPin = { pin -> viewModel.unlockWithPin(pin) },
                             getLockoutRemainingSeconds = { viewModel.getPinLockoutRemainingSeconds() },
+                            getRemainingAttempts = { viewModel.getRemainingPinAttempts() },
+                            isPowerSaving = state.powerSavingMode,
                             isBiometricAvailable = BiometricHelper.isAvailable(this@MainActivity),
                             onBiometricUnlockRequest = { onErr ->
                                 BiometricHelper.authenticate(
@@ -257,6 +272,7 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                     inActiveCall && !state.isCallMinimized -> {
+                        BackHandler { viewModel.minimizeActiveCall() }
                         VoiceCallScreen(
                             state = state,
                             onToggleMute = { viewModel.toggleMute() },
@@ -353,6 +369,7 @@ class MainActivity : ComponentActivity() {
                             uploadProgressMap = state.uploadProgressMap,
                             messages = state.activeThreadMessages,
                             forwardTargets = forwardTargets,
+                            availableContacts = state.onlineUsers,
                             quickReplies = state.quickReplies,
                             onAddQuickReply = { qr -> viewModel.addQuickReply(qr) },
                             onBack = { viewModel.closeChat() },
@@ -512,6 +529,9 @@ class MainActivity : ComponentActivity() {
                             onRestoreActiveCall = {
                                 viewModel.restoreActiveCall()
                             },
+                            onToggleActiveCallMute = {
+                                viewModel.toggleMute()
+                            },
                             onEndActiveCall = {
                                 viewModel.endCall()
                             },
@@ -587,7 +607,16 @@ class MainActivity : ComponentActivity() {
                             onPublishTextStory = { caption, bgIdx, privacy, hours ->
                                 viewModel.publishTextStory(caption, bgIdx, privacy, hours)
                             },
+                            onPickImageStoryWithMeta = { cap, priv, hrs ->
+                                pendingStoryCaption = cap
+                                pendingStoryPrivacy = priv
+                                pendingStoryHours = hrs
+                                storyImagePickerLauncher.launch("image/*")
+                            },
                             onPickImageStory = {
+                                pendingStoryCaption = ""
+                                pendingStoryPrivacy = "contacts"
+                                pendingStoryHours = 24
                                 storyImagePickerLauncher.launch("image/*")
                             },
                             onMarkStoryViewed = { story ->
@@ -766,6 +795,26 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        lastBackgroundedAtMillis = System.currentTimeMillis()
+        com.example.webrtccall.service.AppConnectionManager.onAppBackgrounded()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        com.example.webrtccall.service.AppConnectionManager.onAppForegrounded(this)
+        val state = viewModel.uiState.value
+        val mins = state.autoLockMinutes
+        if (state.isAppLockEnabled && mins > 0 && lastBackgroundedAtMillis > 0L) {
+            val elapsedMs = System.currentTimeMillis() - lastBackgroundedAtMillis
+            if (elapsedMs >= mins * 60_000L) {
+                viewModel.lockAppNow()
+            }
+        }
+        lastBackgroundedAtMillis = 0L
     }
 
     override fun onNewIntent(intent: Intent) {

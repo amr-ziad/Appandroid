@@ -2,6 +2,7 @@ package com.example.webrtccall.ui.screens
 
 import android.os.Build
 import android.os.PowerManager
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -967,10 +968,12 @@ fun TelegramFullSettingsScreen(
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val settingsCtx = LocalContext.current
                         Button(
                             onClick = {
                                 if (state.recoveryKey.isNotBlank()) {
                                     clipboard.setText(AnnotatedString(state.recoveryKey))
+                                    Toast.makeText(settingsCtx, "تم نسخ رمز الاسترداد ✓", Toast.LENGTH_SHORT).show()
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = colors.primary),

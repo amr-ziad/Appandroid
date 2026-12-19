@@ -63,6 +63,8 @@ import kotlin.math.roundToInt
 fun AppLockScreen(
     onVerifyPin: (String) -> Boolean,
     getLockoutRemainingSeconds: () -> Long = { 0L },
+    getRemainingAttempts: () -> Int = { 5 },
+    isPowerSaving: Boolean = false,
     isBiometricAvailable: Boolean = false,
     onBiometricUnlockRequest: (onError: (String) -> Unit) -> Unit = {}
 ) {
@@ -87,16 +89,20 @@ fun AppLockScreen(
         }
     }
 
-    val pulseTransition = rememberInfiniteTransition(label = "lock_glow")
-    val haloScale by pulseTransition.animateFloat(
-        initialValue = 1.0f,
-        targetValue = 1.16f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1800, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "halo"
-    )
+    val haloScale = if (isPowerSaving) {
+        1.0f
+    } else {
+        val pulseTransition = rememberInfiniteTransition(label = "lock_glow")
+        pulseTransition.animateFloat(
+            initialValue = 1.0f,
+            targetValue = 1.16f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1800, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "halo"
+        ).value
+    }
 
     fun onDigit(d: String) {
         val lockout = getLockoutRemainingSeconds()
@@ -115,7 +121,8 @@ fun AppLockScreen(
                 errorText = if (rem > 0L) {
                     "محاولات خاطئة كثيرة — انتظر ${rem} ثانية"
                 } else {
-                    "رمز الأمان غير صحيح"
+                    val left = getRemainingAttempts()
+                    "رمز الأمان غير صحيح (متبقي $left محاولات)"
                 }
                 shakeTrigger++
                 entered = ""

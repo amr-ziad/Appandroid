@@ -63,6 +63,7 @@ setInterval(() => {
   }
 }, 120_000).unref();
 
+const ENFORCE_JWT = Boolean(process.env.JWT_SECRET);
 const JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(32).toString("hex");
 const DATA_DIR = path.join(__dirname, "data");
 const STORE_PATH = path.join(DATA_DIR, "store.json");
@@ -337,11 +338,12 @@ function buildContactPresence(phone, fallbackName, viewerPhone = null) {
   const showLastSeen = viewerPhone ? canViewerSeeSetting(phone, viewerPhone, lastSeenVis) : lastSeenVis === "everyone";
 
   // Reciprocal Last Seen: if viewer hides their own last seen, they only see approximate (-1)
+  const isActivelyOnline = Boolean(onlineInfo && !onlineInfo.isBackgrounded);
   const resolvedLastSeen = !showLastSeen
     ? -1
-    : viewerHidesLastSeen && !onlineInfo
+    : viewerHidesLastSeen && !isActivelyOnline
       ? -1
-      : (onlineInfo ? Date.now() : (profile?.lastSeen || 0));
+      : (isActivelyOnline ? Date.now() : (profile?.lastSeen || 0));
 
   return {
     userId: phone,
@@ -349,7 +351,7 @@ function buildContactPresence(phone, fallbackName, viewerPhone = null) {
     username: profile?.username || "",
     bio: profile?.bio || "",
     avatarBase64: showPhoto ? (profile?.activePhoto || null) : null,
-    isOnline: showLastSeen && !viewerHidesLastSeen ? Boolean(onlineInfo) : false,
+    isOnline: showLastSeen && !viewerHidesLastSeen ? isActivelyOnline : false,
     inCall: Boolean(onlineInfo?.inCall),
     lastSeen: resolvedLastSeen,
     publicKey: publicKeys.get(phone) || null,
@@ -636,13 +638,13 @@ const io = new Server(server, {
   cors: { origin: "*" },
   maxHttpBufferSize: 8 * 1024 * 1024, // 8MB for E2EE voice notes, documents & videos
   perMessageDeflate: { threshold: 1024 }, // Only compress payloads > 1KB to keep ICE/typing ultra-low-latency
-  pingTimeout: 20000,
-  pingInterval: 10000,
+  pingTimeout: 5000,
+  pingInterval: 4000,
 });
 
-// Optional JWT middleware when JWT_SECRET is configured
+// Optional JWT middleware when JWT_SECRET env var is configured
 io.use((socket, next) => {
-  if (!JWT_SECRET) return next();
+  if (!ENFORCE_JWT) return next();
   const token = socket.handshake.auth?.token || socket.handshake.headers?.authorization?.replace("Bearer ", "");
   const check = verifyJwt(token);
   if (!check.valid) return next(new Error("Unauthorized"));
@@ -898,6 +900,29 @@ io.on("connection", (socket) => {
     userFavorites.set(userId, new Set(phones.map((p) => String(p).trim()).filter(Boolean)));
   });
 
+  // Real-time foreground/background presence push (<150ms across all contacts!)
+  socket.on("client-presence-state", ({ online } = {}) => {
+    const userId = socket.data.userId;
+    if (!userId) return;
+    const entry = connectedUsers.get(userId);
+    const isOnlineNow = Boolean(online);
+    if (entry) {
+      entry.isBackgrounded = !isOnlineNow;
+    }
+    const prev = userProfiles.get(userId) || { name: userId };
+    userProfiles.set(userId, { ...prev, lastSeen: Date.now() });
+    notifyWatchersOfPresence(userId, false);
+    if (isOnlineNow) {
+      sendScopedContactsTo(userId, socket);
+    }
+  });
+
+  socket.on("request-presence-refresh", () => {
+    const userId = socket.data.userId;
+    if (!userId) return;
+    sendScopedContactsTo(userId, socket);
+  });
+
   // 24h Ephemeral Stories (contacts-only, RAM-only, Telegram-style gradient/privacy/duration/viewers)
   socket.on("publish-story", ({ id, caption, imageBase64, bgColorIndex, privacy, durationHours }) => {
     const userId = socket.data.userId;
@@ -1149,6 +1174,46 @@ io.on("connection", (socket) => {
         messageId,
         emoji: emoji || "",
       });
+    }
+  });
+
+  // Re-hydrate rooms from client cache after ephemeral server restart (offline-first sync)
+  socket.on("sync-rooms", ({ rooms: clientRooms }) => {
+    const userId = socket.data.userId;
+    if (!userId || !Array.isArray(clientRooms)) return;
+    let changed = false;
+    for (const r of clientRooms.slice(0, 30)) {
+      if (!r || !r.id || !r.name || rooms.has(r.id)) continue;
+      const members = Array.isArray(r.members) ? Array.from(new Set([userId, ...r.members.filter(Boolean)])) : [userId];
+      if (!members.includes(userId) && r.ownerPhone !== userId) continue;
+      const restored = {
+        id: String(r.id),
+        name: String(r.name).trim().slice(0, 60),
+        description: String(r.description || "").slice(0, 180),
+        isChannel: Boolean(r.isChannel),
+        ownerPhone: r.ownerPhone || userId,
+        admins: Array.isArray(r.admins) && r.admins.length > 0 ? r.admins : [r.ownerPhone || userId],
+        members,
+        mutedMembers: [],
+        pendingRequests: [],
+        slowModeSeconds: Number(r.slowModeSeconds || 0),
+        protectContent: Boolean(r.protectContent),
+        allowMemberMedia: r.allowMemberMedia !== false,
+        allowMemberPolls: r.allowMemberPolls !== false,
+        signChannelMessages: r.signChannelMessages !== false,
+        requireJoinApproval: Boolean(r.requireJoinApproval),
+        pinnedMessageId: null,
+        recentActions: [`🔄 تمت استعادة ${r.isChannel ? "القناة" : "المجموعة"} تلقائيًا`],
+        inviteCode: String(r.inviteCode || crypto.randomBytes(3).toString("hex").toUpperCase()),
+        topics: Array.isArray(r.topics) && r.topics.length > 0 ? r.topics : ["عام"],
+        messages: [],
+      };
+      rooms.set(restored.id, restored);
+      changed = true;
+    }
+    if (changed) {
+      saveStore();
+      emitUserRooms(userId, socket);
     }
   });
 

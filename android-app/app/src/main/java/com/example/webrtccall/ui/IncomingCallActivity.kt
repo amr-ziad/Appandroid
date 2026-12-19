@@ -13,6 +13,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,13 +24,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -53,6 +58,7 @@ import com.example.webrtccall.ui.theme.MidnightBg
 import com.example.webrtccall.ui.theme.RejectRed
 import com.example.webrtccall.ui.theme.TextPrimary
 import com.example.webrtccall.ui.theme.TextSecondary
+import com.example.webrtccall.ui.theme.WaslGold
 import com.example.webrtccall.ui.theme.WebRtcCallTheme
 
 /**
@@ -139,11 +145,12 @@ private fun IncomingCallScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(
-                Brush.verticalGradient(
-                    colors = listOf(Color(0xFF111A36), MidnightBg, Color(0xFF070A14))
+                Brush.radialGradient(
+                    colors = listOf(Color(0xFF0F3544), MidnightBg, Color(0xFF040910)),
+                    radius = 1200f
                 )
             )
-            .padding(horizontal = 28.dp, vertical = 56.dp)
+            .padding(horizontal = 28.dp, vertical = 52.dp)
     ) {
         Column(
             modifier = Modifier.fillMaxSize(),
@@ -151,13 +158,28 @@ private fun IncomingCallScreen(
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = Color.White.copy(alpha = 0.08f),
+                    modifier = Modifier.border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Rounded.Lock, null, tint = WaslGold, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("وَصل • مكالمة مشفّرة DTLS-SRTP", color = TextPrimary.copy(alpha = 0.9f), fontSize = 11.sp)
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
                 Text(
-                    text = if (callType == CallType.VIDEO) "مكالمة فيديو واردة" else "مكالمة صوتية واردة",
-                    color = AccentCyan,
+                    text = if (callType == CallType.VIDEO) "مكالمة فيديو واردة..." else "مكالمة صوتية واردة...",
+                    color = AcceptGreen,
                     fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium
+                    fontWeight = FontWeight.SemiBold
                 )
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(
                     text = callerName,
                     color = TextPrimary,
@@ -210,26 +232,35 @@ private fun IncomingCallScreen(
                         )
                     }
                     Spacer(Modifier.height(10.dp))
-                    Text("رفض", color = TextSecondary, fontSize = 14.sp)
+                    Text("رفض", color = RejectRed, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 }
 
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    IconButton(
-                        onClick = onAccept,
-                        modifier = Modifier
-                            .size(72.dp)
-                            .clip(CircleShape)
-                            .background(AcceptGreen)
-                    ) {
-                        Icon(
-                            imageVector = if (callType == CallType.VIDEO) Icons.Rounded.Videocam else Icons.Rounded.Call,
-                            contentDescription = "قبول",
-                            tint = Color.White,
-                            modifier = Modifier.size(32.dp)
+                    Box(contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier
+                                .size(72.dp)
+                                .scale(pulse)
+                                .clip(CircleShape)
+                                .background(AcceptGreen.copy(alpha = 0.28f))
                         )
+                        IconButton(
+                            onClick = onAccept,
+                            modifier = Modifier
+                                .size(72.dp)
+                                .clip(CircleShape)
+                                .background(AcceptGreen)
+                        ) {
+                            Icon(
+                                imageVector = if (callType == CallType.VIDEO) Icons.Rounded.Videocam else Icons.Rounded.Call,
+                                contentDescription = "رد",
+                                tint = Color.White,
+                                modifier = Modifier.size(32.dp)
+                            )
+                        }
                     }
                     Spacer(Modifier.height(10.dp))
-                    Text("قبول", color = TextSecondary, fontSize = 14.sp)
+                    Text("رد", color = AcceptGreen, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }

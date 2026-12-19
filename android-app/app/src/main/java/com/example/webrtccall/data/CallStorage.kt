@@ -7,17 +7,23 @@ import com.example.webrtccall.model.CallDirection
 import com.example.webrtccall.model.CustomChatFolder
 import com.example.webrtccall.model.CallHistoryItem
 import com.example.webrtccall.model.CallType
+import com.example.webrtccall.model.ChatRoom
 import com.example.webrtccall.model.ChatThread
 import com.example.webrtccall.model.ChatWallpaper
 import com.example.webrtccall.model.DirectMessage
 import com.example.webrtccall.model.MessageKind
+import com.example.webrtccall.model.PollOptionItem
 import com.example.webrtccall.model.PrivacyVisibility
 import com.example.webrtccall.model.ProfilePhotoItem
+import com.example.webrtccall.model.RoomMessage
+import com.example.webrtccall.security.DeviceCryptoManager
+import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 
 class CallStorage(context: Context) {
 
+    private val appCtx = context.applicationContext
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val db = WaslLocalDatabase.getInstance(context)
 
@@ -557,8 +563,189 @@ class CallStorage(context: Context) {
     fun markThreadRead(peerPhone: String) {
         val norm = normalizePhone(peerPhone)
         val unreadMap = loadUnreadMap().toMutableMap()
-        unreadMap.remove(norm)
+        val keysToRemove = unreadMap.keys.filter { it == norm || phonesMatch(it, norm) }
+        keysToRemove.forEach { unreadMap.remove(it) }
         saveUnreadMap(unreadMap)
+    }
+
+    fun getLastSeenCallsTabMillis(): Long = prefs.getLong("last_seen_calls_tab_ms", 0L)
+
+    fun setLastSeenCallsTabMillis(ts: Long) {
+        prefs.edit().putLong("last_seen_calls_tab_ms", ts).apply()
+    }
+
+    // --- Encrypted Local Rooms Persistence (Offline-First + Survives Server Restarts) ---
+
+    fun getExplicitlyLeftRoomIds(): Set<String> =
+        prefs.getStringSet("explicitly_left_rooms", emptySet())?.toSet() ?: emptySet()
+
+    fun markRoomExplicitlyLeft(roomId: String) {
+        val next = getExplicitlyLeftRoomIds() + roomId
+        prefs.edit().putStringSet("explicitly_left_rooms", next).apply()
+    }
+
+    @Synchronized
+    fun saveRooms(rooms: List<ChatRoom>) {
+        runCatching {
+            val arr = JSONArray()
+            rooms.forEach { r ->
+                arr.put(JSONObject().apply {
+                    put("id", r.id)
+                    put("name", r.name)
+                    put("description", r.description)
+                    put("isChannel", r.isChannel)
+                    put("ownerPhone", r.ownerPhone)
+                    put("admins", JSONArray(r.admins))
+                    put("members", JSONArray(r.members))
+                    put("mutedMembers", JSONArray(r.mutedMembers))
+                    put("pendingRequests", JSONArray(r.pendingRequests))
+                    put("memberCount", r.memberCount)
+                    put("slowModeSeconds", r.slowModeSeconds)
+                    put("protectContent", r.protectContent)
+                    put("allowMemberMedia", r.allowMemberMedia)
+                    put("allowMemberPolls", r.allowMemberPolls)
+                    put("signChannelMessages", r.signChannelMessages)
+                    put("requireJoinApproval", r.requireJoinApproval)
+                    if (!r.pinnedMessageId.isNullOrBlank()) put("pinnedMessageId", r.pinnedMessageId)
+                    put("recentActions", JSONArray(r.recentActions.take(25)))
+                    put("inviteCode", r.inviteCode)
+                    put("topics", JSONArray(r.topics))
+                    val msgsArr = JSONArray()
+                    r.messages.takeLast(120).forEach { m ->
+                        msgsArr.put(JSONObject().apply {
+                            put("id", m.id)
+                            put("roomId", m.roomId)
+                            put("senderPhone", m.senderPhone)
+                            put("senderName", m.senderName)
+                            put("text", m.text)
+                            put("kind", m.kind.raw)
+                            if (!m.mediaData.isNullOrBlank()) put("mediaData", m.mediaData)
+                            if (!m.fileName.isNullOrBlank()) put("fileName", m.fileName)
+                            put("topicName", m.topicName)
+                            if (!m.pollQuestion.isNullOrBlank()) put("pollQuestion", m.pollQuestion)
+                            put("quizCorrectIndex", m.quizCorrectIndex)
+                            val optsArr = JSONArray()
+                            m.pollOptions.forEach { opt ->
+                                optsArr.put(JSONObject().apply {
+                                    put("id", opt.id)
+                                    put("label", opt.label)
+                                    put("votes", JSONArray(opt.votes))
+                                })
+                            }
+                            put("pollOptions", optsArr)
+                            put("reactions", JSONObject(m.reactions))
+                            put("comments", JSONArray(m.comments))
+                            put("viewsCount", m.viewsCount)
+                            put("timestampMillis", m.timestampMillis)
+                        })
+                    }
+                    put("messages", msgsArr)
+                })
+            }
+            val crypto = DeviceCryptoManager(appCtx)
+            val encrypted = crypto.encryptLocalBytes(arr.toString().toByteArray(Charsets.UTF_8))
+            File(appCtx.filesDir, "wasl_rooms_cache.enc").writeBytes(encrypted)
+        }
+    }
+
+    @Synchronized
+    fun loadRooms(): List<ChatRoom> {
+        val file = File(appCtx.filesDir, "wasl_rooms_cache.enc")
+        if (!file.exists()) return emptyList()
+        return runCatching {
+            val crypto = DeviceCryptoManager(appCtx)
+            val plain = String(crypto.decryptLocalBytes(file.readBytes()), Charsets.UTF_8)
+            val arr = JSONArray(plain)
+            val leftIds = getExplicitlyLeftRoomIds()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id")
+                    if (id.isBlank() || id in leftIds) continue
+                    fun strList(key: String): List<String> {
+                        val ja = o.optJSONArray(key) ?: return emptyList()
+                        return (0 until ja.length()).mapNotNull { ja.optString(it).takeIf { s -> s.isNotBlank() } }
+                    }
+                    val msgsArr = o.optJSONArray("messages")
+                    val msgs = buildList {
+                        if (msgsArr != null) {
+                            for (j in 0 until msgsArr.length()) {
+                                val mo = msgsArr.optJSONObject(j) ?: continue
+                                val optsArr = mo.optJSONArray("pollOptions")
+                                val opts = buildList {
+                                    if (optsArr != null) {
+                                        for (k in 0 until optsArr.length()) {
+                                            val oo = optsArr.optJSONObject(k) ?: continue
+                                            val vArr = oo.optJSONArray("votes")
+                                            val votes = if (vArr != null) (0 until vArr.length()).map { vArr.optString(it) } else emptyList()
+                                            add(PollOptionItem(oo.optInt("id", k), oo.optString("label"), votes))
+                                        }
+                                    }
+                                }
+                                val rObj = mo.optJSONObject("reactions")
+                                val reactions = buildMap {
+                                    if (rObj != null) {
+                                        val keys = rObj.keys()
+                                        while (keys.hasNext()) {
+                                            val k = keys.next()
+                                            put(k, rObj.optInt(k, 1))
+                                        }
+                                    }
+                                }
+                                val cArr = mo.optJSONArray("comments")
+                                val comments = if (cArr != null) (0 until cArr.length()).map { cArr.optString(it) } else emptyList()
+                                add(
+                                    RoomMessage(
+                                        id = mo.optString("id"),
+                                        roomId = mo.optString("roomId", id),
+                                        senderPhone = mo.optString("senderPhone"),
+                                        senderName = mo.optString("senderName"),
+                                        text = mo.optString("text"),
+                                        kind = MessageKind.fromRaw(mo.optString("kind", "text")),
+                                        mediaData = mo.optString("mediaData").takeIf { it.isNotBlank() && it != "null" },
+                                        fileName = mo.optString("fileName").takeIf { it.isNotBlank() && it != "null" },
+                                        topicName = mo.optString("topicName", "عام"),
+                                        pollQuestion = mo.optString("pollQuestion").takeIf { it.isNotBlank() && it != "null" },
+                                        quizCorrectIndex = mo.optInt("quizCorrectIndex", -1),
+                                        pollOptions = opts,
+                                        reactions = reactions,
+                                        comments = comments,
+                                        viewsCount = mo.optInt("viewsCount", 1),
+                                        timestampMillis = mo.optLong("timestampMillis", System.currentTimeMillis())
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    val members = strList("members")
+                    add(
+                        ChatRoom(
+                            id = id,
+                            name = o.optString("name"),
+                            description = o.optString("description"),
+                            isChannel = o.optBoolean("isChannel", false),
+                            ownerPhone = o.optString("ownerPhone"),
+                            admins = strList("admins"),
+                            members = members,
+                            mutedMembers = strList("mutedMembers"),
+                            pendingRequests = strList("pendingRequests"),
+                            memberCount = o.optInt("memberCount", members.size.coerceAtLeast(1)),
+                            slowModeSeconds = o.optInt("slowModeSeconds", 0),
+                            protectContent = o.optBoolean("protectContent", false),
+                            allowMemberMedia = o.optBoolean("allowMemberMedia", true),
+                            allowMemberPolls = o.optBoolean("allowMemberPolls", true),
+                            signChannelMessages = o.optBoolean("signChannelMessages", true),
+                            requireJoinApproval = o.optBoolean("requireJoinApproval", false),
+                            pinnedMessageId = o.optString("pinnedMessageId").takeIf { it.isNotBlank() && it != "null" },
+                            recentActions = strList("recentActions"),
+                            inviteCode = o.optString("inviteCode"),
+                            topics = strList("topics").ifEmpty { listOf("عام") },
+                            messages = msgs
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 
     @Synchronized
@@ -876,6 +1063,32 @@ class CallStorage(context: Context) {
                     "آخر ظهور $date"
                 }
             }
+        }
+
+        fun mergeRooms(
+            localRooms: List<ChatRoom>,
+            remoteRooms: List<ChatRoom>,
+            explicitlyLeftIds: Set<String> = emptySet()
+        ): List<ChatRoom> {
+            val byId = LinkedHashMap<String, ChatRoom>()
+            localRooms.filterNot { it.id in explicitlyLeftIds }.forEach { byId[it.id] = it }
+            remoteRooms.filterNot { it.id in explicitlyLeftIds }.forEach { remote ->
+                val existing = byId[remote.id]
+                if (existing == null) {
+                    byId[remote.id] = remote
+                } else {
+                    val mergedMsgs = (existing.messages + remote.messages)
+                        .associateBy { it.id }
+                        .values
+                        .sortedBy { it.timestampMillis }
+                    byId[remote.id] = remote.copy(
+                        members = (existing.members + remote.members).distinct(),
+                        memberCount = maxOf(remote.memberCount, (existing.members + remote.members).distinct().size),
+                        messages = mergedMsgs
+                    )
+                }
+            }
+            return byId.values.toList()
         }
     }
 }

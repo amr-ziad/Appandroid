@@ -9,6 +9,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -41,16 +43,22 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.webrtccall.model.CallPhase
 import com.example.webrtccall.model.CallUiState
@@ -229,16 +237,26 @@ fun VideoCallScreen(
                 }
             }
 
-            // Local Camera Picture-in-Picture Preview
+            // Local Camera Picture-in-Picture Preview (Draggable anywhere on screen!)
             if (state.isCameraOn) {
+                var pipOffsetX by remember { mutableFloatStateOf(0f) }
+                var pipOffsetY by remember { mutableFloatStateOf(0f) }
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(top = 100.dp, end = 16.dp)
+                        .offset { IntOffset(pipOffsetX.roundToInt(), pipOffsetY.roundToInt()) }
                         .width(114.dp)
                         .height(164.dp)
                         .clip(RoundedCornerShape(18.dp))
-                        .border(2.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
+                        .border(2.dp, Color.White.copy(alpha = 0.4f), RoundedCornerShape(18.dp))
+                        .pointerInput(Unit) {
+                            detectDragGestures { change, dragAmount ->
+                                change.consume()
+                                pipOffsetX = (pipOffsetX + dragAmount.x).coerceIn(-650f, 120f)
+                                pipOffsetY = (pipOffsetY + dragAmount.y).coerceIn(-120f, 950f)
+                            }
+                        }
                 ) {
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
@@ -359,97 +377,117 @@ fun VideoCallScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 14.dp, horizontal = 10.dp),
+                            .padding(vertical = 12.dp, horizontal = 8.dp),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(
-                            onClick = onToggleMute,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(if (state.isMuted) Color.White else Color.White.copy(alpha = 0.16f))
-                        ) {
-                            Icon(
-                                imageVector = if (state.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                                contentDescription = "صوت",
-                                tint = if (state.isMuted) MidnightBg else Color.White
-                            )
-                        }
-
-                        IconButton(
-                            onClick = onToggleCamera,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(if (!state.isCameraOn) Color.White else Color.White.copy(alpha = 0.16f))
-                        ) {
-                            Icon(
-                                imageVector = if (state.isCameraOn) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
-                                contentDescription = "كاميرا",
-                                tint = if (!state.isCameraOn) MidnightBg else Color.White
-                            )
-                        }
-
-                        IconButton(
-                            onClick = onSwitchCamera,
-                            modifier = Modifier
-                                .size(46.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.16f))
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Cameraswitch,
-                                contentDescription = "تبديل الكاميرا",
-                                tint = Color.White
-                            )
-                        }
-
-                        IconButton(
-                            onClick = onToggleScreenShare,
-                            modifier = Modifier
-                                .size(46.dp)
-                                .clip(CircleShape)
-                                .background(if (state.isScreenSharing) AccentCyan else Color.White.copy(alpha = 0.16f))
-                        ) {
-                            Icon(
-                                imageVector = if (state.isScreenSharing) Icons.AutoMirrored.Rounded.StopScreenShare else Icons.AutoMirrored.Rounded.ScreenShare,
-                                contentDescription = "مشاركة الشاشة",
-                                tint = if (state.isScreenSharing) MidnightBg else Color.White
-                            )
-                        }
-
-                        Box {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             IconButton(
-                                onClick = onToggleChat,
+                                onClick = onToggleMute,
                                 modifier = Modifier
-                                    .size(48.dp)
+                                    .size(46.dp)
                                     .clip(CircleShape)
-                                    .background(if (state.isChatOpen) AccentCyan else Color.White.copy(alpha = 0.16f))
+                                    .background(if (state.isMuted) Color.White else Color.White.copy(alpha = 0.16f))
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.ChatBubbleOutline,
-                                    contentDescription = "دردشة",
-                                    tint = if (state.isChatOpen) MidnightBg else Color.White
+                                    imageVector = if (state.isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                                    contentDescription = "صوت",
+                                    tint = if (state.isMuted) MidnightBg else Color.White
                                 )
                             }
-                            if (state.unreadChatCount > 0) {
-                                Box(
+                            Spacer(Modifier.height(3.dp))
+                            Text(if (state.isMuted) "مكتوم" else "صوت", color = Color.White.copy(alpha = 0.85f), fontSize = 10.sp)
+                        }
+
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            IconButton(
+                                onClick = onToggleCamera,
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(CircleShape)
+                                    .background(if (!state.isCameraOn) Color.White else Color.White.copy(alpha = 0.16f))
+                            ) {
+                                Icon(
+                                    imageVector = if (state.isCameraOn) Icons.Rounded.Videocam else Icons.Rounded.VideocamOff,
+                                    contentDescription = "كاميرا",
+                                    tint = if (!state.isCameraOn) MidnightBg else Color.White
+                                )
+                            }
+                            Spacer(Modifier.height(3.dp))
+                            Text("كاميرا", color = Color.White.copy(alpha = 0.85f), fontSize = 10.sp)
+                        }
+
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            IconButton(
+                                onClick = onSwitchCamera,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.16f))
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Cameraswitch,
+                                    contentDescription = "تبديل الكاميرا",
+                                    tint = Color.White
+                                )
+                            }
+                            Spacer(Modifier.height(3.dp))
+                            Text("تبديل", color = Color.White.copy(alpha = 0.85f), fontSize = 10.sp)
+                        }
+
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            IconButton(
+                                onClick = onToggleScreenShare,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(if (state.isScreenSharing) AccentCyan else Color.White.copy(alpha = 0.16f))
+                            ) {
+                                Icon(
+                                    imageVector = if (state.isScreenSharing) Icons.AutoMirrored.Rounded.StopScreenShare else Icons.AutoMirrored.Rounded.ScreenShare,
+                                    contentDescription = "مشاركة الشاشة",
+                                    tint = if (state.isScreenSharing) MidnightBg else Color.White
+                                )
+                            }
+                            Spacer(Modifier.height(3.dp))
+                            Text("شاشة", color = Color.White.copy(alpha = 0.85f), fontSize = 10.sp)
+                        }
+
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Box {
+                                IconButton(
+                                    onClick = onToggleChat,
                                     modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .size(18.dp)
+                                        .size(46.dp)
                                         .clip(CircleShape)
-                                        .background(RejectRed),
-                                    contentAlignment = Alignment.Center
+                                        .background(if (state.isChatOpen) AccentCyan else Color.White.copy(alpha = 0.16f))
                                 ) {
-                                    Text(
-                                        text = "${state.unreadChatCount}",
-                                        color = Color.White,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold
+                                    Icon(
+                                        imageVector = Icons.Rounded.ChatBubbleOutline,
+                                        contentDescription = "دردشة",
+                                        tint = if (state.isChatOpen) MidnightBg else Color.White
                                     )
                                 }
+                                if (state.unreadChatCount > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(18.dp)
+                                            .clip(CircleShape)
+                                            .background(RejectRed),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "${state.unreadChatCount}",
+                                            color = Color.White,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
                             }
+                            Spacer(Modifier.height(3.dp))
+                            Text("دردشة", color = Color.White.copy(alpha = 0.85f), fontSize = 10.sp)
                         }
 
                         IconButton(

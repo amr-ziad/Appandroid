@@ -7,6 +7,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 
 // Wasl Signature Palette — Obsidian Teal & Emerald Gold
 val MidnightBg = Color(0xFF07111A)
@@ -98,7 +100,10 @@ fun WebRtcCallTheme(
     val palette = if (darkTheme) DarkPalette else LightPalette
     val waslColors = if (darkTheme) WaslDarkColors else WaslLightColors
 
-    CompositionLocalProvider(LocalWaslColors provides waslColors) {
+    CompositionLocalProvider(
+        LocalWaslColors provides waslColors,
+        LocalLayoutDirection provides LayoutDirection.Rtl
+    ) {
         MaterialTheme(
             colorScheme = palette,
             content = content
