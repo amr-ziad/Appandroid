@@ -79,6 +79,7 @@ class SignalingClient(
         fun onAuthPendingApproval(requestId: String, message: String) {}
         fun onDeviceLoginRequest(request: com.example.webrtccall.model.DeviceLoginRequest) {}
         fun onSessionTransferred(reason: String) {}
+        fun onActiveSessionsUpdated(sessions: List<com.example.webrtccall.model.ActiveSessionItem>) {}
     }
 
     private var socket: Socket? = null
@@ -158,6 +159,28 @@ class SignalingClient(
                 on("session-transferred") { args ->
                     val obj = args.firstOrNull() as? JSONObject ?: return@on
                     listener.onSessionTransferred(obj.optString("reason", "تم نقل الجلسة إلى جهاز آخر"))
+                }
+
+                on("active-sessions-list") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    val arr = obj.optJSONArray("sessions") ?: JSONArray()
+                    val list = buildList {
+                        for (i in 0 until arr.length()) {
+                            val item = arr.optJSONObject(i) ?: continue
+                            add(
+                                com.example.webrtccall.model.ActiveSessionItem(
+                                    sessionId = item.optString("sessionId"),
+                                    deviceId = item.optString("deviceId"),
+                                    deviceName = item.optString("deviceName", "جهاز أندرويد"),
+                                    platform = item.optString("platform", "Android"),
+                                    connectedAtMillis = item.optLong("connectedAt", System.currentTimeMillis()),
+                                    lastSeenMillis = item.optLong("lastSeen", System.currentTimeMillis()),
+                                    isCurrent = item.optBoolean("isCurrent", false)
+                                )
+                            )
+                        }
+                    }
+                    listener.onActiveSessionsUpdated(list)
                 }
 
                 on(Socket.EVENT_DISCONNECT) {
@@ -1225,6 +1248,16 @@ class SignalingClient(
 
     fun sendRequestPresenceRefresh() {
         socket?.emit("request-presence-refresh", JSONObject())
+    }
+
+    fun sendRequestActiveSessions() {
+        socket?.emit("request-active-sessions", JSONObject())
+    }
+
+    fun sendRevokeSession(sessionId: String) {
+        socket?.emit("revoke-session", JSONObject().apply {
+            put("sessionId", sessionId)
+        })
     }
 
     fun isConnected(): Boolean = socket?.connected() == true

@@ -17,6 +17,7 @@ import com.example.webrtccall.model.PrivacyVisibility
 import com.example.webrtccall.model.ProfilePhotoItem
 import com.example.webrtccall.model.RoomMessage
 import com.example.webrtccall.security.DeviceCryptoManager
+import com.example.webrtccall.security.EncryptedPrefsWrapper
 import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
@@ -24,7 +25,7 @@ import org.json.JSONObject
 class CallStorage(context: Context) {
 
     private val appCtx = context.applicationContext
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs: android.content.SharedPreferences = EncryptedPrefsWrapper(context, PREFS_NAME)
     private val db = WaslLocalDatabase.getInstance(context)
 
     init {
@@ -574,6 +575,30 @@ class CallStorage(context: Context) {
         prefs.edit().putLong("last_seen_calls_tab_ms", ts).apply()
     }
 
+    fun isHideNotificationPreview(): Boolean = prefs.getBoolean("hide_notification_preview", false)
+
+    fun setHideNotificationPreview(hide: Boolean) {
+        prefs.edit().putBoolean("hide_notification_preview", hide).apply()
+    }
+
+    fun isWipeOnFailedPin(): Boolean = prefs.getBoolean("wipe_on_failed_pin", false)
+
+    fun setWipeOnFailedPin(enabled: Boolean) {
+        prefs.edit().putBoolean("wipe_on_failed_pin", enabled).apply()
+    }
+
+    /**
+     * Silently wipes Secret Vault chats and sensitive local vault metadata (triggered by Duress PIN or 10 failed PINs).
+     */
+    @Synchronized
+    fun wipeSecretVaultAndSensitiveData() {
+        val vaultPhones = getHiddenVaultPhones()
+        vaultPhones.forEach { ph ->
+            db.clearMessagesForPeer(ph)
+        }
+        prefs.edit().remove("hidden_vault_phones").apply()
+    }
+
     // --- Encrypted Local Rooms Persistence (Offline-First + Survives Server Restarts) ---
 
     fun getExplicitlyLeftRoomIds(): Set<String> =
@@ -764,11 +789,11 @@ class CallStorage(context: Context) {
                 ?: phone
             val lastPreview = when (last.kind) {
                 MessageKind.VOICE -> "🎤 رسالة صوتية (${last.durationSec} ث)"
-                MessageKind.IMAGE -> "🖼️ صورة مشفّرة"
-                MessageKind.VIDEO -> "🎬 فيديو مشفّر"
-                MessageKind.FILE -> "📎 ملف مشفّر"
+                MessageKind.IMAGE -> "🖼️ صورة"
+                MessageKind.VIDEO -> "🎬 فيديو"
+                MessageKind.FILE -> "📎 ملف"
                 MessageKind.LOCATION -> "📍 موقع جغرافي"
-                MessageKind.CONTACT -> "👤 بطاقة جهة اتصال"
+                MessageKind.CONTACT -> "👤 جهة اتصال"
                 MessageKind.TEXT -> last.text
             }
             val archivedSet = getArchivedPhones()
@@ -893,6 +918,61 @@ class CallStorage(context: Context) {
         prefs.edit().remove(KEY_CALL_HISTORY).apply()
     }
 
+    fun isLinkPreviewsEnabled(): Boolean = prefs.getBoolean(KEY_LINK_PREVIEWS_ENABLED, true)
+    fun setLinkPreviewsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_LINK_PREVIEWS_ENABLED, enabled).apply()
+    }
+
+    fun isAdaptiveVideoBitrateEnabled(): Boolean = prefs.getBoolean(KEY_ADAPTIVE_VIDEO_BITRATE, true)
+    fun setAdaptiveVideoBitrateEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_ADAPTIVE_VIDEO_BITRATE, enabled).apply()
+    }
+
+    fun getVerifiedPeers(): Set<String> = prefs.getStringSet(KEY_VERIFIED_PEERS, emptySet())?.toSet() ?: emptySet()
+    fun setPeerVerified(phone: String, verified: Boolean): Set<String> {
+        val norm = normalizePhone(phone)
+        val set = getVerifiedPeers().toMutableSet()
+        if (verified) set.add(norm) else set.remove(norm)
+        prefs.edit().putStringSet(KEY_VERIFIED_PEERS, set).apply()
+        return set
+    }
+
+    fun hasVaultPin(): Boolean = !prefs.getString(KEY_VAULT_PIN_HASH, null).isNullOrBlank()
+    fun setVaultPin(pin: String?) {
+        if (pin.isNullOrBlank()) {
+            prefs.edit().remove(KEY_VAULT_PIN_HASH).apply()
+        } else {
+            val hash = java.security.MessageDigest.getInstance("SHA-256")
+                .digest("WASL_VAULT_PIN:$pin".toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+            prefs.edit().putString(KEY_VAULT_PIN_HASH, hash).apply()
+        }
+    }
+
+    fun verifyVaultPin(pin: String): Boolean {
+        val stored = prefs.getString(KEY_VAULT_PIN_HASH, null) ?: return true
+        val actual = java.security.MessageDigest.getInstance("SHA-256")
+            .digest("WASL_VAULT_PIN:$pin".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return java.security.MessageDigest.isEqual(stored.toByteArray(), actual.toByteArray())
+    }
+
+    fun getBackupSchedule(): String = prefs.getString(KEY_BACKUP_SCHEDULE, "off") ?: "off"
+    fun setBackupSchedule(mode: String) {
+        prefs.edit().putString(KEY_BACKUP_SCHEDULE, mode).apply()
+    }
+
+    fun getLastBackupTimestamp(): Long = prefs.getLong(KEY_LAST_BACKUP_TS, 0L)
+    fun setLastBackupTimestamp(ts: Long) {
+        prefs.edit().putLong(KEY_LAST_BACKUP_TS, ts).apply()
+    }
+
+    fun loadMessagesPage(peerPhone: String, limit: Int = 50, beforeTimestampMillis: Long = Long.MAX_VALUE): List<DirectMessage> {
+        return db.loadMessagesPage(peerPhone, limit, beforeTimestampMillis)
+    }
+
+    fun countMessagesForPeer(peerPhone: String): Int = db.countMessagesForPeer(peerPhone)
+
     private fun saveCallHistory(items: List<CallHistoryItem>) {
         val arr = JSONArray()
         items.forEach { item ->
@@ -963,6 +1043,12 @@ class CallStorage(context: Context) {
         private const val KEY_POWER_SAVING = "power_saving_mode"
         private const val KEY_PRIVACY_ALLOW_EX = "privacy_allow_exceptions"
         private const val KEY_PRIVACY_DENY_EX = "privacy_deny_exceptions"
+        private const val KEY_LINK_PREVIEWS_ENABLED = "link_previews_enabled"
+        private const val KEY_ADAPTIVE_VIDEO_BITRATE = "adaptive_video_bitrate"
+        private const val KEY_VERIFIED_PEERS = "verified_safety_peers"
+        private const val KEY_VAULT_PIN_HASH = "vault_pin_hash_v1"
+        private const val KEY_BACKUP_SCHEDULE = "backup_schedule_mode"
+        private const val KEY_LAST_BACKUP_TS = "last_backup_timestamp"
         private const val MAX_HISTORY_ITEMS = 50
         private const val MAX_MESSAGES = 500
 

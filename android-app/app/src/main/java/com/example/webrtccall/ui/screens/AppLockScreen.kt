@@ -160,7 +160,7 @@ fun AppLockScreen(
                     ) {
                         Icon(Icons.Rounded.Shield, null, tint = WaslGold, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("وَصل • حماية مشفّرة", color = TextPrimary.copy(alpha = 0.85f), fontSize = 11.sp)
+                        Text("وَصل", color = TextPrimary.copy(alpha = 0.85f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
 
@@ -201,7 +201,7 @@ fun AppLockScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "محمي بتشفير PBKDF2 ومفاتيح الجهاز",
+                    text = "أدخل رمز المرور للمتابعة",
                     color = TextSecondary,
                     fontSize = 12.sp
                 )

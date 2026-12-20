@@ -108,6 +108,12 @@ object AppConnectionManager {
     private val _onlineUsers = MutableStateFlow<List<OnlineUser>>(emptyList())
     val onlineUsers: StateFlow<List<OnlineUser>> = _onlineUsers.asStateFlow()
 
+    private val _activeSessions = MutableStateFlow<List<com.example.webrtccall.model.ActiveSessionItem>>(emptyList())
+    val activeSessions: StateFlow<List<com.example.webrtccall.model.ActiveSessionItem>> = _activeSessions.asStateFlow()
+
+    private val _networkSwitchEvent = MutableStateFlow(0L)
+    val networkSwitchEvent: StateFlow<Long> = _networkSwitchEvent.asStateFlow()
+
     private var pingJob: Job? = null
     private var networkCallbackRegistered = false
     @Volatile
@@ -143,6 +149,7 @@ object AppConnectionManager {
                     val caps = cm.getNetworkCapabilities(network)
                     val validated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
                     hasSystemInternet = validated
+                    _networkSwitchEvent.value = System.currentTimeMillis()
                     if (_isConnected.value) {
                         signalingClient?.sendHealthPing()
                         signalingClient?.sendRequestPresenceRefresh()
@@ -237,6 +244,23 @@ object AppConnectionManager {
     }
 
     private fun flushPendingOutgoingQueue(ctx: Context) {
+        val db = com.example.webrtccall.data.WaslLocalDatabase.getInstance(ctx)
+        val persistedItems = runCatching { db.loadAllOutbox() }.getOrDefault(emptyList())
+        persistedItems.forEach { item ->
+            db.removeOutbox(item.id)
+            sendEncryptedDirectMessage(
+                context = ctx,
+                id = item.id,
+                toUserId = item.peerPhone,
+                plainText = item.body,
+                timestamp = System.currentTimeMillis(),
+                kind = item.kind,
+                replyToId = item.replyToId,
+                replyToPreview = item.replyToPreview,
+                expiresAt = item.expiresAtMillis,
+                durationSec = item.durationSec
+            )
+        }
         val snapshot = synchronized(pendingOutgoingQueue) {
             val copy = pendingOutgoingQueue.toList()
             pendingOutgoingQueue.clear()
@@ -782,6 +806,10 @@ object AppConnectionManager {
                 override fun onSessionTransferred(reason: String) {
                     _authSecurityNotice.value = "🔐 $reason"
                 }
+
+                override fun onActiveSessionsUpdated(sessions: List<com.example.webrtccall.model.ActiveSessionItem>) {
+                    _activeSessions.value = sessions
+                }
             }
         )
         val recKey = pendingRecoveryKeyForNextConnect
@@ -850,9 +878,24 @@ object AppConnectionManager {
     ) {
         val normTo = CallStorage.normalizePhone(toUserId)
         if (signalingClient?.isConnected() != true) {
+            runCatching {
+                com.example.webrtccall.data.WaslLocalDatabase.getInstance(context).enqueueOutbox(
+                    com.example.webrtccall.data.WaslLocalDatabase.PersistedOutboxItem(
+                        id = id,
+                        peerPhone = normTo,
+                        body = plainText,
+                        kind = kind,
+                        replyToId = replyToId,
+                        replyToPreview = replyToPreview,
+                        durationSec = durationSec,
+                        expiresAtMillis = expiresAt
+                    )
+                )
+            }
             pendingOutgoingQueue.add(
                 PendingOutgoingMessage(id, normTo, plainText, timestamp, kind, replyToId, replyToPreview, expiresAt, durationSec)
             )
+            PendingOutboxJobService.schedule(context)
             return
         }
         val crypto = getCrypto(context)
@@ -1190,6 +1233,14 @@ object AppConnectionManager {
 
     fun sendMessageRead(toUserId: String, lastMessageId: String = "") {
         signalingClient?.sendMessageRead(toUserId, lastMessageId)
+    }
+
+    fun requestActiveSessions() {
+        signalingClient?.sendRequestActiveSessions()
+    }
+
+    fun revokeSession(sessionId: String) {
+        signalingClient?.sendRevokeSession(sessionId)
     }
 
     fun notifyMessagesChanged() {

@@ -477,6 +477,33 @@ class WebRtcClient(
         localVideoTrack?.setEnabled(enabled)
     }
 
+    /**
+     * Dynamically adapts outgoing WebRTC video bitrate, framerate, and resolution scaling
+     * according to live network quality to keep audio crystal clear on weak networks.
+     */
+    fun applyAdaptiveVideoBitrate(quality: NetworkQuality) {
+        val pc = peerConnection ?: return
+        val videoSender = pc.senders.firstOrNull { it.track()?.kind() == "video" } ?: return
+        runCatching {
+            val params = videoSender.parameters
+            val (maxBps, maxFps, scaleDown) = when (quality) {
+                NetworkQuality.EXCELLENT -> Triple(1_500_000, 30, 1.0)
+                NetworkQuality.GOOD -> Triple(850_000, 24, 1.0)
+                NetworkQuality.FAIR -> Triple(420_000, 18, 1.5)
+                NetworkQuality.POOR -> Triple(180_000, 12, 2.0)
+            }
+            params.encodings.forEach { enc ->
+                enc.maxBitrateBps = maxBps
+                enc.maxFramerate = maxFps
+                enc.scaleResolutionDownBy = scaleDown
+            }
+            videoSender.parameters = params
+            Log.d(TAG, "Adaptive video bitrate applied for $quality: ${maxBps / 1000}kbps, ${maxFps}fps, scale=$scaleDown")
+        }.onFailure {
+            Log.w(TAG, "Failed to apply adaptive video bitrate", it)
+        }
+    }
+
     fun switchCamera(onSwitched: (Boolean) -> Unit = {}) {
         videoCapturer?.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
             override fun onCameraSwitchDone(isFrontCamera: Boolean) {

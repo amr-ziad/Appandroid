@@ -4,6 +4,11 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.rounded.Forward
+import androidx.compose.material.icons.rounded.PermMedia
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -129,6 +134,17 @@ import androidx.compose.ui.unit.sp
 import com.example.webrtccall.data.CallStorage
 import com.example.webrtccall.media.FileMediaHelper
 import com.example.webrtccall.media.ImageMediaHelper
+import com.example.webrtccall.media.LinkPreviewFetcher
+import com.example.webrtccall.security.SafetyNumberHelper
+import com.example.webrtccall.ui.components.GlobalMiniAudioPlayerBar
+import com.example.webrtccall.ui.components.LinkPreviewCard
+import com.example.webrtccall.ui.components.PinchToZoomImageViewerDialog
+import com.example.webrtccall.ui.components.QuickImageEditorSheet
+import com.example.webrtccall.ui.components.SafetyNumberSheet
+import com.example.webrtccall.ui.components.SharedMediaEntry
+import com.example.webrtccall.ui.components.SharedMediaGallerySheet
+import com.example.webrtccall.ui.components.SwipeToReplyContainer
+import com.example.webrtccall.ui.components.VoiceNoteWaveformPlayer
 import kotlin.math.roundToInt
 import com.example.webrtccall.model.ChatWallpaper
 import com.example.webrtccall.model.DirectMessage
@@ -138,6 +154,7 @@ import com.example.webrtccall.model.OnlineUser
 import com.example.webrtccall.model.PendingAttachment
 import com.example.webrtccall.ui.components.ConnectivityStatusBanner
 import com.example.webrtccall.ui.components.WaslAvatar
+import com.example.webrtccall.ui.components.WaslBottomSheet
 import com.example.webrtccall.ui.theme.AcceptGreen
 import com.example.webrtccall.ui.theme.AccentCyan
 import com.example.webrtccall.ui.theme.LocalWaslColors
@@ -214,7 +231,16 @@ fun ChatScreen(
     onToggleBlock: () -> Unit,
     onClearChatHistory: () -> Unit = {},
     onStartAudioCall: () -> Unit,
-    onStartVideoCall: () -> Unit
+    onStartVideoCall: () -> Unit,
+    linkPreviewsEnabled: Boolean = true,
+    isPeerVerified: Boolean = false,
+    safetyNumberBundle: SafetyNumberHelper.SafetyNumberBundle? = null,
+    onTogglePeerVerified: (Boolean) -> Unit = {},
+    hasMoreOlderMessages: Boolean = false,
+    onLoadMoreOlderMessages: () -> Unit = {},
+    onForwardMultipleMessages: (Set<String>, String, String) -> Unit = { _, _, _ -> },
+    onDeleteMultipleMessages: (Set<String>) -> Unit = {},
+    onSendEditedImage: (String, String) -> Unit = { _, _ -> }
 ) {
     val colors = LocalWaslColors.current
     val ctx = LocalContext.current
@@ -227,6 +253,13 @@ fun ChatScreen(
     var showProfileDialog by remember { mutableStateOf(false) }
     var showAttachDialog by remember { mutableStateOf(false) }
     var showLocationDialog by remember { mutableStateOf(false) }
+    var showSharedMediaSheet by remember { mutableStateOf(false) }
+    var showSafetyNumberSheet by remember { mutableStateOf(false) }
+    var showMultiForwardSheet by remember { mutableStateOf(false) }
+    var editingImageUri by remember { mutableStateOf<Uri?>(null) }
+    val editImageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) editingImageUri = uri
+    }
     var showContactCardDialog by remember { mutableStateOf(false) }
     var showScheduleDialog by remember { mutableStateOf(false) }
     var showQuickRepliesDialog by remember { mutableStateOf(false) }
@@ -365,6 +398,9 @@ fun ChatScreen(
                     IconButton(onClick = onStartAudioCall) {
                         Icon(Icons.Rounded.Call, contentDescription = "صوت", tint = colors.accent)
                     }
+                    IconButton(onClick = { showSharedMediaSheet = true }) {
+                        Icon(Icons.Rounded.PermMedia, contentDescription = "الوسائط المشتركة", tint = colors.accent)
+                    }
                     IconButton(onClick = onStartVideoCall) {
                         Icon(Icons.Rounded.Videocam, contentDescription = "فيديو", tint = colors.accent)
                     }
@@ -386,6 +422,9 @@ fun ChatScreen(
 
         // Live Internet Health Banner
         ConnectivityStatusBanner(status = internetStatus, pingMs = serverPingMs)
+
+        // Global Mini Audio Player Bar (stays active across chats)
+        GlobalMiniAudioPlayerBar()
 
         // Multi-Select Action Bar
         if (multiSelectIds.isNotEmpty()) {
@@ -414,8 +453,11 @@ fun ChatScreen(
                         }) {
                             Icon(Icons.Rounded.ContentCopy, contentDescription = "نسخ المحدد", tint = Color.White)
                         }
+                        IconButton(onClick = { showMultiForwardSheet = true }) {
+                            Icon(Icons.Rounded.Forward, contentDescription = "إعادة توجيه المحدد", tint = Color.White)
+                        }
                         IconButton(onClick = {
-                            multiSelectIds.forEach { id -> onDeleteMessage(id, false) }
+                            onDeleteMultipleMessages(multiSelectIds)
                             multiSelectIds = emptySet()
                         }) {
                             Icon(Icons.Rounded.Delete, contentDescription = "حذف المحدد", tint = Color.White)
@@ -519,9 +561,9 @@ fun ChatScreen(
                         ) {
                             Icon(Icons.Rounded.Lock, null, tint = WaslGold, modifier = Modifier.size(13.dp))
                             Spacer(Modifier.width(6.dp))
-                            val ttlNote = if (selfDestructSeconds > 0) " • مؤقت تدمير ${selfDestructSeconds}ث" else ""
+                            val ttlNote = if (selfDestructSeconds > 0) " • اختفاء تلقائي ${selfDestructSeconds}ث" else ""
                             Text(
-                                text = "تشفير وَصل E2EE (ECDH + AES-256-GCM)$ttlNote",
+                                text = "محادثة خاصة وآمنة$ttlNote",
                                 color = colors.textSecondary,
                                 fontSize = 11.sp
                             )
@@ -530,12 +572,15 @@ fun ChatScreen(
                 }
             }
 
-            if (displayedMessages.size > visibleLimit) {
+            if (displayedMessages.size > visibleLimit || hasMoreOlderMessages) {
                 item(key = "load_older") {
                     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        TextButton(onClick = { visibleLimit += 40 }) {
+                        TextButton(onClick = {
+                            visibleLimit += 40
+                            onLoadMoreOlderMessages()
+                        }) {
                             Text(
-                                text = "تحميل رسائل أقدم (${displayedMessages.size - visibleLimit})",
+                                text = "تحميل رسائل أقدم",
                                 color = colors.accent,
                                 fontSize = 12.sp
                             )
@@ -637,6 +682,7 @@ fun ChatScreen(
                         voicePlaybackProgress = if (playingVoiceMsgId == msg.id) voicePlaybackProgress else 0f,
                         isUploading = isUploading,
                         uploadPercent = uploadPct,
+                        linkPreviewsEnabled = linkPreviewsEnabled,
                         onLongPress = {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             actionTargetMsg = msg
@@ -776,7 +822,7 @@ fun ChatScreen(
                         val recSec = voiceRecordingSeconds % 60
                         val recTimer = String.format("%02d:%02d", recMin, recSec)
                         Text(
-                            text = if (isRecordingVoice) "🔴 جاري التسجيل $recTimer — اضغط للإيقاف" else "رسالة مشفّرة...",
+                            text = if (isRecordingVoice) "🔴 جاري التسجيل $recTimer — اضغط للإيقاف" else "رسالة...",
                             color = if (isRecordingVoice) RejectRed else colors.textSecondary,
                             fontSize = 13.sp,
                             fontWeight = if (isRecordingVoice) FontWeight.Bold else FontWeight.Normal
@@ -857,14 +903,15 @@ fun ChatScreen(
         }
     }
 
-    // Message Long-Press Actions Dialog (React, Reply, Edit, Pin, Delete)
+    // Message Long-Press Actions Sheet (React, Reply, Edit, Pin, Delete)
     actionTargetMsg?.let { msg ->
-        AlertDialog(
-            onDismissRequest = { actionTargetMsg = null },
-            containerColor = colors.surface,
-            title = {
+        WaslBottomSheet(
+            title = "خيارات الرسالة",
+            subtitle = if (msg.kind == MessageKind.TEXT) msg.text.take(40) else null,
+            onDismiss = { actionTargetMsg = null },
+            headerExtra = {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
                     listOf("❤️", "👍", "🔥", "😂", "😮", "🙏").forEach { emoji ->
@@ -881,68 +928,59 @@ fun ChatScreen(
                         )
                     }
                 }
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    HorizontalDivider(color = colors.divider)
-                    MessageActionItem(Icons.AutoMirrored.Rounded.Reply, "رد على الرسالة", colors.textPrimary) {
-                        editingMsg = null
-                        replyingTo = msg
-                        actionTargetMsg = null
-                    }
-                    MessageActionItem(Icons.AutoMirrored.Rounded.Forward, "إعادة توجيه الرسالة", colors.accent) {
-                        forwardTargetMsg = msg
-                        actionTargetMsg = null
-                    }
-                    if (msg.kind == MessageKind.TEXT) {
-                        MessageActionItem(Icons.Rounded.ContentCopy, "نسخ النص", colors.textPrimary) {
-                            clipboard.setText(AnnotatedString(msg.text))
-                            Toast.makeText(ctx, "تم نسخ النص", Toast.LENGTH_SHORT).show()
-                            actionTargetMsg = null
-                        }
-                    }
-                    MessageActionItem(
-                        if (msg.isStarred) Icons.Rounded.Star else Icons.Rounded.StarOutline,
-                        if (msg.isStarred) "إزالة النجمة" else "تمييز بنجمة",
-                        WaslGold
-                    ) {
-                        onToggleStarMessage(msg.id)
-                        actionTargetMsg = null
-                    }
-                    if (msg.isFromMe && msg.kind == MessageKind.TEXT) {
-                        MessageActionItem(Icons.Rounded.Edit, "تعديل الرسالة", colors.textPrimary) {
-                            replyingTo = null
-                            editingMsg = msg
-                            draft = msg.text
-                            actionTargetMsg = null
-                        }
-                    }
-                    MessageActionItem(Icons.Rounded.CheckBox, "تحديد متعدد (حذف/نسخ دفعة واحدة)", colors.accent) {
-                        multiSelectIds = multiSelectIds + msg.id
-                        actionTargetMsg = null
-                    }
-                    MessageActionItem(Icons.Rounded.PushPin, "تثبيت في أعلى المحادثة", WaslGold) {
-                        onPinMessage(msg.id)
-                        actionTargetMsg = null
-                    }
-                    MessageActionItem(Icons.Rounded.Delete, "حذف لدي فقط", RejectRed) {
-                        onDeleteMessage(msg.id, false)
-                        actionTargetMsg = null
-                    }
-                    if (msg.isFromMe) {
-                        MessageActionItem(Icons.Rounded.Delete, "حذف لدى الطرفين", RejectRed) {
-                            onDeleteMessage(msg.id, true)
-                            actionTargetMsg = null
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { actionTargetMsg = null }) {
-                    Text("إغلاق", color = colors.textSecondary)
+            }
+        ) {
+            MessageActionItem(Icons.AutoMirrored.Rounded.Reply, "رد على الرسالة", colors.textPrimary) {
+                editingMsg = null
+                replyingTo = msg
+                actionTargetMsg = null
+            }
+            MessageActionItem(Icons.AutoMirrored.Rounded.Forward, "إعادة توجيه الرسالة", colors.accent) {
+                forwardTargetMsg = msg
+                actionTargetMsg = null
+            }
+            if (msg.kind == MessageKind.TEXT) {
+                MessageActionItem(Icons.Rounded.ContentCopy, "نسخ النص", colors.textPrimary) {
+                    clipboard.setText(AnnotatedString(msg.text))
+                    Toast.makeText(ctx, "تم نسخ النص ✓", Toast.LENGTH_SHORT).show()
+                    actionTargetMsg = null
                 }
             }
-        )
+            MessageActionItem(
+                if (msg.isStarred) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                if (msg.isStarred) "إزالة النجمة" else "تمييز بنجمة",
+                WaslGold
+            ) {
+                onToggleStarMessage(msg.id)
+                actionTargetMsg = null
+            }
+            if (msg.isFromMe && msg.kind == MessageKind.TEXT) {
+                MessageActionItem(Icons.Rounded.Edit, "تعديل الرسالة", colors.textPrimary) {
+                    replyingTo = null
+                    editingMsg = msg
+                    draft = msg.text
+                    actionTargetMsg = null
+                }
+            }
+            MessageActionItem(Icons.Rounded.CheckBox, "تحديد متعدد", colors.accent) {
+                multiSelectIds = multiSelectIds + msg.id
+                actionTargetMsg = null
+            }
+            MessageActionItem(Icons.Rounded.PushPin, "تثبيت في أعلى المحادثة", WaslGold) {
+                onPinMessage(msg.id)
+                actionTargetMsg = null
+            }
+            MessageActionItem(Icons.Rounded.Delete, "حذف لدي فقط", RejectRed) {
+                onDeleteMessage(msg.id, false)
+                actionTargetMsg = null
+            }
+            if (msg.isFromMe) {
+                MessageActionItem(Icons.Rounded.Delete, "حذف لدى الطرفين", RejectRed) {
+                    onDeleteMessage(msg.id, true)
+                    actionTargetMsg = null
+                }
+            }
+        }
     }
 
     // Security Verification + Self-Destruct Timer + Block Dialog
@@ -964,16 +1002,34 @@ fun ChatScreen(
                         color = colors.textSecondary,
                         fontSize = 12.sp
                     )
-                    Surface(shape = RoundedCornerShape(14.dp), color = colors.bg, modifier = Modifier.fillMaxWidth()) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.bg,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                showSecurityDialog = false
+                                showSafetyNumberSheet = true
+                            }
+                    ) {
                         Column(modifier = Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("رقم الأمان المتطابق (Safety Number)", color = colors.accent, fontSize = 11.sp)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(Icons.Rounded.VerifiedUser, null, tint = if (isPeerVerified) AcceptGreen else colors.accent, modifier = Modifier.size(16.dp))
+                                Text(
+                                    if (isPeerVerified) "جهة اتصال موثّقة ✓ — عرض رمز QR" else "عرض رقم الأمان ورمز التحقق (QR)",
+                                    color = if (isPeerVerified) AcceptGreen else colors.accent,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = safetyNumber ?: "بانتظار تبادل مفتاح الطرف الآخر",
+                                text = safetyNumber ?: "اضغط لعرض رمز التحقق الكامل",
                                 color = colors.textPrimary,
                                 fontFamily = FontFamily.Monospace,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp
+                                fontSize = 14.sp
                             )
                         }
                     }
@@ -1120,97 +1176,76 @@ fun ChatScreen(
         )
     }
 
-    // Telegram-Style Modern Attachment ModalBottomSheet (2x3 Colorful Grid)
+    // Telegram-Style Modern Attachment Sheet (2x3 Colorful Grid)
     if (showAttachDialog) {
-        ModalBottomSheet(
-            onDismissRequest = { showAttachDialog = false },
-            containerColor = colors.surface
+        WaslBottomSheet(
+            title = "إرسال مرفق",
+            onDismiss = { showAttachDialog = false },
+            allowExpandToggle = false
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly
             ) {
-                Text(
-                    text = "إرسال مرفق مشفّر E2EE",
-                    color = colors.textPrimary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    AttachGridItem(Icons.Rounded.Image, "صورة", colors.accent) {
-                        showAttachDialog = false; onPickImage()
-                    }
-                    AttachGridItem(Icons.Rounded.PhotoCamera, "كاميرا", AcceptGreen) {
-                        showAttachDialog = false; onTakePhoto()
-                    }
-                    AttachGridItem(Icons.Rounded.VideoLibrary, "فيديو", Color(0xFFA855F7)) {
-                        showAttachDialog = false; onPickVideo()
-                    }
+                AttachGridItem(Icons.Rounded.Image, "صورة", colors.accent) {
+                    showAttachDialog = false
+                    editImageLauncher.launch("image/*")
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    AttachGridItem(Icons.Rounded.Description, "ملف", WaslGold) {
-                        showAttachDialog = false; onPickFile()
-                    }
-                    AttachGridItem(Icons.Rounded.LocationOn, "موقع", Color(0xFFEF4444)) {
-                        showAttachDialog = false; showLocationDialog = true
-                    }
-                    AttachGridItem(Icons.Rounded.Person, "جهة اتصال", Color(0xFF0EA5E9)) {
-                        showAttachDialog = false; showContactCardDialog = true
-                    }
+                AttachGridItem(Icons.Rounded.PhotoCamera, "كاميرا", AcceptGreen) {
+                    showAttachDialog = false; onTakePhoto()
                 }
-                Spacer(Modifier.height(14.dp))
+                AttachGridItem(Icons.Rounded.VideoLibrary, "فيديو", Color(0xFFA855F7)) {
+                    showAttachDialog = false; onPickVideo()
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                AttachGridItem(Icons.Rounded.Description, "ملف", WaslGold) {
+                    showAttachDialog = false; onPickFile()
+                }
+                AttachGridItem(Icons.Rounded.LocationOn, "موقع", Color(0xFFEF4444)) {
+                    showAttachDialog = false; showLocationDialog = true
+                }
+                AttachGridItem(Icons.Rounded.Person, "جهة اتصال", Color(0xFF0EA5E9)) {
+                    showAttachDialog = false; showContactCardDialog = true
+                }
             }
         }
     }
 
-    // Forward Message Dialog
+    // Forward Message Sheet
     forwardTargetMsg?.let { msgToForward ->
-        AlertDialog(
-            onDismissRequest = { forwardTargetMsg = null },
-            containerColor = colors.surface,
-            title = { Text("إعادة توجيه إلى...", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                if (forwardTargets.isEmpty()) {
-                    Text("لا توجد محادثات أخرى متاحة حاليًا.", color = colors.textSecondary, fontSize = 13.sp)
-                } else {
-                    LazyColumn(modifier = Modifier.heightIn(max = 280.dp)) {
-                        items(forwardTargets, key = { it.first }) { (phone, name) ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        onForwardMessage(msgToForward, phone, name)
-                                        forwardTargetMsg = null
-                                    }
-                                    .padding(vertical = 10.dp, horizontal = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                WaslAvatar(seed = phone, name = name, size = 36.dp, borderBg = colors.surface)
-                                Spacer(Modifier.width(10.dp))
-                                Column {
-                                    Text(name, color = colors.textPrimary, fontWeight = FontWeight.Medium, fontSize = 14.sp)
-                                    Text(phone, color = colors.textSecondary, fontSize = 11.sp)
-                                }
+        WaslBottomSheet(
+            title = "إعادة توجيه إلى...",
+            onDismiss = { forwardTargetMsg = null }
+        ) {
+            if (forwardTargets.isEmpty()) {
+                Text("لا توجد محادثات أخرى متاحة حاليًا.", color = colors.textSecondary, fontSize = 13.sp)
+            } else {
+                forwardTargets.forEach { (phone, name) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                onForwardMessage(msgToForward, phone, name)
+                                forwardTargetMsg = null
                             }
+                            .padding(vertical = 10.dp, horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        WaslAvatar(seed = phone, name = name, size = 38.dp, borderBg = colors.surface)
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text(name, color = colors.textPrimary, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                            Text(phone, color = colors.textSecondary, fontSize = 11.sp)
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { forwardTargetMsg = null }) {
-                    Text("إلغاء", color = colors.textSecondary)
-                }
             }
-        )
+        }
     }
 
     // Beautiful Confirmation & Preview Dialog before sending ANY attachment or voice note (with optional Caption)
@@ -1569,70 +1604,115 @@ fun ChatScreen(
         )
     }
 
-    // Full-Screen Pinch-to-Zoom Image Viewer + Save to Gallery
-    fullScreenBitmap?.let { bmp ->
-        var scale by remember { mutableFloatStateOf(1f) }
-        var offsetX by remember { mutableFloatStateOf(0f) }
-        var offsetY by remember { mutableFloatStateOf(0f) }
-        Dialog(
-            onDismissRequest = { fullScreenBitmap = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
+    // Multi-Select Forward Sheet
+    if (showMultiForwardSheet && multiSelectIds.isNotEmpty()) {
+        WaslBottomSheet(
+            title = "إعادة توجيه (${multiSelectIds.size} رسالة)",
+            subtitle = "اختر المحادثة المستلمة",
+            onDismiss = { showMultiForwardSheet = false }
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black)
-                    .pointerInput(Unit) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            scale = (scale * zoom).coerceIn(1f, 4f)
-                            if (scale > 1f) {
-                                offsetX += pan.x
-                                offsetY += pan.y
-                            } else {
-                                offsetX = 0f
-                                offsetY = 0f
+            if (forwardTargets.isEmpty()) {
+                Text("لا توجد محادثات متاحة حاليًا", color = colors.textSecondary, fontSize = 13.sp)
+            } else {
+                forwardTargets.take(25).forEach { (phone, name) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                onForwardMultipleMessages(multiSelectIds, phone, name)
+                                multiSelectIds = emptySet()
+                                showMultiForwardSheet = false
                             }
+                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        WaslAvatar(seed = phone, name = name, size = 38.dp, borderBg = colors.surface)
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text(name, color = colors.textPrimary, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                            Text(phone, color = colors.textSecondary, fontSize = 11.sp)
                         }
-                    }
-            ) {
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = "عرض الصورة",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer(
-                            scaleX = scale,
-                            scaleY = scale,
-                            translationX = offsetX,
-                            translationY = offsetY
-                        )
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.TopCenter)
-                        .padding(top = 36.dp, start = 14.dp, end = 14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    IconButton(
-                        onClick = { fullScreenBitmap = null },
-                        modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
-                    ) {
-                        Icon(Icons.Rounded.Close, contentDescription = "إغلاق", tint = Color.White)
-                    }
-                    IconButton(
-                        onClick = {
-                            val saved = ImageMediaHelper.saveBitmapToGallery(ctx, bmp)
-                            Toast.makeText(ctx, if (saved) "تم حفظ الصورة في المعرض" else "تعذّر الحفظ", Toast.LENGTH_SHORT).show()
-                        },
-                        modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
-                    ) {
-                        Icon(Icons.Rounded.Download, contentDescription = "حفظ في المعرض", tint = Color.White)
                     }
                 }
             }
         }
+    }
+
+    // Quick Image Editor Sheet (Rotate, Crop, Quality, Caption) before sending
+    editingImageUri?.let { uri ->
+        QuickImageEditorSheet(
+            imageUri = uri,
+            onDismiss = { editingImageUri = null },
+            onSendEdited = { base64Webp, caption ->
+                onSendEditedImage(base64Webp, caption)
+                editingImageUri = null
+            }
+        )
+    }
+
+    // Shared Media Gallery Sheet (Media / Files / Links / Voice)
+    if (showSharedMediaSheet) {
+        val sharedEntries = remember(messages) {
+            buildList {
+                messages.asReversed().forEach { m ->
+                    when (m.kind) {
+                        MessageKind.IMAGE -> add(SharedMediaEntry(m.id, "IMAGE", m.text, "صورة"))
+                        MessageKind.VIDEO -> add(SharedMediaEntry(m.id, "VIDEO", m.text, "فيديو"))
+                        MessageKind.FILE -> add(SharedMediaEntry(m.id, "FILE", m.text, m.text.substringAfterLast('/').ifBlank { "ملف مرفق" }))
+                        MessageKind.VOICE -> add(SharedMediaEntry(m.id, "VOICE", m.text, if (m.isFromMe) "رسالتك الصوتية" else peerName, m.durationSec))
+                        MessageKind.TEXT -> {
+                            LinkPreviewFetcher.extractAllUrls(m.text).forEachIndexed { idx, url ->
+                                add(SharedMediaEntry("${m.id}_link_$idx", "LINK", url, url))
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+            }
+        }
+        SharedMediaGallerySheet(
+            title = peerName,
+            entries = sharedEntries,
+            onOpenImage = { bmp ->
+                showSharedMediaSheet = false
+                fullScreenBitmap = bmp
+            },
+            onOpenUrl = { url ->
+                runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+            },
+            onOpenFile = { entry ->
+                FileMediaHelper.openDocument(ctx, entry.refOrText)
+            },
+            onDismiss = { showSharedMediaSheet = false }
+        )
+    }
+
+    // Safety Number & Visual QR Pattern Verification Sheet
+    if (showSafetyNumberSheet && safetyNumberBundle != null) {
+        SafetyNumberSheet(
+            peerName = peerName,
+            bundle = safetyNumberBundle,
+            isVerified = isPeerVerified,
+            onToggleVerified = onTogglePeerVerified,
+            onDismiss = { showSafetyNumberSheet = false }
+        )
+    }
+
+    // Full-Screen Pinch-to-Zoom Image Gallery Viewer (with Prev/Next + Double-Tap Zoom + Save)
+    fullScreenBitmap?.let { bmp ->
+        val galleryBitmaps = remember(messages, bmp) {
+            val decoded = messages
+                .filter { it.kind == MessageKind.IMAGE }
+                .mapNotNull { ImageMediaHelper.decodeMediaToBitmap(ctx, it.id, it.text) }
+            if (decoded.any { it === bmp }) decoded else listOf(bmp) + decoded
+        }
+        val initialIdx = galleryBitmaps.indexOfFirst { it === bmp }.coerceAtLeast(0)
+        PinchToZoomImageViewerDialog(
+            bitmaps = galleryBitmaps,
+            initialIndex = initialIdx,
+            onDismiss = { fullScreenBitmap = null }
+        )
     }
 }
 
@@ -1673,33 +1753,19 @@ private fun WaslMessageBubble(
     onJumpToReply: (String) -> Unit = {},
     onOpenImageFullScreen: (Bitmap) -> Unit,
     onTogglePlayVoice: () -> Unit,
-    onCycleVoiceSpeed: () -> Unit
+    onCycleVoiceSpeed: () -> Unit,
+    linkPreviewsEnabled: Boolean = true
 ) {
     val colors = LocalWaslColors.current
     val ctx = LocalContext.current
     val timeText = remember(message.timestampMillis) {
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(message.timestampMillis))
     }
-    var dragOffsetX by remember(message.id) { mutableFloatStateOf(0f) }
-
+    SwipeToReplyContainer(
+        onReply = onSwipeReply
+    ) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .offset { IntOffset(dragOffsetX.roundToInt(), 0) }
-            .pointerInput(message.id) {
-                detectHorizontalDragGestures(
-                    onDragEnd = {
-                        if (kotlin.math.abs(dragOffsetX) >= 42f) {
-                            onSwipeReply()
-                        }
-                        dragOffsetX = 0f
-                    },
-                    onDragCancel = { dragOffsetX = 0f },
-                    onHorizontalDrag = { _, dragAmount ->
-                        dragOffsetX = (dragOffsetX + dragAmount).coerceIn(-68f, 68f)
-                    }
-                )
-            },
+        modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = if (message.isFromMe) Arrangement.End else Arrangement.Start
     ) {
         Column(horizontalAlignment = if (message.isFromMe) Alignment.End else Alignment.Start) {
@@ -1778,39 +1844,14 @@ private fun WaslMessageBubble(
                                 val displayStr = if (isSpoiler) cleanText.removePrefix("||").removeSuffix("||") else cleanText
                                 val styled = remember(displayStr) { formatRichText(displayStr) }
                                 Text(text = styled, color = colors.textPrimary, fontSize = (15f * fontScale).sp)
-                                val firstUrl = remember(displayStr) {
-                                    Regex("https?://\\S+").find(displayStr)?.value
-                                }
-                                if (!firstUrl.isNullOrBlank()) {
-                                    Spacer(Modifier.height(6.dp))
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = Color.Black.copy(alpha = 0.2f),
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable {
-                                                runCatching {
-                                                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(firstUrl)))
-                                                }
-                                            }
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Icon(Icons.Rounded.Link, null, tint = colors.accent, modifier = Modifier.size(14.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(
-                                                text = "فتح الرابط في المتصفح",
-                                                color = colors.accent,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
+                                LinkPreviewCard(
+                                    text = displayStr,
+                                    enabled = linkPreviewsEnabled,
+                                    isFromMe = message.isFromMe,
+                                    onOpenUrl = { url ->
+                                        runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
                                     }
-                                }
+                                )
                             }
                         }
                         MessageKind.LOCATION -> {
@@ -1834,7 +1875,7 @@ private fun WaslMessageBubble(
                                     Icon(Icons.Rounded.LocationOn, null, tint = RejectRed, modifier = Modifier.size(22.dp))
                                 }
                                 Column {
-                                    Text("موقع جغرافي مشفّر • اضغط للفتح في الخرائط", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text("موقع جغرافي • اضغط للفتح في الخرائط", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                     Text(message.text, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                                 }
                             }
@@ -1856,60 +1897,13 @@ private fun WaslMessageBubble(
                             }
                         }
                         MessageKind.VOICE -> {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.padding(vertical = 2.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(38.dp)
-                                            .clip(CircleShape)
-                                            .background(colors.primary),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isPlayingVoice) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                            contentDescription = "تشغيل",
-                                            tint = Color.White
-                                        )
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "رسالة صوتية • ${message.durationSec}ث",
-                                            color = colors.textPrimary,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                        Spacer(Modifier.height(4.dp))
-                                        LinearProgressIndicator(
-                                            progress = { if (isPlayingVoice) voicePlaybackProgress else 0f },
-                                            modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(4.dp)),
-                                            color = colors.accent,
-                                            trackColor = colors.textSecondary.copy(alpha = 0.25f)
-                                        )
-                                    }
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = colors.primary.copy(alpha = 0.22f),
-                                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onCycleVoiceSpeed)
-                                    ) {
-                                        val speedLabel = when (voicePlaybackSpeed) {
-                                            1.5f -> "1.5x"
-                                            2.0f -> "2x"
-                                            else -> "1x"
-                                        }
-                                        Text(
-                                            text = speedLabel,
-                                            color = colors.accent,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                                        )
-                                    }
-                                }
-                            }
+                            VoiceNoteWaveformPlayer(
+                                messageId = message.id,
+                                title = if (message.isFromMe) "رسالتك الصوتية" else message.peerName.ifBlank { "رسالة صوتية" },
+                                storedRef = message.text,
+                                durationSec = message.durationSec,
+                                isFromMe = message.isFromMe
+                            )
                         }
                         MessageKind.IMAGE -> {
                             val bmp = remember(message.id) {
@@ -1983,7 +1977,7 @@ private fun WaslMessageBubble(
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = meta?.name ?: "مقطع فيديو مشفّر",
+                                        text = meta?.name ?: "مقطع فيديو",
                                         color = colors.textPrimary,
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = 13.sp,
@@ -1991,7 +1985,7 @@ private fun WaslMessageBubble(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = if (isUploading) "جارٍ الرفع والتشفير..." else "${sizeLabel.ifBlank { "فيديو" }} • اضغط للتشغيل",
+                                        text = if (isUploading) "جارٍ الرفع..." else "${sizeLabel.ifBlank { "فيديو" }} • اضغط للتشغيل",
                                         color = colors.accent,
                                         fontSize = 11.sp
                                     )
@@ -2025,7 +2019,7 @@ private fun WaslMessageBubble(
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = meta?.name ?: "ملف مشفّر",
+                                        text = meta?.name ?: "ملف",
                                         color = colors.textPrimary,
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = 13.sp,
@@ -2087,6 +2081,7 @@ private fun WaslMessageBubble(
                 }
             }
         }
+    }
     }
 }
 

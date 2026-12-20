@@ -170,7 +170,7 @@ fun VoiceCallScreen(
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "مشفّرة DTLS-SRTP • ${state.connectionQualityLabel}",
+                                text = "مكالمة صوتية • ${state.connectionQualityLabel}",
                                 color = TextPrimary.copy(alpha = 0.92f),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium

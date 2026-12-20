@@ -44,6 +44,8 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Phone
@@ -96,6 +98,7 @@ import com.example.webrtccall.model.ChatWallpaper
 import com.example.webrtccall.model.PrivacyVisibility
 import com.example.webrtccall.model.ProfilePhotoItem
 import com.example.webrtccall.ui.components.WaslAvatar
+import com.example.webrtccall.ui.components.WaslBottomSheet
 import com.example.webrtccall.ui.theme.AcceptGreen
 import com.example.webrtccall.ui.theme.LocalWaslColors
 import com.example.webrtccall.ui.theme.RejectRed
@@ -118,6 +121,9 @@ fun TelegramFullSettingsScreen(
     onSelectWallpaper: (ChatWallpaper) -> Unit,
     onSetFontScale: (Float) -> Unit,
     onToggleScreenshotBlocked: () -> Unit,
+    onToggleHideNotificationPreview: () -> Unit = {},
+    onToggleWipeOnFailedPin: () -> Unit = {},
+    onSetDuressPin: (String?) -> Unit = {},
     onSetAppPin: (String?) -> Unit,
     onUnblockUser: (String) -> Unit,
     onRefreshStorageStats: () -> Unit,
@@ -138,6 +144,12 @@ fun TelegramFullSettingsScreen(
     onRemovePrivacyException: (phone: String, allow: Boolean) -> Unit = { _, _ -> },
     onRequestBatteryExemption: () -> Unit = {},
     onRegenerateRecoveryKey: () -> Unit = {},
+    onToggleLinkPreviews: () -> Unit = {},
+    onToggleAdaptiveVideoBitrate: () -> Unit = {},
+    onSetVaultPin: (String?) -> Unit = {},
+    onRequestActiveSessions: () -> Unit = {},
+    onRevokeSession: (String) -> Unit = {},
+    onSetBackupSchedule: (String) -> Unit = {},
     onQuickLockApp: () -> Unit = {},
     onPreviewVoiceUi: () -> Unit,
     onLogout: () -> Unit
@@ -162,6 +174,10 @@ fun TelegramFullSettingsScreen(
     var showQrDialog by remember { mutableStateOf(false) }
     var showAdvancedDialog by remember { mutableStateOf(false) }
     var showRecoveryKeyDialog by remember { mutableStateOf(false) }
+    var showDuressPinDialog by remember { mutableStateOf(false) }
+    var duressPinDraft by remember { mutableStateOf("") }
+    var showVaultPinSetupDialog by remember { mutableStateOf(false) }
+    var vaultPinSetupDraft by remember { mutableStateOf("") }
     val clipboard = LocalClipboardManager.current
     var pinDraft by remember { mutableStateOf("") }
 
@@ -419,15 +435,73 @@ fun TelegramFullSettingsScreen(
             TelegramSettingsRow(
                 icon = Icons.Rounded.Key,
                 iconBg = WaslGold,
-                title = "درع منع الانتحال ورمز الاسترداد",
-                subtitle = "جهازك موثّق بتوقيع ECDSA • اعرض رمز الاسترداد",
+                title = "الحماية من الانتحال ورمز الاسترداد",
+                subtitle = state.deviceIntegritySummary.ifBlank { "جهازك موثّق • اعرض رمز الاسترداد" },
                 onClick = { showRecoveryKeyDialog = true }
+            )
+            HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
+            TelegramSettingsRow(
+                icon = Icons.Rounded.Notifications,
+                iconBg = Color(0xFF8B5CF6),
+                title = "إخفاء محتوى الإشعارات",
+                subtitle = if (state.hideNotificationPreview) "يظهر «لديك رسالة جديدة» فقط على شاشة القفل" else "يعرض اسم المرسل ونص الرسالة",
+                trailing = { Switch(checked = state.hideNotificationPreview, onCheckedChange = { onToggleHideNotificationPreview() }) },
+                onClick = onToggleHideNotificationPreview
+            )
+            HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
+            TelegramSettingsRow(
+                icon = Icons.Rounded.Public,
+                iconBg = Color(0xFF0EA5E9),
+                title = "معاينة الروابط تلقائيًا",
+                subtitle = if (state.linkPreviewsEnabled) "عرض عنوان ووصف الروابط داخل المحادثات" else "متوقف لحماية الخصوصية وتوفير البيانات",
+                trailing = { Switch(checked = state.linkPreviewsEnabled, onCheckedChange = { onToggleLinkPreviews() }) },
+                onClick = onToggleLinkPreviews
+            )
+            HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
+            TelegramSettingsRow(
+                icon = Icons.Rounded.Wifi,
+                iconBg = AcceptGreen,
+                title = "ضبط جودة الفيديو تلقائيًا",
+                subtitle = if (state.adaptiveVideoBitrateEnabled) "يخفض استهلاك البيانات تلقائيًا عند ضعف الشبكة" else "جودة ثابتة عالية",
+                trailing = { Switch(checked = state.adaptiveVideoBitrateEnabled, onCheckedChange = { onToggleAdaptiveVideoBitrate() }) },
+                onClick = onToggleAdaptiveVideoBitrate
+            )
+            HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
+            TelegramSettingsRow(
+                icon = Icons.Rounded.Lock,
+                iconBg = Color(0xFF6366F1),
+                title = "رمز الخزنة المخفية",
+                subtitle = if (state.hasVaultPin) "مُفعّل برمز منفصل عن رمز التطبيق" else "تعيين رمز سري خاص لإخفاء المحادثات",
+                onClick = {
+                    vaultPinSetupDraft = ""
+                    showVaultPinSetupDialog = true
+                }
+            )
+            HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
+            TelegramSettingsRow(
+                icon = Icons.Rounded.Lock,
+                iconBg = RejectRed,
+                title = "رمز الطوارئ (مسح الخزنة صامتًا)",
+                subtitle = if (state.isDuressPinEnabled) "مُفعّل • اضغط لتعديله أو إلغائه" else "رمز ثانٍ يمسح الخزنة السرية بصمت عند الحاجة",
+                onClick = {
+                    duressPinDraft = ""
+                    showDuressPinDialog = true
+                }
+            )
+            HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
+            TelegramSettingsRow(
+                icon = Icons.Rounded.Delete,
+                iconBg = Color(0xFFDC2626),
+                title = "مسح الخزنة بعد 10 محاولات خاطئة",
+                subtitle = if (state.wipeOnFailedPin) "مُفعّل لحماية بياناتك تلقائيًا" else "متوقف",
+                trailing = { Switch(checked = state.wipeOnFailedPin, onCheckedChange = { onToggleWipeOnFailedPin() }) },
+                onClick = onToggleWipeOnFailedPin
             )
             HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
             TelegramSettingsRow(
                 icon = Icons.Rounded.Backup,
                 iconBg = Color(0xFF0EA5E9),
-                title = "النسخ الاحتياطي المشفّر (AES-256)",
+                title = "النسخ الاحتياطي والاستعادة",
                 subtitle = "تصدير أو استيراد المحادثات وجهات الاتصال بكلمة مرور",
                 onClick = { showBackupDialog = true }
             )
@@ -503,76 +577,131 @@ fun TelegramFullSettingsScreen(
         Spacer(Modifier.height(10.dp))
     }
 
-    // --- Encrypted Backup & Restore Dialog ---
+    // --- Backup & Restore Bottom Sheet (with Schedule & Password Protection) ---
     if (showBackupDialog) {
         var backupPass by remember { mutableStateOf("") }
         var backupErr by remember { mutableStateOf<String?>(null) }
-        AlertDialog(
-            onDismissRequest = { showBackupDialog = false },
-            containerColor = colors.surface,
-            title = { Text("النسخ الاحتياطي المشفّر", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "يتم تشفير جميع محادثاتك وجهات اتصالك وسجل مكالماتك محليًا بـ AES-256-GCM قبل حفظ الملف.",
-                        color = colors.textSecondary,
-                        fontSize = 12.sp
-                    )
-                    OutlinedTextField(
-                        value = backupPass,
-                        onValueChange = {
-                            backupPass = it
-                            backupErr = null
-                        },
-                        label = { Text("كلمة مرور التشفير (6 أحرف فأكثر)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    backupErr?.let { err ->
-                        Text(err, color = RejectRed, fontSize = 12.sp)
+        val lastBackupLabel = remember(state.lastBackupTimestamp) {
+            if (state.lastBackupTimestamp <= 0L) "لم يتم إنشاء نسخة احتياطية بعد"
+            else "آخر نسخة: " + java.text.SimpleDateFormat("yyyy/MM/dd HH:mm", java.util.Locale.getDefault())
+                .format(java.util.Date(state.lastBackupTimestamp))
+        }
+        WaslBottomSheet(
+            title = "النسخ الاحتياطي والاستعادة",
+            subtitle = lastBackupLabel,
+            onDismiss = { showBackupDialog = false }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "احفظ محادثاتك ومجموعاتك وجهات اتصالك في ملف محمي بكلمة مرور لاستعادتها على أي جهاز بضغطة زر.",
+                    color = colors.textSecondary,
+                    fontSize = 12.sp
+                )
+                Text("الجدولة التلقائية:", color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("off" to "إيقاف", "daily" to "يوميًا", "weekly" to "أسبوعيًا").forEach { (key, label) ->
+                        FilterChip(
+                            selected = state.backupSchedule == key,
+                            onClick = { onSetBackupSchedule(key) },
+                            label = { Text(label, fontSize = 12.sp) }
+                        )
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                }
+                OutlinedTextField(
+                    value = backupPass,
+                    onValueChange = {
+                        backupPass = it
+                        backupErr = null
+                    },
+                    label = { Text("كلمة مرور النسخة (6 أحرف فأكثر)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                backupErr?.let { err ->
+                    Text(err, color = RejectRed, fontSize = 12.sp)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            if (backupPass.length < 6) {
+                                backupErr = "أدخل كلمة مرور من 6 أحرف على الأقل"
+                            } else {
+                                showBackupDialog = false
+                                onRequestExportBackup(backupPass)
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
                     ) {
-                        Button(
-                            onClick = {
-                                if (backupPass.length < 6) {
-                                    backupErr = "أدخل كلمة مرور من 6 أحرف على الأقل"
-                                } else {
-                                    showBackupDialog = false
-                                    onRequestExportBackup(backupPass)
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
-                        ) {
-                            Text("تصدير نسخة", color = Color.White, fontSize = 12.sp)
-                        }
+                        Text("تصدير نسخة", color = Color.White, fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            if (backupPass.isBlank()) {
+                                backupErr = "أدخل كلمة مرور النسخة لاستعادتها"
+                            } else {
+                                showBackupDialog = false
+                                onRequestImportBackup(backupPass)
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("استعادة نسخة", color = colors.accent, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Hidden Vault PIN Setup Sheet ---
+    if (showVaultPinSetupDialog) {
+        WaslBottomSheet(
+            title = "رمز الخزنة المخفية",
+            subtitle = "رمز منفصل لفتح المحادثات المخفية وإخفائها عن البحث",
+            onDismiss = { showVaultPinSetupDialog = false },
+            allowExpandToggle = false
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = vaultPinSetupDraft,
+                    onValueChange = { if (it.length <= 8 && it.all(Char::isDigit)) vaultPinSetupDraft = it },
+                    label = { Text("أدخل رمز الخزنة الجديد (4–8 أرقام)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (state.hasVaultPin) {
                         OutlinedButton(
                             onClick = {
-                                if (backupPass.isBlank()) {
-                                    backupErr = "أدخل كلمة مرور النسخة لاستعادتها"
-                                } else {
-                                    showBackupDialog = false
-                                    onRequestImportBackup(backupPass)
-                                }
+                                onSetVaultPin(null)
+                                showVaultPinSetupDialog = false
                             },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(12.dp)
                         ) {
-                            Text("استيراد نسخة", color = colors.accent, fontSize = 12.sp)
+                            Text("إلغاء الرمز", color = RejectRed)
                         }
                     }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showBackupDialog = false }) {
-                    Text("إغلاق", color = colors.textSecondary)
+                    Button(
+                        enabled = vaultPinSetupDraft.length >= 4,
+                        onClick = {
+                            onSetVaultPin(vaultPinSetupDraft)
+                            showVaultPinSetupDialog = false
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                    ) {
+                        Text("حفظ الرمز", color = Color.White)
+                    }
                 }
             }
-        )
+        }
     }
 
     // --- Multi-Account Switcher Dialog (No SMS required) ---
@@ -946,56 +1075,101 @@ fun TelegramFullSettingsScreen(
     }
 
     if (showRecoveryKeyDialog) {
-        AlertDialog(
-            onDismissRequest = { showRecoveryKeyDialog = false },
-            containerColor = colors.surface,
-            title = { Text("🛡️ درع منع انتحال الشخصية", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "رقم جوالك مربوط تشفيريًا بمفتاح هذا الجهاز (ECDSA P-256). احتفظ برمز الاسترداد التالي في مكان آمن لتتمكن من نقل حسابك لو غيّرت هاتفك:",
-                        color = colors.textSecondary,
-                        fontSize = 12.sp
-                    )
-                    Surface(shape = RoundedCornerShape(14.dp), color = colors.bg, modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = state.recoveryKey.ifBlank { "WASL-XXXX-XXXX-XXXX" },
-                            color = WaslGold,
-                            fontSize = 16.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(14.dp)
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val settingsCtx = LocalContext.current
-                        Button(
-                            onClick = {
-                                if (state.recoveryKey.isNotBlank()) {
-                                    clipboard.setText(AnnotatedString(state.recoveryKey))
-                                    Toast.makeText(settingsCtx, "تم نسخ رمز الاسترداد ✓", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("نسخ الرمز", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        WaslBottomSheet(
+            title = "الحماية من الانتحال ورمز الاسترداد",
+            subtitle = state.deviceIntegritySummary.ifBlank { "حسابك مرتبط بمفتاح هذا الجهاز" },
+            onDismiss = { showRecoveryKeyDialog = false }
+        ) {
+            Text(
+                "احتفظ برمز الاسترداد التالي في مكان آمن لتتمكن من استعادة حسابك إذا انتقلت لهاتف جديد:",
+                color = colors.textSecondary,
+                fontSize = 12.sp
+            )
+            Surface(shape = RoundedCornerShape(14.dp), color = colors.bg, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = state.recoveryKey.ifBlank { "WASL-XXXX-XXXX-XXXX" },
+                    color = WaslGold,
+                    fontSize = 17.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(14.dp)
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val settingsCtx = LocalContext.current
+                Button(
+                    onClick = {
+                        if (state.recoveryKey.isNotBlank()) {
+                            clipboard.setText(AnnotatedString(state.recoveryKey))
+                            Toast.makeText(settingsCtx, "تم نسخ رمز الاسترداد ✓", Toast.LENGTH_SHORT).show()
                         }
-                        OutlinedButton(
-                            onClick = onRegenerateRecoveryKey,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("توليد جديد", color = colors.accent, fontSize = 12.sp)
-                        }
-                    }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                    modifier = Modifier.weight(1f).height(46.dp)
+                ) {
+                    Text("نسخ الرمز", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showRecoveryKeyDialog = false }) {
-                    Text("إغلاق", color = colors.accent)
+                OutlinedButton(
+                    onClick = onRegenerateRecoveryKey,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f).height(46.dp)
+                ) {
+                    Text("توليد جديد", color = colors.accent, fontSize = 13.sp)
                 }
             }
-        )
+        }
+    }
+
+    if (showDuressPinDialog) {
+        WaslBottomSheet(
+            title = "رمز الطوارئ (4 أرقام)",
+            subtitle = "يمسح الخزنة السرية بصمت عند الحاجة",
+            onDismiss = { showDuressPinDialog = false }
+        ) {
+            Text(
+                "إذا أدخلت هذا الرمز في شاشة القفل، سيفتح التطبيق بشكل طبيعي تمامًا لكنه سيمسح محادثات الخزنة السرية بصمت.",
+                color = colors.textSecondary,
+                fontSize = 12.sp
+            )
+            OutlinedTextField(
+                value = duressPinDraft,
+                onValueChange = { if (it.length <= 4 && it.all { c -> c.isDigit() }) duressPinDraft = it },
+                label = { Text("رمز الطوارئ (4 أرقام)") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (state.isDuressPinEnabled) {
+                    OutlinedButton(
+                        onClick = {
+                            onSetDuressPin(null)
+                            showDuressPinDialog = false
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f).height(46.dp)
+                    ) {
+                        Text("إلغاء التفعيل", color = RejectRed)
+                    }
+                }
+                Button(
+                    onClick = {
+                        if (duressPinDraft.length == 4) {
+                            onSetDuressPin(duressPinDraft)
+                            showDuressPinDialog = false
+                        }
+                    },
+                    enabled = duressPinDraft.length == 4,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = RejectRed),
+                    modifier = Modifier.weight(1f).height(46.dp)
+                ) {
+                    Text("حفظ الرمز", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
     }
 
     // --- Dialog 5: PIN Setup ---
@@ -1170,43 +1344,67 @@ fun TelegramFullSettingsScreen(
         )
     }
 
-    // --- Dialog 9: Active Device & Encryption Status ---
+    // --- Active Sessions & Linked Devices Sheet ---
     if (showDevicesDialog) {
-        AlertDialog(
-            onDismissRequest = { showDevicesDialog = false },
-            containerColor = colors.surface,
-            title = { Text("الجهاز النشط والأمان", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Surface(shape = RoundedCornerShape(14.dp), color = colors.bg, modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("الجهاز: ${Build.MANUFACTURER} ${Build.MODEL}", color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            Text("النظام: Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})", color = colors.textSecondary, fontSize = 12.sp)
-                            Text("حالة الاتصال: ${state.internetStatus.labelAr} ${state.serverPingMs?.let { "(${it}ms)" }.orEmpty()}", color = AcceptGreen, fontSize = 12.sp)
-                            Text("الخدمة الخلفية: ${if (state.isBackgroundServiceRunning) "نشطة 24/7" else "متوقفة"}", color = colors.textPrimary, fontSize = 12.sp)
-                            Text("بصمة مفتاح الجهاز (SHA-256):", color = WaslGold, fontSize = 11.sp)
-                            Text(state.deviceKeyFingerprint, color = colors.textPrimary, fontSize = 11.sp)
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            onRequestActiveSessions()
+        }
+        WaslBottomSheet(
+            title = "الأجهزة والجلسات النشطة",
+            subtitle = "${Build.MANUFACTURER} ${Build.MODEL} • ${state.internetStatus.labelAr}",
+            onDismiss = { showDevicesDialog = false }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(shape = RoundedCornerShape(14.dp), color = colors.bg, modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text("الجهاز الحالي", color = AcceptGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE})", color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text("الحالة: ${state.internetStatus.labelAr} ${state.serverPingMs?.let { "(${it}ms)" }.orEmpty()}", color = colors.textSecondary, fontSize = 12.sp)
+                        Text("الخدمة الخلفية: ${if (state.isBackgroundServiceRunning) "نشطة 24/7" else "متوقفة"}", color = colors.textSecondary, fontSize = 12.sp)
+                        Text("بصمة الجهاز: ${state.deviceKeyFingerprint}", color = WaslGold, fontSize = 11.sp)
+                    }
+                }
+
+                if (state.activeSessions.isNotEmpty()) {
+                    Text("الجلسات المسجّلة على الخادم (${state.activeSessions.size})", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    state.activeSessions.forEach { sess ->
+                        Surface(shape = RoundedCornerShape(12.dp), color = colors.bg, modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(sess.deviceName, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        text = if (sess.isCurrent) "الجلسة الحالية • متصل الآن" else "${sess.platform} • نشط",
+                                        color = if (sess.isCurrent) AcceptGreen else colors.textSecondary,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                if (!sess.isCurrent) {
+                                    TextButton(onClick = { onRevokeSession(sess.sessionId) }) {
+                                        Text("إنهاء الجلسة", color = RejectRed, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
                         }
                     }
-                    Button(
-                        onClick = {
-                            onForceReconnectSync()
-                            showDevicesDialog = false
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
-                    ) {
-                        Text("إعادة مزامنة الاتصال الآن", color = Color.White)
-                    }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showDevicesDialog = false }) {
-                    Text("إغلاق", color = colors.accent)
+
+                Button(
+                    onClick = {
+                        onForceReconnectSync()
+                        onRequestActiveSessions()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                ) {
+                    Text("تحديث ومزامنة الجلسات الآن", color = Color.White)
                 }
             }
-        )
+        }
     }
 }
 

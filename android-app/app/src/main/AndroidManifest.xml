@@ -77,6 +77,12 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- OS-scheduled background job to flush pending_outbox whenever network returns -->
+        <service
+            android:name=".service.PendingOutboxJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <!-- Auto-starts background service after device reboot -->
         <receiver
             android:name=".service.BootReceiver"

@@ -16,6 +16,11 @@ class WaslLocalDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
 
     private val crypto = DeviceCryptoManager(context.applicationContext)
 
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        db.enableWriteAheadLogging()
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
@@ -41,11 +46,33 @@ class WaslLocalDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_dm_peer_ts ON direct_messages(peer_phone, timestamp_ms)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_dm_ts ON direct_messages(timestamp_ms)")
+        createOutboxTable(db)
+    }
+
+    private fun createOutboxTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS pending_outbox (
+                id TEXT PRIMARY KEY,
+                peer_phone TEXT NOT NULL,
+                body TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                reply_to_id TEXT,
+                reply_to_preview TEXT,
+                duration_sec INTEGER NOT NULL DEFAULT 0,
+                expires_at INTEGER,
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             runCatching { db.execSQL("ALTER TABLE direct_messages ADD COLUMN is_starred INTEGER NOT NULL DEFAULT 0") }
+        }
+        if (oldVersion < 3) {
+            createOutboxTable(db)
         }
     }
 
@@ -99,6 +126,40 @@ class WaslLocalDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
             }
         }
         return out
+    }
+
+    /**
+     * Cursor-based pagination for long chats (loads the newest [limit] messages strictly before [beforeTimestampMillis]).
+     * Returns messages in chronological ascending order.
+     */
+    fun loadMessagesPage(
+        peerPhone: String,
+        limit: Int = 50,
+        beforeTimestampMillis: Long = Long.MAX_VALUE,
+        now: Long = System.currentTimeMillis()
+    ): List<DirectMessage> {
+        val norm = CallStorage.normalizePhone(peerPhone)
+        writableDatabase.delete("direct_messages", "expires_at IS NOT NULL AND expires_at <= ?", arrayOf(now.toString()))
+        val out = mutableListOf<DirectMessage>()
+        readableDatabase.rawQuery(
+            "SELECT * FROM direct_messages WHERE peer_phone = ? AND timestamp_ms < ? ORDER BY timestamp_ms DESC LIMIT ?",
+            arrayOf(norm, beforeTimestampMillis.toString(), limit.coerceIn(1, 500).toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(readRow(c))
+            }
+        }
+        return out.reversed()
+    }
+
+    fun countMessagesForPeer(peerPhone: String): Int {
+        val norm = CallStorage.normalizePhone(peerPhone)
+        readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM direct_messages WHERE peer_phone = ?",
+            arrayOf(norm)
+        ).use { c ->
+            return if (c.moveToFirst()) c.getInt(0) else 0
+        }
     }
 
     fun searchMessages(query: String): List<DirectMessage> {
@@ -183,6 +244,59 @@ class WaslLocalDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
         }
     }
 
+    data class PersistedOutboxItem(
+        val id: String,
+        val peerPhone: String,
+        val body: String,
+        val kind: MessageKind,
+        val replyToId: String?,
+        val replyToPreview: String?,
+        val durationSec: Int,
+        val expiresAtMillis: Long?
+    )
+
+    fun enqueueOutbox(item: PersistedOutboxItem) {
+        val cv = ContentValues().apply {
+            put("id", item.id)
+            put("peer_phone", CallStorage.normalizePhone(item.peerPhone))
+            put("body", crypto.encryptLocalString(item.body))
+            put("kind", item.kind.raw)
+            put("reply_to_id", item.replyToId)
+            put("reply_to_preview", item.replyToPreview?.let { crypto.encryptLocalString(it) })
+            put("duration_sec", item.durationSec)
+            put("expires_at", item.expiresAtMillis)
+            put("created_at", System.currentTimeMillis())
+        }
+        writableDatabase.insertWithOnConflict("pending_outbox", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun loadAllOutbox(): List<PersistedOutboxItem> {
+        val out = mutableListOf<PersistedOutboxItem>()
+        readableDatabase.rawQuery("SELECT * FROM pending_outbox ORDER BY created_at ASC", null).use { c ->
+            while (c.moveToNext()) {
+                val expIdx = c.getColumnIndex("expires_at")
+                val exp = if (expIdx >= 0 && !c.isNull(expIdx)) c.getLong(expIdx) else null
+                out.add(
+                    PersistedOutboxItem(
+                        id = c.getString(c.getColumnIndexOrThrow("id")),
+                        peerPhone = c.getString(c.getColumnIndexOrThrow("peer_phone")),
+                        body = crypto.decryptLocalString(c.getString(c.getColumnIndexOrThrow("body"))),
+                        kind = MessageKind.fromRaw(c.getString(c.getColumnIndexOrThrow("kind"))),
+                        replyToId = c.getString(c.getColumnIndexOrThrow("reply_to_id")),
+                        replyToPreview = c.getString(c.getColumnIndexOrThrow("reply_to_preview"))?.let { crypto.decryptLocalString(it) },
+                        durationSec = c.getInt(c.getColumnIndexOrThrow("duration_sec")),
+                        expiresAtMillis = exp
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun removeOutbox(id: String) {
+        writableDatabase.delete("pending_outbox", "id = ?", arrayOf(id))
+    }
+
     private fun readRow(c: android.database.Cursor): DirectMessage {
         val expiresIdx = c.getColumnIndex("expires_at")
         val expiresAt = if (expiresIdx >= 0 && !c.isNull(expiresIdx)) c.getLong(expiresIdx) else null
@@ -208,7 +322,7 @@ class WaslLocalDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
 
     companion object {
         private const val DB_NAME = "wasl_messages.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
 
         @Volatile
         private var instance: WaslLocalDatabase? = null

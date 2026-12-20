@@ -412,6 +412,15 @@ class MainActivity : ComponentActivity() {
                             onSetSelfDestructSeconds = { sec ->
                                 viewModel.setSelfDestructSeconds(sec)
                             },
+                            linkPreviewsEnabled = state.linkPreviewsEnabled,
+                            isPeerVerified = CallStorage.normalizePhone(peerPhone) in state.verifiedPeers,
+                            safetyNumberBundle = viewModel.getSafetyNumberBundle(peerPhone),
+                            onTogglePeerVerified = { verified -> viewModel.togglePeerVerified(peerPhone, verified) },
+                            hasMoreOlderMessages = state.hasMoreOlderMessages,
+                            onLoadMoreOlderMessages = { viewModel.loadMoreOlderMessages() },
+                            onForwardMultipleMessages = { ids, tPhone, tName -> viewModel.forwardMultipleMessages(ids, tPhone, tName) },
+                            onDeleteMultipleMessages = { ids -> viewModel.deleteMultipleMessages(ids) },
+                            onSendEditedImage = { b64, caption -> viewModel.sendEditedImageMessage(b64, caption) },
                             onPickImage = {
                                 imagePickerLauncher.launch("image/*")
                             },
@@ -531,6 +540,14 @@ class MainActivity : ComponentActivity() {
                             onRegenerateRecoveryKey = {
                                 viewModel.regenerateRecoveryKey()
                             },
+                            onUnlockVaultWithPin = { pin -> viewModel.unlockVaultWithPin(pin) },
+                            onLockVault = { viewModel.lockVault() },
+                            onToggleLinkPreviews = { viewModel.setLinkPreviewsEnabled(!state.linkPreviewsEnabled) },
+                            onToggleAdaptiveVideoBitrate = { viewModel.setAdaptiveVideoBitrateEnabled(!state.adaptiveVideoBitrateEnabled) },
+                            onSetVaultPin = { pin -> viewModel.setVaultPin(pin) },
+                            onRequestActiveSessions = { viewModel.requestActiveSessions() },
+                            onRevokeSession = { sid -> viewModel.revokeSession(sid) },
+                            onSetBackupSchedule = { mode -> viewModel.setBackupSchedule(mode) },
                             onRestoreActiveCall = {
                                 viewModel.restoreActiveCall()
                             },
@@ -724,6 +741,15 @@ class MainActivity : ComponentActivity() {
                             onToggleScreenshotBlocked = {
                                 viewModel.toggleScreenshotBlocked()
                             },
+                            onToggleHideNotificationPreview = {
+                                viewModel.toggleHideNotificationPreview()
+                            },
+                            onToggleWipeOnFailedPin = {
+                                viewModel.toggleWipeOnFailedPin()
+                            },
+                            onSetDuressPin = { pin ->
+                                viewModel.setDuressPin(pin)
+                            },
                             onSetAppPin = { pin ->
                                 viewModel.setAppPin(pin)
                             },
@@ -799,6 +825,18 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        val state = viewModel.uiState.value
+        val openRoomProtected = state.openRoomId != null &&
+            state.rooms.firstOrNull { it.id == state.openRoomId }?.protectContent == true
+        if (!hasFocus && state.isAppLockEnabled) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else if (hasFocus && !state.isScreenshotBlocked && !openRoomProtected) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
     }
 

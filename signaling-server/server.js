@@ -1953,6 +1953,38 @@ io.on("connection", (socket) => {
     }
   });
 
+  socket.on("request-active-sessions", () => {
+    const userId = socket.data.userId;
+    if (!userId) return;
+    const current = connectedUsers.get(userId);
+    const sessions = [];
+    if (current) {
+      sessions.push({
+        sessionId: current.socketId,
+        deviceId: current.publicKey ? String(current.publicKey).slice(0, 16) : current.socketId,
+        deviceName: current.deviceLabel || "هاتف أندرويد (الجهاز الحالي)",
+        platform: "Android",
+        connectedAt: current.connectedAt || Date.now(),
+        lastSeen: Date.now(),
+        isCurrent: current.socketId === socket.id,
+      });
+    }
+    socket.emit("active-sessions-list", { sessions });
+  });
+
+  socket.on("revoke-session", ({ sessionId }) => {
+    const userId = socket.data.userId;
+    if (!userId || !sessionId) return;
+    const current = connectedUsers.get(userId);
+    if (current && current.socketId === sessionId) {
+      io.to(sessionId).emit("session-transferred", {
+        reason: "تم إنهاء الجلسة من إعدادات الأجهزة النشطة.",
+      });
+      const targetSocket = io.sockets.sockets.get(sessionId);
+      if (targetSocket) targetSocket.disconnect(true);
+    }
+  });
+
   socket.on("disconnect", () => {
     const userId = socket.data.userId;
     if (userId) {

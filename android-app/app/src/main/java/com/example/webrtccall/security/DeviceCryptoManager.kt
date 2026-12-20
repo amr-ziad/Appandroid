@@ -17,6 +17,7 @@ import java.security.Signature
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
+import java.util.Arrays
 import javax.crypto.Cipher
 import javax.crypto.KeyAgreement
 import javax.crypto.KeyGenerator
@@ -370,6 +371,37 @@ class DeviceCryptoManager(context: Context) {
         return (MAX_PIN_ATTEMPTS - fails).coerceIn(0, MAX_PIN_ATTEMPTS)
     }
 
+    fun setDuressPin(pin: String?) {
+        if (pin.isNullOrBlank()) {
+            prefs.edit().remove(KEY_DURESS_PIN_HASH).remove(KEY_DURESS_PIN_SALT).apply()
+            return
+        }
+        val salt = ByteArray(16).also { secureRandom.nextBytes(it) }
+        val hash = pbkdf2HashPin(pin, salt)
+        prefs.edit()
+            .putString(KEY_DURESS_PIN_SALT, Base64.encodeToString(salt, Base64.NO_WRAP))
+            .putString(KEY_DURESS_PIN_HASH, hash)
+            .apply()
+    }
+
+    fun isDuressPinEnabled(): Boolean = !prefs.getString(KEY_DURESS_PIN_HASH, null).isNullOrBlank()
+
+    fun isDuressPinMatch(candidate: String): Boolean {
+        val saltB64 = prefs.getString(KEY_DURESS_PIN_SALT, null) ?: return false
+        val expected = prefs.getString(KEY_DURESS_PIN_HASH, null) ?: return false
+        val actual = pbkdf2HashPin(candidate, Base64.decode(saltB64, Base64.NO_WRAP))
+        return MessageDigest.isEqual(
+            actual.toByteArray(StandardCharsets.UTF_8),
+            expected.toByteArray(StandardCharsets.UTF_8)
+        )
+    }
+
+    fun getTotalConsecutivePinFails(): Int = prefs.getInt(KEY_TOTAL_PIN_FAILS, 0)
+
+    fun resetTotalConsecutivePinFails() {
+        prefs.edit().putInt(KEY_TOTAL_PIN_FAILS, 0).apply()
+    }
+
     fun verifyPin(candidate: String): Boolean {
         if (getPinLockoutRemainingSeconds() > 0L) return false
         val saltB64 = prefs.getString(KEY_PIN_SALT, null) ?: return true
@@ -381,17 +413,26 @@ class DeviceCryptoManager(context: Context) {
             expected.toByteArray(StandardCharsets.UTF_8)
         )
         if (matched) {
-            prefs.edit().putInt(KEY_PIN_FAILS, 0).putLong(KEY_PIN_LOCKOUT_UNTIL, 0L).apply()
+            prefs.edit()
+                .putInt(KEY_PIN_FAILS, 0)
+                .putInt(KEY_TOTAL_PIN_FAILS, 0)
+                .putLong(KEY_PIN_LOCKOUT_UNTIL, 0L)
+                .apply()
             return true
         }
         val fails = prefs.getInt(KEY_PIN_FAILS, 0) + 1
+        val totalFails = prefs.getInt(KEY_TOTAL_PIN_FAILS, 0) + 1
         if (fails >= MAX_PIN_ATTEMPTS) {
             prefs.edit()
                 .putInt(KEY_PIN_FAILS, 0)
+                .putInt(KEY_TOTAL_PIN_FAILS, totalFails)
                 .putLong(KEY_PIN_LOCKOUT_UNTIL, System.currentTimeMillis() + PIN_LOCKOUT_MS)
                 .apply()
         } else {
-            prefs.edit().putInt(KEY_PIN_FAILS, fails).apply()
+            prefs.edit()
+                .putInt(KEY_PIN_FAILS, fails)
+                .putInt(KEY_TOTAL_PIN_FAILS, totalFails)
+                .apply()
         }
         return false
     }
@@ -423,10 +464,14 @@ class DeviceCryptoManager(context: Context) {
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(salt, "HmacSHA256"))
         val prk = mac.doFinal(sharedSecret)
+        Arrays.fill(sharedSecret, 0.toByte())
 
         mac.init(SecretKeySpec(prk, "HmacSHA256"))
         val okm = mac.doFinal("WASL-AES256-GCM-KEY\u0001".toByteArray(StandardCharsets.UTF_8))
-        return SecretKeySpec(okm, "AES")
+        Arrays.fill(prk, 0.toByte())
+        val keySpec = SecretKeySpec(okm, "AES")
+        Arrays.fill(okm, 0.toByte())
+        return keySpec
     }
 
     private fun decodePrivateKeyBytes(bytes: ByteArray): PrivateKey? = runCatching {
@@ -451,7 +496,10 @@ class DeviceCryptoManager(context: Context) {
         private const val KEY_PIN_HASH = "pin_hash_pbkdf2"
         private const val KEY_PIN_SALT = "pin_salt"
         private const val KEY_PIN_FAILS = "pin_fails"
+        private const val KEY_TOTAL_PIN_FAILS = "pin_total_fails"
         private const val KEY_PIN_LOCKOUT_UNTIL = "pin_lockout_until"
+        private const val KEY_DURESS_PIN_HASH = "duress_pin_hash"
+        private const val KEY_DURESS_PIN_SALT = "duress_pin_salt"
         private const val KEY_RECOVERY_WRAPPED = "recovery_key_wrapped"
         private const val PBKDF2_ITERATIONS = 100_000
         private const val MAX_PIN_ATTEMPTS = 5

@@ -312,6 +312,16 @@ data class DeviceLoginRequest(
     val timestampMillis: Long = System.currentTimeMillis()
 )
 
+data class ActiveSessionItem(
+    val sessionId: String,
+    val deviceId: String,
+    val deviceName: String,
+    val platform: String = "Android",
+    val connectedAtMillis: Long = System.currentTimeMillis(),
+    val lastSeenMillis: Long = System.currentTimeMillis(),
+    val isCurrent: Boolean = false
+)
+
 data class CallUiState(
     val localUserId: String = "",
     val localUserName: String = "",
@@ -347,6 +357,10 @@ data class CallUiState(
     val chatWallpaper: ChatWallpaper = ChatWallpaper.DEFAULT,
     val isAppLockEnabled: Boolean = false,
     val isAppLocked: Boolean = false,
+    val isDuressPinEnabled: Boolean = false,
+    val wipeOnFailedPin: Boolean = false,
+    val hideNotificationPreview: Boolean = false,
+    val deviceIntegritySummary: String = "",
     val isScreenshotBlocked: Boolean = false,
     val blockedPhones: Set<String> = emptySet(),
     val activeChatSafetyNumber: String? = null,
@@ -417,5 +431,14 @@ data class CallUiState(
     val pendingDeviceLoginRequest: DeviceLoginRequest? = null,
     val identityKeyChangedPeers: Set<String> = emptySet(),
     val lastSeenCallsTabMillis: Long = 0L,
+    val linkPreviewsEnabled: Boolean = true,
+    val adaptiveVideoBitrateEnabled: Boolean = true,
+    val verifiedPeers: Set<String> = emptySet(),
+    val hasVaultPin: Boolean = false,
+    val activeSessions: List<ActiveSessionItem> = emptyList(),
+    val backupSchedule: String = "off",
+    val lastBackupTimestamp: Long = 0L,
+    val isIceRestarting: Boolean = false,
+    val hasMoreOlderMessages: Boolean = false,
     val statusMessage: String? = null
 )

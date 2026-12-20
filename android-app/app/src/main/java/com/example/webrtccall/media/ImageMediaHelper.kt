@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
@@ -99,6 +100,88 @@ object ImageMediaHelper {
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.also { bmp ->
                 bitmapCache.put(cacheKey, bmp)
             }
+        }.getOrNull()
+    }
+
+    fun decodeUriBitmap(context: Context, uri: Uri, maxDim: Int = 1080): Bitmap? {
+        return runCatching {
+            val input = context.contentResolver.openInputStream(uri) ?: return null
+            val original = BitmapFactory.decodeStream(input)
+            input.close()
+            if (original == null) return null
+            val ratio = minOf(
+                maxDim.toFloat() / original.width.coerceAtLeast(1),
+                maxDim.toFloat() / original.height.coerceAtLeast(1),
+                1f
+            )
+            if (ratio < 1f) {
+                val scaled = Bitmap.createScaledBitmap(
+                    original,
+                    (original.width * ratio).toInt().coerceAtLeast(1),
+                    (original.height * ratio).toInt().coerceAtLeast(1),
+                    true
+                )
+                original.recycle()
+                scaled
+            } else {
+                original
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * Rotates and optionally center-crops a bitmap to a preset aspect ratio (e.g. 1f, 4f/3f, 16f/9f).
+     */
+    fun applyRotationAndCrop(source: Bitmap, rotationDegrees: Int, targetAspectRatio: Float?): Bitmap {
+        val rotated = if (rotationDegrees % 360 != 0) {
+            val matrix = Matrix().apply { postRotate((rotationDegrees % 360).toFloat()) }
+            Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+        } else {
+            source
+        }
+        if (targetAspectRatio == null || targetAspectRatio <= 0f) return rotated
+        val w = rotated.width
+        val h = rotated.height
+        val currentRatio = w.toFloat() / h.toFloat().coerceAtLeast(1f)
+        val (cropW, cropH) = if (currentRatio > targetAspectRatio) {
+            (h * targetAspectRatio).toInt().coerceIn(1, w) to h
+        } else {
+            w to (w / targetAspectRatio).toInt().coerceIn(1, h)
+        }
+        val x = ((w - cropW) / 2).coerceAtLeast(0)
+        val y = ((h - cropH) / 2).coerceAtLeast(0)
+        val cropped = Bitmap.createBitmap(rotated, x, y, cropW, cropH)
+        if (rotated !== source) rotated.recycle()
+        return cropped
+    }
+
+    fun compressBitmapWithQuality(bitmap: Bitmap, maxDim: Int = 720, quality: Int = 75): String? {
+        return runCatching {
+            val ratio = minOf(
+                maxDim.toFloat() / bitmap.width.coerceAtLeast(1),
+                maxDim.toFloat() / bitmap.height.coerceAtLeast(1),
+                1f
+            )
+            val scaled = if (ratio < 1f) {
+                Bitmap.createScaledBitmap(
+                    bitmap,
+                    (bitmap.width * ratio).toInt().coerceAtLeast(1),
+                    (bitmap.height * ratio).toInt().coerceAtLeast(1),
+                    true
+                )
+            } else {
+                bitmap
+            }
+            val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Bitmap.CompressFormat.WEBP_LOSSY
+            } else {
+                @Suppress("DEPRECATION")
+                Bitmap.CompressFormat.WEBP
+            }
+            val baos = ByteArrayOutputStream()
+            scaled.compress(format, quality.coerceIn(30, 95), baos)
+            if (scaled !== bitmap) scaled.recycle()
+            Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
         }.getOrNull()
     }
 

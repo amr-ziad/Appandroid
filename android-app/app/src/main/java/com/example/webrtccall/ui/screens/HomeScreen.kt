@@ -140,9 +140,11 @@ import com.example.webrtccall.model.PrivacyVisibility
 import com.example.webrtccall.model.SearchCategory
 import com.example.webrtccall.model.StoryItem
 import com.example.webrtccall.ui.components.ConnectivityStatusBanner
+import com.example.webrtccall.ui.components.GlobalMiniAudioPlayerBar
 import com.example.webrtccall.ui.components.SkeletonChatRow
 import com.example.webrtccall.ui.components.TelegramFullScreenStoryViewer
 import com.example.webrtccall.ui.components.WaslAvatar
+import com.example.webrtccall.ui.components.WaslBottomSheet
 import com.example.webrtccall.ui.components.telegramStoryGradients
 import com.example.webrtccall.ui.theme.AcceptGreen
 import com.example.webrtccall.ui.theme.AccentCyan
@@ -167,6 +169,14 @@ fun HomeScreen(
     onLoginWithPhone: (phone: String, name: String, recoveryKey: String?) -> Unit,
     onRespondDeviceApproval: (requestId: String, approved: Boolean) -> Unit = { _, _ -> },
     onRegenerateRecoveryKey: () -> Unit = {},
+    onUnlockVaultWithPin: (String) -> Boolean = { true },
+    onLockVault: () -> Unit = {},
+    onToggleLinkPreviews: () -> Unit = {},
+    onToggleAdaptiveVideoBitrate: () -> Unit = {},
+    onSetVaultPin: (String?) -> Unit = {},
+    onRequestActiveSessions: () -> Unit = {},
+    onRevokeSession: (String) -> Unit = {},
+    onSetBackupSchedule: (String) -> Unit = {},
     onRestoreActiveCall: () -> Unit = {},
     onToggleActiveCallMute: () -> Unit = {},
     onEndActiveCall: () -> Unit = {},
@@ -216,6 +226,9 @@ fun HomeScreen(
     onToggleDarkTheme: () -> Unit,
     onSelectWallpaper: (ChatWallpaper) -> Unit,
     onToggleScreenshotBlocked: () -> Unit,
+    onToggleHideNotificationPreview: () -> Unit = {},
+    onToggleWipeOnFailedPin: () -> Unit = {},
+    onSetDuressPin: (String?) -> Unit = {},
     onSetAppPin: (String?) -> Unit,
     onLockAppNow: () -> Boolean = { false },
     onSetPinAndLock: (String) -> Unit = {},
@@ -372,12 +385,12 @@ fun HomeScreen(
                                 }
                                 val statusSubtitle = when (state.internetStatus) {
                                     InternetStatus.GOOD -> if (state.serverPingMs != null) {
-                                        "متصل • ${state.serverPingMs}ms • E2EE"
+                                        "متصل • ${state.serverPingMs}ms"
                                     } else {
-                                        "متصل بأمان • E2EE"
+                                        "متصل"
                                     }
                                     InternetStatus.WEAK -> "اتصال ضعيف (${state.serverPingMs ?: "..."}ms)"
-                                    InternetStatus.CONNECTING -> "جارٍ الاتصال والمزامنة..."
+                                    InternetStatus.CONNECTING -> "جارٍ الاتصال..."
                                     InternetStatus.NO_INTERNET -> "لا يوجد اتصال بالإنترنت"
                                 }
                                 Box(
@@ -430,9 +443,63 @@ fun HomeScreen(
                                 }
                             }
 
-                            if (state.activeTab == AppTab.CHATS) {
+    var showVaultPinSheet by remember { mutableStateOf(false) }
+    var vaultPinDraft by remember { mutableStateOf("") }
+    var vaultPinError by remember { mutableStateOf<String?>(null) }
+
+    if (showVaultPinSheet) {
+        WaslBottomSheet(
+            title = "فتح الخزنة المخفية",
+            subtitle = "أدخل رمز الخزنة المنفصل لإظهار المحادثات المخفية",
+            onDismiss = { showVaultPinSheet = false },
+            allowExpandToggle = false
+        ) {
+            OutlinedTextField(
+                value = vaultPinDraft,
+                onValueChange = {
+                    if (it.length <= 8 && it.all(Char::isDigit)) {
+                        vaultPinDraft = it
+                        vaultPinError = null
+                    }
+                },
+                label = { Text("رمز الخزنة (4–8 أرقام)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            vaultPinError?.let { err ->
+                Text(err, color = RejectRed, fontSize = 12.sp)
+            }
+            Button(
+                onClick = {
+                    if (onUnlockVaultWithPin(vaultPinDraft)) {
+                        vaultPinDraft = ""
+                        showVaultPinSheet = false
+                    } else {
+                        vaultPinError = "رمز الخزنة غير صحيح"
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(46.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+            ) {
+                Text("فتح الخزنة", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+
+    if (state.activeTab == AppTab.CHATS) {
                                 IconButton(
-                                    onClick = onRequestToggleVaultUnlock,
+                                    onClick = {
+                                        if (state.isVaultUnlocked) {
+                                            onLockVault()
+                                        } else if (state.hasVaultPin) {
+                                            vaultPinDraft = ""
+                                            vaultPinError = null
+                                            showVaultPinSheet = true
+                                        } else {
+                                            onRequestToggleVaultUnlock()
+                                        }
+                                    },
                                     modifier = Modifier.size(38.dp)
                                 ) {
                                     Icon(
@@ -491,6 +558,7 @@ fun HomeScreen(
                 }
             }
             ConnectivityStatusBanner(status = state.internetStatus, pingMs = state.serverPingMs)
+            GlobalMiniAudioPlayerBar()
             val hasMinimizedCall = state.isCallMinimized &&
                 state.phase != CallPhase.IDLE && state.phase != CallPhase.ENDED
             if (hasMinimizedCall) {
@@ -888,8 +956,8 @@ fun HomeScreen(
                                     item {
                                         EmptyStateBox(
                                             icon = Icons.AutoMirrored.Rounded.Chat,
-                                            title = "لا توجد محادثات في هذا المجلد",
-                                            subtitle = "ابدأ محادثة مشفّرة من جهاز لجهاز أو أنشئ مجموعة أو قناة بث بضغطة واحدة.",
+                                            title = "لا توجد محادثات هنا بعد",
+                                            subtitle = "ابدأ محادثة جديدة أو أنشئ مجموعة أو قناة بضغطة واحدة.",
                                             actionLabel = "بدء محادثة جديدة",
                                             onAction = { showNewChatDialog = true }
                                         )
@@ -1183,6 +1251,9 @@ fun HomeScreen(
                         onSelectWallpaper = onSelectWallpaper,
                         onSetFontScale = onSetFontScale,
                         onToggleScreenshotBlocked = onToggleScreenshotBlocked,
+                        onToggleHideNotificationPreview = onToggleHideNotificationPreview,
+                        onToggleWipeOnFailedPin = onToggleWipeOnFailedPin,
+                        onSetDuressPin = onSetDuressPin,
                         onSetAppPin = onSetAppPin,
                         onUnblockUser = onUnblockUser,
                         onRefreshStorageStats = onRefreshStorageStats,
@@ -1203,6 +1274,12 @@ fun HomeScreen(
                         onRemovePrivacyException = onRemovePrivacyException,
                         onRequestBatteryExemption = onRequestBatteryExemption,
                         onRegenerateRecoveryKey = onRegenerateRecoveryKey,
+                        onToggleLinkPreviews = onToggleLinkPreviews,
+                        onToggleAdaptiveVideoBitrate = onToggleAdaptiveVideoBitrate,
+                        onSetVaultPin = onSetVaultPin,
+                        onRequestActiveSessions = onRequestActiveSessions,
+                        onRevokeSession = onRevokeSession,
+                        onSetBackupSchedule = onSetBackupSchedule,
                         onQuickLockApp = {
                             if (state.isAppLockEnabled) {
                                 onLockAppNow()
@@ -1464,122 +1541,108 @@ fun HomeScreen(
         var selectedHours by remember { mutableIntStateOf(24) }
         val bgGradients = remember { telegramStoryGradients() }
 
-        AlertDialog(
-            onDismissRequest = { showAddStoryDialog = false },
-            containerColor = colors.surface,
-            title = { Text("إنشاء قصة جديدة ✨", color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 17.sp) },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    // Live Telegram-Style Gradient Preview Card
+        WaslBottomSheet(
+            title = "إنشاء قصة جديدة ✨",
+            subtitle = "اختر لونًا أو صورة وحدد الخصوصية والمدة",
+            onDismiss = { showAddStoryDialog = false }
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(118.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Brush.linearGradient(bgGradients[selectedBgIndex % bgGradients.size]))
+                    .padding(14.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = storyCaption.ifBlank { "اكتب نص قصتك هنا لتظهر بهذا الشكل..." },
+                    color = Color.White.copy(alpha = if (storyCaption.isBlank()) 0.7f else 1f),
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                bgGradients.forEachIndexed { idx, pair ->
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(118.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Brush.linearGradient(bgGradients[selectedBgIndex % bgGradients.size]))
-                            .padding(14.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = storyCaption.ifBlank { "اكتب نص قصتك هنا لتظهر بهذا الشكل..." },
-                            color = Color.White.copy(alpha = if (storyCaption.isBlank()) 0.7f else 1f),
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    // Gradient Color Swatches
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly
-                    ) {
-                        bgGradients.forEachIndexed { idx, pair ->
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(Brush.linearGradient(pair))
-                                    .border(
-                                        width = if (selectedBgIndex == idx) 2.5.dp else 1.dp,
-                                        color = if (selectedBgIndex == idx) Color.White else Color.White.copy(alpha = 0.3f),
-                                        shape = CircleShape
-                                    )
-                                    .clickable { selectedBgIndex = idx }
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(Brush.linearGradient(pair))
+                            .border(
+                                width = if (selectedBgIndex == idx) 2.5.dp else 1.dp,
+                                color = if (selectedBgIndex == idx) Color.White else Color.White.copy(alpha = 0.3f),
+                                shape = CircleShape
                             )
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = storyCaption,
-                        onValueChange = { if (it.length <= 200) storyCaption = it },
-                        label = { Text("نص القصة (${storyCaption.length}/200)") },
-                        maxLines = 3,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
+                            .clickable { selectedBgIndex = idx }
                     )
-
-                    // Privacy Selector (Like Telegram)
-                    Text("من يمكنه مشاهدة القصة؟", color = colors.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("contacts" to "جهات اتصالي", "everyone" to "الجميع", "favorites" to "المفضلون").forEach { (key, lbl) ->
-                            FilterChip(
-                                selected = selectedPrivacy == key,
-                                onClick = { selectedPrivacy = key },
-                                label = { Text(lbl, fontSize = 11.sp) }
-                            )
-                        }
-                    }
-
-                    // Duration Selector (6h / 12h / 24h / 48h)
-                    Text("مدة بقاء القصة", color = colors.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(6, 12, 24, 48).forEach { hrs ->
-                            FilterChip(
-                                selected = selectedHours == hrs,
-                                onClick = { selectedHours = hrs },
-                                label = { Text("${hrs}س", fontSize = 11.sp) }
-                            )
-                        }
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            showAddStoryDialog = false
-                            onPickImageStoryWithMeta(storyCaption.trim(), selectedPrivacy, selectedHours)
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("📷 اختر صورة كقصة (مع التعليق والخصوصية والمدة أعلاه)", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        if (storyCaption.trim().isNotEmpty()) {
-                            onPublishTextStory(storyCaption.trim(), selectedBgIndex, selectedPrivacy, selectedHours)
-                            showAddStoryDialog = false
-                        }
-                    },
-                    enabled = storyCaption.trim().isNotEmpty(),
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
-                ) {
-                    Text("نشر القصة", color = Color.White, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddStoryDialog = false }) {
-                    Text("إلغاء", color = colors.textSecondary)
                 }
             }
-        )
+
+            OutlinedTextField(
+                value = storyCaption,
+                onValueChange = { if (it.length <= 200) storyCaption = it },
+                label = { Text("نص القصة (${storyCaption.length}/200)") },
+                maxLines = 3,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Text("من يمكنه مشاهدة القصة؟", color = colors.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("contacts" to "جهات اتصالي", "everyone" to "الجميع", "favorites" to "المفضلون").forEach { (key, lbl) ->
+                    FilterChip(
+                        selected = selectedPrivacy == key,
+                        onClick = { selectedPrivacy = key },
+                        label = { Text(lbl, fontSize = 11.sp) }
+                    )
+                }
+            }
+
+            Text("مدة بقاء القصة", color = colors.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(6, 12, 24, 48).forEach { hrs ->
+                    FilterChip(
+                        selected = selectedHours == hrs,
+                        onClick = { selectedHours = hrs },
+                        label = { Text("${hrs}س", fontSize = 11.sp) }
+                    )
+                }
+            }
+
+            OutlinedButton(
+                onClick = {
+                    showAddStoryDialog = false
+                    onPickImageStoryWithMeta(storyCaption.trim(), selectedPrivacy, selectedHours)
+                },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("📷 اختر صورة كقصة (مع التعليق والخصوصية والمدة أعلاه)", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            }
+
+            Button(
+                onClick = {
+                    if (storyCaption.trim().isNotEmpty()) {
+                        onPublishTextStory(storyCaption.trim(), selectedBgIndex, selectedPrivacy, selectedHours)
+                        showAddStoryDialog = false
+                    }
+                },
+                enabled = storyCaption.trim().isNotEmpty(),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                modifier = Modifier.fillMaxWidth().height(48.dp)
+            ) {
+                Text("نشر القصة", color = Color.White, fontWeight = FontWeight.Bold)
+            }
+        }
     }
 
     if (viewingStoryList.isNotEmpty()) {
@@ -1661,143 +1724,134 @@ fun HomeScreen(
     contactOptionsTarget?.let { target ->
         var nicknameDraft by remember(target.userId) { mutableStateOf(target.name) }
         val isFav = state.favoriteContacts.any { CallStorage.phonesMatch(it, target.userId) }
-        AlertDialog(
-            onDismissRequest = { contactOptionsTarget = null },
-            containerColor = colors.surface,
-            title = { Text("إدارة جهة الاتصال", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = nicknameDraft,
-                        onValueChange = { nicknameDraft = it },
-                        label = { Text("الاسم المستعار (Nickname)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Button(
-                        onClick = {
-                            if (nicknameDraft.trim().isNotEmpty()) {
-                                onRenameContact(target.userId, nicknameDraft.trim())
-                                contactOptionsTarget = null
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
-                    ) {
-                        Text("حفظ الاسم الجديد", color = Color.White, fontSize = 12.sp)
-                    }
-                    TextButton(onClick = {
-                        onToggleFavoriteContact(target.userId)
+        WaslBottomSheet(
+            title = target.name,
+            subtitle = target.userId,
+            onDismiss = { contactOptionsTarget = null }
+        ) {
+            OutlinedTextField(
+                value = nicknameDraft,
+                onValueChange = { nicknameDraft = it },
+                label = { Text("الاسم المستعار") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Button(
+                onClick = {
+                    if (nicknameDraft.trim().isNotEmpty()) {
+                        onRenameContact(target.userId, nicknameDraft.trim())
                         contactOptionsTarget = null
-                    }) {
-                        Icon(Icons.Rounded.Star, null, tint = WaslGold)
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (isFav) "إزالة من المفضلة" else "تثبيت في المفضلة ⭐", color = colors.textPrimary)
                     }
-                    TextButton(onClick = {
-                        onDeleteContact(target.userId)
-                        contactOptionsTarget = null
-                    }) {
-                        Icon(Icons.Rounded.DeleteOutline, null, tint = RejectRed)
-                        Spacer(Modifier.width(8.dp))
-                        Text("حذف من جهات الاتصال المحفوظة", color = RejectRed)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { contactOptionsTarget = null }) { Text("إغلاق", color = colors.textSecondary) }
+                },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().height(46.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+            ) {
+                Text("حفظ الاسم الجديد", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             }
-        )
+            TextButton(
+                onClick = {
+                    onToggleFavoriteContact(target.userId)
+                    contactOptionsTarget = null
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Star, null, tint = WaslGold)
+                    Spacer(Modifier.width(12.dp))
+                    Text(if (isFav) "إزالة من المفضلة" else "تثبيت في المفضلة ⭐", color = colors.textPrimary)
+                }
+            }
+            TextButton(
+                onClick = {
+                    onDeleteContact(target.userId)
+                    contactOptionsTarget = null
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.DeleteOutline, null, tint = RejectRed)
+                    Spacer(Modifier.width(12.dp))
+                    Text("حذف من جهات الاتصال المحفوظة", color = RejectRed)
+                }
+            }
+        }
     }
 
     threadOptionsTarget?.let { target ->
-        ModalBottomSheet(
-            onDismissRequest = { threadOptionsTarget = null },
-            containerColor = colors.surface
+        WaslBottomSheet(
+            title = target.peerName,
+            subtitle = target.peerPhone,
+            onDismiss = { threadOptionsTarget = null }
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+            TextButton(
+                onClick = {
+                    onTogglePinChat(target.peerPhone)
+                    threadOptionsTarget = null
+                },
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    text = target.peerName,
-                    color = colors.textPrimary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 17.sp,
-                    modifier = Modifier.padding(bottom = 6.dp)
-                )
-                HorizontalDivider(color = colors.divider)
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.PushPin, null, tint = WaslGold)
+                    Spacer(Modifier.width(12.dp))
+                    Text(if (target.isPinned) "إلغاء تثبيت المحادثة" else "تثبيت في أعلى المحادثات", color = colors.textPrimary)
+                }
+            }
+            TextButton(
+                onClick = {
+                    onToggleMuteChat(target.peerPhone)
+                    threadOptionsTarget = null
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.NotificationsOff, null, tint = colors.accent)
+                    Spacer(Modifier.width(12.dp))
+                    Text(if (target.isMuted) "إلغاء كتم الإشعارات" else "كتم إشعارات المحادثة", color = colors.textPrimary)
+                }
+            }
+            TextButton(
+                onClick = {
+                    onToggleArchiveChat(target.peerPhone)
+                    threadOptionsTarget = null
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Archive, null, tint = WaslGold)
+                    Spacer(Modifier.width(12.dp))
+                    Text(if (target.isArchived) "إخراج من الأرشيف" else "نقل إلى الأرشيف", color = colors.textPrimary)
+                }
+            }
+            TextButton(
+                onClick = {
+                    onToggleHiddenVaultChat(target.peerPhone)
+                    threadOptionsTarget = null
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Lock, null, tint = AccentCyan)
+                    Spacer(Modifier.width(12.dp))
+                    Text(if (target.isHiddenVault) "إخراج من الخزنة السرية" else "إخفاء في الخزنة السرية 🔐", color = colors.textPrimary)
+                }
+            }
+            state.customFolders.forEach { cf ->
+                val inFolder = target.peerPhone in cf.peerPhones
                 TextButton(
                     onClick = {
-                        onTogglePinChat(target.peerPhone)
+                        onAssignChatToCustomFolder(cf.id, target.peerPhone)
                         threadOptionsTarget = null
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.PushPin, null, tint = WaslGold)
+                        Icon(Icons.Rounded.Folder, null, tint = colors.accent)
                         Spacer(Modifier.width(12.dp))
-                        Text(if (target.isPinned) "إلغاء تثبيت المحادثة" else "تثبيت في أعلى المحادثات", color = colors.textPrimary)
+                        Text(if (inFolder) "إزالة من مجلد «${cf.name}»" else "إضافة إلى مجلد «${cf.name}»", color = colors.textPrimary)
                     }
                 }
-                TextButton(
-                    onClick = {
-                        onToggleMuteChat(target.peerPhone)
-                        threadOptionsTarget = null
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.NotificationsOff, null, tint = colors.accent)
-                        Spacer(Modifier.width(12.dp))
-                        Text(if (target.isMuted) "إلغاء كتم الإشعارات" else "كتم إشعارات المحادثة", color = colors.textPrimary)
-                    }
-                }
-                TextButton(
-                    onClick = {
-                        onToggleArchiveChat(target.peerPhone)
-                        threadOptionsTarget = null
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Archive, null, tint = WaslGold)
-                        Spacer(Modifier.width(12.dp))
-                        Text(if (target.isArchived) "إخراج من الأرشيف" else "نقل إلى الأرشيف", color = colors.textPrimary)
-                    }
-                }
-                TextButton(
-                    onClick = {
-                        onToggleHiddenVaultChat(target.peerPhone)
-                        threadOptionsTarget = null
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Lock, null, tint = AccentCyan)
-                        Spacer(Modifier.width(12.dp))
-                        Text(if (target.isHiddenVault) "إخراج من الخزنة السرية" else "إخفاء في الخزنة السرية 🔐", color = colors.textPrimary)
-                    }
-                }
-                state.customFolders.forEach { cf ->
-                    val inFolder = target.peerPhone in cf.peerPhones
-                    TextButton(
-                        onClick = {
-                            onAssignChatToCustomFolder(cf.id, target.peerPhone)
-                            threadOptionsTarget = null
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.Folder, null, tint = colors.accent)
-                            Spacer(Modifier.width(12.dp))
-                            Text(if (inFolder) "إزالة من مجلد «${cf.name}»" else "إضافة إلى مجلد «${cf.name}»", color = colors.textPrimary)
-                        }
-                    }
-                }
-                Spacer(Modifier.height(16.dp))
             }
         }
     }
@@ -2008,7 +2062,7 @@ private fun TelegramPhoneLoginScreen(
                         Icon(Icons.Rounded.Lock, null, tint = WaslGold, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = "ECDH P-256 + AES-256-GCM + DTLS-SRTP",
+                            text = "وَصل • خصوصية تامة",
                             color = TextSecondary,
                             fontSize = 11.sp
                         )
@@ -2389,50 +2443,62 @@ private fun NewChatByPhoneDialog(
     var roomName by remember { mutableStateOf("") }
     var inviteCode by remember { mutableStateOf("") }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = colors.surface,
-        title = { Text("جديد في وَصل", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.horizontalScroll(rememberScrollState())
+    WaslBottomSheet(
+        title = "جديد في وَصل",
+        subtitle = "ابدأ محادثة أو أنشئ مجموعة أو قناة",
+        onDismiss = onDismiss
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.horizontalScroll(rememberScrollState())
+        ) {
+            FilterChip(selected = mode == 0, onClick = { mode = 0 }, label = { Text("محادثة", fontSize = 11.sp) })
+            FilterChip(selected = mode == 1, onClick = { mode = 1 }, label = { Text("مجموعة", fontSize = 11.sp) })
+            FilterChip(selected = mode == 2, onClick = { mode = 2 }, label = { Text("قناة", fontSize = 11.sp) })
+            FilterChip(selected = mode == 3, onClick = { mode = 3 }, label = { Text("انضمام برمز", fontSize = 11.sp) })
+        }
+        when (mode) {
+            0 -> OutlinedTextField(
+                value = targetPhone,
+                onValueChange = { targetPhone = it },
+                label = { Text("رقم الجوال (مع أو بدون مقدمة)") },
+                placeholder = { Text("0599123456 أو +970...") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                modifier = Modifier.fillMaxWidth()
+            )
+            3 -> OutlinedTextField(
+                value = inviteCode,
+                onValueChange = { inviteCode = it.uppercase() },
+                label = { Text("رمز دعوة المجموعة/القناة") },
+                placeholder = { Text("مثال: A1B2C3") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            else -> OutlinedTextField(
+                value = roomName,
+                onValueChange = { roomName = it },
+                label = { Text(if (mode == 2) "اسم القناة" else "اسم المجموعة") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (mode == 0) {
+                OutlinedButton(
+                    onClick = { if (targetPhone.filter { it.isDigit() }.length >= 7) onStartAudioCall(targetPhone) },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f).height(48.dp)
                 ) {
-                    FilterChip(selected = mode == 0, onClick = { mode = 0 }, label = { Text("محادثة", fontSize = 11.sp) })
-                    FilterChip(selected = mode == 1, onClick = { mode = 1 }, label = { Text("مجموعة", fontSize = 11.sp) })
-                    FilterChip(selected = mode == 2, onClick = { mode = 2 }, label = { Text("قناة", fontSize = 11.sp) })
-                    FilterChip(selected = mode == 3, onClick = { mode = 3 }, label = { Text("انضمام برمز", fontSize = 11.sp) })
-                }
-                when (mode) {
-                    0 -> OutlinedTextField(
-                        value = targetPhone,
-                        onValueChange = { targetPhone = it },
-                        label = { Text("رقم الجوال (مع أو بدون مقدمة)") },
-                        placeholder = { Text("0599123456 أو +970...") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    3 -> OutlinedTextField(
-                        value = inviteCode,
-                        onValueChange = { inviteCode = it.uppercase() },
-                        label = { Text("رمز دعوة المجموعة/القناة") },
-                        placeholder = { Text("مثال: A1B2C3") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    else -> OutlinedTextField(
-                        value = roomName,
-                        onValueChange = { roomName = it },
-                        label = { Text(if (mode == 2) "اسم قناة البث" else "اسم المجموعة") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    Text("اتصال صوتي", color = AcceptGreen, fontWeight = FontWeight.Bold)
                 }
             }
-        },
-        confirmButton = {
             Button(
                 onClick = {
                     when (mode) {
@@ -2441,7 +2507,9 @@ private fun NewChatByPhoneDialog(
                         else -> if (roomName.trim().isNotEmpty()) onCreateRoom(roomName.trim(), mode == 2)
                     }
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                modifier = Modifier.weight(1f).height(48.dp)
             ) {
                 Text(
                     when (mode) {
@@ -2449,22 +2517,12 @@ private fun NewChatByPhoneDialog(
                         3 -> "انضمام"
                         else -> "إنشاء"
                     },
-                    color = Color.White
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
                 )
             }
-        },
-        dismissButton = {
-            if (mode == 0) {
-                TextButton(onClick = { if (targetPhone.filter { it.isDigit() }.length >= 7) onStartAudioCall(targetPhone) }) {
-                    Text("اتصال صوتي", color = AcceptGreen)
-                }
-            } else {
-                TextButton(onClick = onDismiss) {
-                    Text("إلغاء", color = colors.textSecondary)
-                }
-            }
         }
-    )
+    }
 }
 
 @Composable

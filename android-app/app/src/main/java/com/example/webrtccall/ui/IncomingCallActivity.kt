@@ -169,7 +169,7 @@ private fun IncomingCallScreen(
                     ) {
                         Icon(Icons.Rounded.Lock, null, tint = WaslGold, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("وَصل • مكالمة مشفّرة DTLS-SRTP", color = TextPrimary.copy(alpha = 0.9f), fontSize = 11.sp)
+                        Text("مكالمة وَصل", color = TextPrimary.copy(alpha = 0.9f), fontSize = 11.sp)
                     }
                 }
                 Spacer(Modifier.height(16.dp))

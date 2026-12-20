@@ -325,17 +325,24 @@ object CallNotificationManager {
             replyPendingIntent
         ).addRemoteInput(remoteInput).setAllowGeneratedReplies(true).build()
 
-        val notification = NotificationCompat.Builder(context, MESSAGES_CHANNEL_ID)
+        val hidePreview = com.example.webrtccall.data.CallStorage(context).isHideNotificationPreview()
+        val displayTitle = if (hidePreview) "وَصل" else peerName.ifBlank { peerPhone }
+        val displayBody = if (hidePreview) "لديك رسالة جديدة" else messageText
+
+        val builder = NotificationCompat.Builder(context, MESSAGES_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_call_notification)
-            .setContentTitle(peerName.ifBlank { peerPhone })
-            .setContentText(messageText)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(messageText))
+            .setContentTitle(displayTitle)
+            .setContentText(displayBody)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(displayBody))
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setVisibility(if (hidePreview) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
-            .addAction(replyAction)
-            .build()
+        if (!hidePreview) {
+            builder.addAction(replyAction)
+        }
+        val notification = builder.build()
 
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.notify(notifId, notification)

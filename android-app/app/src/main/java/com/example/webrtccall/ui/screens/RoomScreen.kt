@@ -1,8 +1,18 @@
 package com.example.webrtccall.ui.screens
 
+import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.util.Base64
 import android.widget.Toast
+import androidx.compose.material.icons.rounded.PermMedia
+import com.example.webrtccall.media.LinkPreviewFetcher
+import com.example.webrtccall.ui.components.GlobalMiniAudioPlayerBar
+import com.example.webrtccall.ui.components.PinchToZoomImageViewerDialog
+import com.example.webrtccall.ui.components.SharedMediaEntry
+import com.example.webrtccall.ui.components.SharedMediaGallerySheet
+import com.example.webrtccall.ui.components.SwipeToReplyContainer
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -103,6 +113,7 @@ import com.example.webrtccall.model.OnlineUser
 import com.example.webrtccall.model.RoomMessage
 import com.example.webrtccall.data.CallStorage
 import com.example.webrtccall.ui.components.WaslAvatar
+import com.example.webrtccall.ui.components.WaslBottomSheet
 import com.example.webrtccall.ui.theme.AcceptGreen
 import com.example.webrtccall.ui.theme.LocalWaslColors
 import com.example.webrtccall.ui.theme.RejectRed
@@ -171,6 +182,8 @@ fun RoomScreen(
     val pinnedMsg = remember(room.messages, room.pinnedMessageId) {
         room.messages.firstOrNull { it.id == room.pinnedMessageId }
     }
+    var showRoomSharedMedia by remember { mutableStateOf(false) }
+    var roomViewerBitmap by remember { mutableStateOf<Bitmap?>(null) }
     val topicMessages = remember(room.messages, activeTopic, room.topics, roomSearchQuery) {
         val base = if (room.topics.size <= 1) room.messages
         else room.messages.filter { it.topicName == activeTopic || (activeTopic == "عام" && it.topicName.isBlank()) }
@@ -219,8 +232,8 @@ fun RoomScreen(
                     Text(room.name, color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         text = if (room.description.isNotBlank()) room.description
-                        else if (room.isChannel) "قناة بث • ${room.memberCount} مشترك"
-                        else "مجموعة مشفّرة E2EE • ${room.memberCount} عضو",
+                        else if (room.isChannel) "قناة • ${room.memberCount} مشترك"
+                        else "مجموعة • ${room.memberCount} عضو",
                         color = colors.textSecondary,
                         fontSize = 11.sp,
                         maxLines = 1,
@@ -257,6 +270,14 @@ fun RoomScreen(
                                 if (!showRoomSearch) roomSearchQuery = ""
                             }
                         )
+                        DropdownMenuItem(
+                            text = { Text("الوسائط المشتركة") },
+                            leadingIcon = { Icon(Icons.Rounded.PermMedia, null, tint = colors.accent) },
+                            onClick = {
+                                showOverflowMenu = false
+                                showRoomSharedMedia = true
+                            }
+                        )
                         if (canPost && canPoll) {
                             DropdownMenuItem(
                                 text = { Text("إنشاء استطلاع رأي / اختبار") },
@@ -289,6 +310,8 @@ fun RoomScreen(
                 }
             }
         }
+
+        GlobalMiniAudioPlayerBar()
 
         if (showRoomSearch) {
             Surface(color = colors.surface, modifier = Modifier.fillMaxWidth()) {
@@ -436,20 +459,25 @@ fun RoomScreen(
                         }
                     }
                 }
-                RoomMessageBubble(
-                    message = msg,
-                    isFromMe = msg.senderPhone == myPhone,
-                    myPhone = myPhone,
-                    isChannel = room.isChannel,
-                    isPlayingVoice = playingVoiceMsgId == msg.id,
-                    onTogglePlayVoice = {
-                        val b64 = msg.mediaData
-                        if (!b64.isNullOrBlank()) onTogglePlayRoomVoice(msg.id, b64)
-                    },
-                    onVote = { optIdx -> onVotePoll(msg.id, optIdx) },
-                    onTapMessage = { selectedMsgForAction = msg },
-                    onOpenComments = { commentTargetMsg = msg }
-                )
+                SwipeToReplyContainer(
+                    enabled = canPost,
+                    onReply = { replyingToRoomMsg = msg }
+                ) {
+                    RoomMessageBubble(
+                        message = msg,
+                        isFromMe = msg.senderPhone == myPhone,
+                        myPhone = myPhone,
+                        isChannel = room.isChannel,
+                        isPlayingVoice = playingVoiceMsgId == msg.id,
+                        onTogglePlayVoice = {
+                            val b64 = msg.mediaData
+                            if (!b64.isNullOrBlank()) onTogglePlayRoomVoice(msg.id, b64)
+                        },
+                        onVote = { optIdx -> onVotePoll(msg.id, optIdx) },
+                        onTapMessage = { selectedMsgForAction = msg },
+                        onOpenComments = { commentTargetMsg = msg }
+                    )
+                }
             }
         }
 
@@ -1176,13 +1204,61 @@ fun RoomScreen(
         )
     }
 
-    // Room Message Actions Dialog (React, Comment, Pin, Delete)
+    if (showRoomSharedMedia) {
+        val roomSharedEntries = remember(room.messages) {
+            buildList {
+                room.messages.asReversed().forEach { m ->
+                    when (m.kind) {
+                        MessageKind.IMAGE -> if (!m.mediaData.isNullOrBlank()) add(SharedMediaEntry(m.id, "IMAGE", m.mediaData, "صورة"))
+                        MessageKind.VIDEO -> if (!m.mediaData.isNullOrBlank()) add(SharedMediaEntry(m.id, "VIDEO", m.mediaData, m.fileName ?: "فيديو"))
+                        MessageKind.FILE -> if (!m.mediaData.isNullOrBlank()) add(SharedMediaEntry(m.id, "FILE", m.mediaData, m.fileName ?: "ملف مرفق"))
+                        MessageKind.VOICE -> if (!m.mediaData.isNullOrBlank()) add(SharedMediaEntry(m.id, "VOICE", m.mediaData, m.senderName.ifBlank { "رسالة صوتية" }))
+                        MessageKind.TEXT -> {
+                            LinkPreviewFetcher.extractAllUrls(m.text).forEachIndexed { idx, url ->
+                                add(SharedMediaEntry("${m.id}_link_$idx", "LINK", url, url))
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+            }
+        }
+        SharedMediaGallerySheet(
+            title = room.name,
+            entries = roomSharedEntries,
+            onOpenImage = { bmp ->
+                showRoomSharedMedia = false
+                roomViewerBitmap = bmp
+            },
+            onOpenUrl = { url ->
+                runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+            },
+            onOpenFile = { _ ->
+                Toast.makeText(ctx, "افتح الملف من داخل المحادثة", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { showRoomSharedMedia = false }
+        )
+    }
+
+    roomViewerBitmap?.let { bmp ->
+        PinchToZoomImageViewerDialog(
+            bitmaps = listOf(bmp),
+            initialIndex = 0,
+            onDismiss = { roomViewerBitmap = null }
+        )
+    }
+
+    // Room Message Actions Sheet (React, Reply, Copy, Comments, Pin, Delete)
     selectedMsgForAction?.let { msg ->
-        AlertDialog(
-            onDismissRequest = { selectedMsgForAction = null },
-            containerColor = colors.surface,
-            title = {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+        WaslBottomSheet(
+            title = "خيارات الرسالة",
+            subtitle = msg.senderName,
+            onDismiss = { selectedMsgForAction = null },
+            headerExtra = {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
                     listOf("❤️", "👍", "🔥", "😂", "👏").forEach { emoji ->
                         Text(
                             text = emoji,
@@ -1194,107 +1270,119 @@ fun RoomScreen(
                         )
                     }
                 }
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (canPost) {
-                        TextButton(onClick = {
-                            replyingToRoomMsg = msg
-                            selectedMsgForAction = null
-                        }) {
-                            Icon(Icons.AutoMirrored.Rounded.Reply, null, tint = colors.accent)
-                            Spacer(Modifier.width(8.dp))
-                            Text("رد على الرسالة", color = colors.textPrimary)
-                        }
-                    }
-                    if (msg.text.isNotBlank()) {
-                        TextButton(onClick = {
-                            if (room.protectContent && !isAdmin) {
-                                Toast.makeText(ctx, "🔒 النسخ معطّل في هذه المجموعة المحمية", Toast.LENGTH_SHORT).show()
-                            } else {
-                                clipboard.setText(AnnotatedString(msg.text))
-                                Toast.makeText(ctx, "تم نسخ النص ✓", Toast.LENGTH_SHORT).show()
-                            }
-                            selectedMsgForAction = null
-                        }) {
-                            Icon(Icons.Rounded.Lock, null, tint = if (room.protectContent && !isAdmin) RejectRed else colors.textSecondary)
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                if (room.protectContent && !isAdmin) "النسخ محمي ومقفل" else "نسخ النص",
-                                color = if (room.protectContent && !isAdmin) RejectRed else colors.textPrimary
-                            )
-                        }
-                    }
-                    TextButton(onClick = {
-                        commentTargetMsg = msg
+            }
+        ) {
+            if (canPost) {
+                TextButton(
+                    onClick = {
+                        replyingToRoomMsg = msg
                         selectedMsgForAction = null
-                    }) {
-                        Icon(Icons.AutoMirrored.Rounded.Comment, null, tint = colors.accent)
-                        Spacer(Modifier.width(8.dp))
-                        Text("التعليقات (${msg.comments.size})", color = colors.textPrimary)
-                    }
-                    if (isAdmin) {
-                        TextButton(onClick = {
-                            onPinRoomMessage(msg.id)
-                            selectedMsgForAction = null
-                        }) {
-                            Icon(Icons.Rounded.PushPin, null, tint = WaslGold)
-                            Spacer(Modifier.width(8.dp))
-                            Text("تثبيت في أعلى المجموعة", color = WaslGold)
-                        }
-                    }
-                    if (isAdmin || msg.senderPhone == myPhone) {
-                        TextButton(onClick = {
-                            onDeleteRoomMessage(msg.id)
-                            selectedMsgForAction = null
-                        }) {
-                            Icon(Icons.Rounded.Delete, null, tint = RejectRed)
-                            Spacer(Modifier.width(8.dp))
-                            Text("حذف الرسالة", color = RejectRed)
-                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.AutoMirrored.Rounded.Reply, null, tint = colors.accent)
+                        Spacer(Modifier.width(12.dp))
+                        Text("رد على الرسالة", color = colors.textPrimary)
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { selectedMsgForAction = null }) { Text("إغلاق", color = colors.textSecondary) }
             }
-        )
+            if (msg.text.isNotBlank()) {
+                TextButton(
+                    onClick = {
+                        if (room.protectContent && !isAdmin) {
+                            Toast.makeText(ctx, "🔒 النسخ معطّل في هذه المجموعة المحمية", Toast.LENGTH_SHORT).show()
+                        } else {
+                            clipboard.setText(AnnotatedString(msg.text))
+                            Toast.makeText(ctx, "تم نسخ النص ✓", Toast.LENGTH_SHORT).show()
+                        }
+                        selectedMsgForAction = null
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Lock, null, tint = if (room.protectContent && !isAdmin) RejectRed else colors.textSecondary)
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            if (room.protectContent && !isAdmin) "النسخ محمي ومقفل" else "نسخ النص",
+                            color = if (room.protectContent && !isAdmin) RejectRed else colors.textPrimary
+                        )
+                    }
+                }
+            }
+            TextButton(
+                onClick = {
+                    commentTargetMsg = msg
+                    selectedMsgForAction = null
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.AutoMirrored.Rounded.Comment, null, tint = colors.accent)
+                    Spacer(Modifier.width(12.dp))
+                    Text("التعليقات (${msg.comments.size})", color = colors.textPrimary)
+                }
+            }
+            if (isAdmin) {
+                TextButton(
+                    onClick = {
+                        onPinRoomMessage(msg.id)
+                        selectedMsgForAction = null
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.PushPin, null, tint = WaslGold)
+                        Spacer(Modifier.width(12.dp))
+                        Text("تثبيت في أعلى المجموعة", color = WaslGold)
+                    }
+                }
+            }
+            if (isAdmin || msg.senderPhone == myPhone) {
+                TextButton(
+                    onClick = {
+                        onDeleteRoomMessage(msg.id)
+                        selectedMsgForAction = null
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Delete, null, tint = RejectRed)
+                        Spacer(Modifier.width(12.dp))
+                        Text("حذف الرسالة", color = RejectRed)
+                    }
+                }
+            }
+        }
     }
 
-    // Comments Thread Dialog
+    // Comments Thread Sheet
     commentTargetMsg?.let { target ->
         val freshMsg = room.messages.firstOrNull { it.id == target.id } ?: target
         var commentDraft by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { commentTargetMsg = null },
-            containerColor = colors.surface,
-            title = { Text("التعليقات (${freshMsg.comments.size})", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (freshMsg.comments.isEmpty()) {
-                        Text("لا توجد تعليقات بعد. كن أول من يعلّق!", color = colors.textSecondary, fontSize = 12.sp)
-                    } else {
-                        Column(
-                            modifier = Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            freshMsg.comments.forEach { c ->
-                                Surface(color = colors.bg, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
-                                    Text(c, color = colors.textPrimary, fontSize = 12.sp, modifier = Modifier.padding(8.dp))
-                                }
-                            }
-                        }
+        WaslBottomSheet(
+            title = "التعليقات (${freshMsg.comments.size})",
+            subtitle = freshMsg.senderName,
+            onDismiss = { commentTargetMsg = null }
+        ) {
+            if (freshMsg.comments.isEmpty()) {
+                Text("لا توجد تعليقات بعد. كن أول من يعلّق!", color = colors.textSecondary, fontSize = 12.sp)
+            } else {
+                freshMsg.comments.forEach { c ->
+                    Surface(color = colors.bg, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                        Text(c, color = colors.textPrimary, fontSize = 13.sp, modifier = Modifier.padding(10.dp))
                     }
-                    OutlinedTextField(
-                        value = commentDraft,
-                        onValueChange = { commentDraft = it },
-                        label = { Text("اكتب تعليقًا...") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
                 }
-            },
-            confirmButton = {
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = commentDraft,
+                    onValueChange = { commentDraft = it },
+                    label = { Text("اكتب تعليقًا...") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f)
+                )
                 Button(
                     onClick = {
                         if (commentDraft.trim().isNotEmpty()) {
@@ -1302,15 +1390,13 @@ fun RoomScreen(
                             commentDraft = ""
                         }
                     },
+                    shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
                 ) {
-                    Text("إرسال", color = Color.White)
+                    Text("إرسال", color = Color.White, fontWeight = FontWeight.Bold)
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { commentTargetMsg = null }) { Text("إغلاق", color = colors.textSecondary) }
             }
-        )
+        }
     }
 
     // Admin Audit Log Dialog

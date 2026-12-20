@@ -126,7 +126,7 @@ fun GroupCallScreen(
                     ) {
                         Icon(Icons.Rounded.Lock, null, tint = WaslGold, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("مكالمة جماعية مشفّرة (WebRTC Mesh)", color = TextPrimary, fontSize = 11.sp)
+                        Text("مكالمة جماعية • وَصل", color = TextPrimary, fontSize = 11.sp)
                     }
                 }
                 Spacer(Modifier.height(10.dp))

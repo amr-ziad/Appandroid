@@ -11,6 +11,8 @@ import com.example.webrtccall.model.DirectMessage
 import com.example.webrtccall.model.MessageKind
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.SecretKeyFactory
@@ -78,9 +80,24 @@ object EncryptedBackupManager {
                     )
                 }
             })
+            val roomsFile = File(context.applicationContext.filesDir, "wasl_rooms_cache.enc")
+            if (roomsFile.exists()) {
+                val crypto = DeviceCryptoManager(context.applicationContext)
+                val roomsPlain = String(crypto.decryptLocalBytes(roomsFile.readBytes()), Charsets.UTF_8)
+                put("roomsRawJson", roomsPlain)
+            }
         }
 
-        val encrypted = encryptString(root.toString(), passphrase)
+        val jsonStr = root.toString()
+        val sha256 = MessageDigest.getInstance("SHA-256")
+            .digest(jsonStr.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        val envelope = JSONObject().apply {
+            put("sha256", sha256)
+            put("payload", jsonStr)
+        }.toString()
+
+        val encrypted = encryptString(envelope, passphrase)
         context.contentResolver.openOutputStream(uri)?.use { out ->
             out.write(encrypted.toByteArray(Charsets.UTF_8))
         } ?: error("تعذّر فتح ملف الحفظ")
@@ -95,8 +112,27 @@ object EncryptedBackupManager {
         } ?: error("تعذّر قراءة الملف")
 
         val decrypted = decryptString(raw.trim(), passphrase)
-        val root = JSONObject(decrypted)
+        val parsed = JSONObject(decrypted)
+        val root = if (parsed.has("sha256") && parsed.has("payload")) {
+            val payloadStr = parsed.getString("payload")
+            val expectedHash = parsed.getString("sha256")
+            val actualHash = MessageDigest.getInstance("SHA-256")
+                .digest(payloadStr.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+            require(MessageDigest.isEqual(expectedHash.toByteArray(), actualHash.toByteArray())) {
+                "فشل التحقق من سلامة الملف (SHA-256) — الملف تالف أو تم التلاعب به"
+            }
+            JSONObject(payloadStr)
+        } else {
+            parsed
+        }
         val storage = CallStorage(context)
+
+        root.optString("roomsRawJson").takeIf { it.isNotBlank() }?.let { roomsJson ->
+            val crypto = DeviceCryptoManager(context.applicationContext)
+            val encBytes = crypto.encryptLocalBytes(roomsJson.toByteArray(Charsets.UTF_8))
+            File(context.applicationContext.filesDir, "wasl_rooms_cache.enc").writeBytes(encBytes)
+        }
 
         root.optString("userName").takeIf { it.isNotBlank() }?.let { storage.setUserName(it) }
         root.optString("username").takeIf { it.isNotBlank() }?.let { storage.setUsername(it) }

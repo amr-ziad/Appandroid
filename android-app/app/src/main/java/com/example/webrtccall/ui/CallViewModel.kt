@@ -119,7 +119,13 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             isScreenshotBlocked = storage.isScreenshotBlocked(),
             blockedPhones = storage.getBlockedPhones(),
             callHistory = storage.loadCallHistory(),
-            isFcmReady = storage.getFcmToken() != null
+            isFcmReady = storage.getFcmToken() != null,
+            linkPreviewsEnabled = storage.isLinkPreviewsEnabled(),
+            adaptiveVideoBitrateEnabled = storage.isAdaptiveVideoBitrateEnabled(),
+            verifiedPeers = storage.getVerifiedPeers(),
+            hasVaultPin = storage.hasVaultPin(),
+            backupSchedule = storage.getBackupSchedule(),
+            lastBackupTimestamp = storage.getLastBackupTimestamp()
         )
     )
     val uiState: StateFlow<CallUiState> = _uiState.asStateFlow()
@@ -167,6 +173,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                         _uiState.update {
                             it.copy(
                                 phase = CallPhase.CONNECTED,
+                                isIceRestarting = false,
                                 connectionQualityLabel = "ممتاز • HD",
                                 statusMessage = null
                             )
@@ -497,6 +504,23 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun observeConnectionManager() {
         viewModelScope.launch {
+            AppConnectionManager.activeSessions.collect { sessions ->
+                _uiState.update { it.copy(activeSessions = sessions) }
+            }
+        }
+        viewModelScope.launch {
+            var lastSwitchTs = 0L
+            AppConnectionManager.networkSwitchEvent.collect { ts ->
+                if (ts > 0L && ts != lastSwitchTs) {
+                    lastSwitchTs = ts
+                    val st = _uiState.value
+                    if (!isDemoCall && (st.phase == CallPhase.CONNECTED || st.phase == CallPhase.CONNECTING)) {
+                        triggerIceRestart()
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
             AppConnectionManager.rooms.collect { roomList ->
                 _uiState.update { it.copy(rooms = roomList) }
             }
@@ -528,7 +552,11 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 rooms = storage.loadRooms(),
                 recoveryKey = crypto.getOrCreateRecoveryKey(),
-                lastSeenCallsTabMillis = storage.getLastSeenCallsTabMillis()
+                lastSeenCallsTabMillis = storage.getLastSeenCallsTabMillis(),
+                isDuressPinEnabled = crypto.isDuressPinEnabled(),
+                wipeOnFailedPin = storage.isWipeOnFailedPin(),
+                hideNotificationPreview = storage.isHideNotificationPreview(),
+                deviceIntegritySummary = com.example.webrtccall.security.SecurityIntegrityHelper.evaluate(appContext).summaryAr
             )
         }
         // Auto-remove old cached files exceeding autoCacheCleanDays
@@ -1475,7 +1503,8 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         storage.markThreadRead(norm)
         AppConnectionManager.notifyMessagesChanged()
         AppConnectionManager.sendMessageRead(norm)
-        val msgs = storage.loadMessagesForPeer(norm)
+        val totalCount = storage.countMessagesForPeer(norm)
+        val msgs = storage.loadMessagesPage(norm, limit = 50)
         val initialSafety = crypto.computeSafetyNumber(norm)
 
         _uiState.update {
@@ -1483,6 +1512,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 openChatPeerPhone = norm,
                 openChatPeerName = resolvedName,
                 activeThreadMessages = msgs,
+                hasMoreOlderMessages = totalCount > msgs.size,
                 pinnedMessageId = storage.getPinnedMessageId(norm),
                 activeChatSafetyNumber = initialSafety,
                 isActiveChatE2ee = initialSafety != null
@@ -2208,10 +2238,42 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(isAppLockEnabled = enabled, isAppLocked = enabled) }
     }
 
+    fun toggleHideNotificationPreview() {
+        val next = !_uiState.value.hideNotificationPreview
+        storage.setHideNotificationPreview(next)
+        _uiState.update { it.copy(hideNotificationPreview = next) }
+    }
+
+    fun toggleWipeOnFailedPin() {
+        val next = !_uiState.value.wipeOnFailedPin
+        storage.setWipeOnFailedPin(next)
+        _uiState.update { it.copy(wipeOnFailedPin = next) }
+    }
+
+    fun setDuressPin(pin: String?) {
+        crypto.setDuressPin(pin)
+        _uiState.update {
+            it.copy(
+                isDuressPinEnabled = crypto.isDuressPinEnabled(),
+                statusMessage = if (pin.isNullOrBlank()) "تم إلغاء رمز الطوارئ" else "تم حفظ رمز الطوارئ بنجاح"
+            )
+        }
+    }
+
     fun unlockWithPin(candidate: String): Boolean {
+        if (crypto.isDuressPinMatch(candidate)) {
+            storage.wipeSecretVaultAndSensitiveData()
+            AppConnectionManager.notifyMessagesChanged()
+            _uiState.update { it.copy(isAppLocked = false, isVaultUnlocked = false) }
+            return true
+        }
         val ok = crypto.verifyPin(candidate)
         if (ok) {
             _uiState.update { it.copy(isAppLocked = false) }
+        } else if (storage.isWipeOnFailedPin() && crypto.getTotalConsecutivePinFails() >= 10) {
+            storage.wipeSecretVaultAndSensitiveData()
+            crypto.resetTotalConsecutivePinFails()
+            AppConnectionManager.notifyMessagesChanged()
         }
         return ok
     }
@@ -2223,10 +2285,15 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
     fun exportEncryptedBackup(uri: Uri, passphrase: String) {
         viewModelScope.launch(Dispatchers.IO) {
             val result = EncryptedBackupManager.exportToUri(appContext, uri, passphrase)
+            val now = System.currentTimeMillis()
+            if (result.isSuccess) {
+                storage.setLastBackupTimestamp(now)
+            }
             _uiState.update {
                 it.copy(
+                    lastBackupTimestamp = if (result.isSuccess) now else it.lastBackupTimestamp,
                     statusMessage = result.fold(
-                        onSuccess = { count -> "تم تصدير النسخة الاحتياطية المشفّرة بنجاح ($count رسالة)" },
+                        onSuccess = { count -> "تم تصدير النسخة الاحتياطية بنجاح ($count رسالة)" },
                         onFailure = { e -> "فشل التصدير: ${e.message ?: "خطأ غير متوقع"}" }
                     )
                 )
@@ -2645,9 +2712,193 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         val targetId = state.remoteUserId ?: return
         val callId = state.callId ?: return
+        _uiState.update {
+            it.copy(
+                isIceRestarting = true,
+                connectionQualityLabel = "إعادة ربط المكالمة...",
+                statusMessage = "تغيّرت الشبكة — جارٍ إعادة ربط المكالمة تلقائيًا..."
+            )
+        }
         webRtcClient.createOffer(iceRestart = true) { offer ->
             AppConnectionManager.sendOffer(targetId, callId, offer, renegotiate = true)
         }
+    }
+
+    fun loadMoreOlderMessages() {
+        val peer = _uiState.value.openChatPeerPhone ?: return
+        val current = _uiState.value.activeThreadMessages
+        val oldestTs = current.firstOrNull()?.timestampMillis ?: return
+        val older = storage.loadMessagesPage(peer, limit = 50, beforeTimestampMillis = oldestTs)
+        if (older.isEmpty()) {
+            _uiState.update { it.copy(hasMoreOlderMessages = false) }
+            return
+        }
+        val merged = (older + current).distinctBy { it.id }
+        val totalCount = storage.countMessagesForPeer(peer)
+        _uiState.update {
+            it.copy(
+                activeThreadMessages = merged,
+                hasMoreOlderMessages = totalCount > merged.size
+            )
+        }
+    }
+
+    fun sendEditedImageMessage(base64Webp: String, caption: String) {
+        val peerPhone = _uiState.value.openChatPeerPhone ?: return
+        val peerName = _uiState.value.openChatPeerName.ifBlank { peerPhone }
+        val msgId = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        val isSelf = CallStorage.phonesMatch(peerPhone, _uiState.value.localUserId)
+        val storedRef = EncryptedMediaStore.saveBase64AsEncryptedFile(appContext, msgId, base64Webp)
+        storage.addDirectMessage(
+            DirectMessage(
+                id = msgId,
+                peerPhone = peerPhone,
+                peerName = peerName,
+                text = storedRef,
+                isFromMe = true,
+                kind = MessageKind.IMAGE,
+                timestampMillis = now,
+                isDelivered = isSelf,
+                isRead = isSelf
+            )
+        )
+        if (!isSelf) {
+            AppConnectionManager.sendEncryptedDirectMessage(
+                context = appContext,
+                id = msgId,
+                toUserId = peerPhone,
+                plainText = base64Webp,
+                timestamp = now,
+                kind = MessageKind.IMAGE
+            )
+        }
+        if (caption.isNotBlank()) {
+            sendDirectMessage(caption, null, null)
+        }
+        AppConnectionManager.notifyMessagesChanged()
+    }
+
+    fun deleteMultipleMessages(ids: Set<String>) {
+        val peer = _uiState.value.openChatPeerPhone ?: return
+        ids.forEach { msgId ->
+            storage.deleteDirectMessage(msgId)
+            AppConnectionManager.sendDeleteMessage(peer, msgId)
+        }
+        AppConnectionManager.notifyMessagesChanged()
+        _uiState.update { it.copy(statusMessage = "تم حذف ${ids.size} رسالة") }
+    }
+
+    fun forwardMultipleMessages(ids: Set<String>, targetPhone: String, targetName: String) {
+        val msgs = _uiState.value.activeThreadMessages.filter { it.id in ids }
+        val normTarget = CallStorage.normalizePhone(targetPhone)
+        if (normTarget.isBlank() || msgs.isEmpty()) return
+        msgs.forEach { msg ->
+            val newId = UUID.randomUUID().toString()
+            val now = System.currentTimeMillis()
+            val payloadToSend = when (msg.kind) {
+                MessageKind.IMAGE, MessageKind.VOICE, MessageKind.VIDEO, MessageKind.FILE ->
+                    EncryptedMediaStore.readDecryptedBytes(appContext, msg.text)?.let {
+                        android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP)
+                    } ?: msg.text
+                else -> msg.text
+            }
+            storage.addDirectMessage(
+                DirectMessage(
+                    id = newId,
+                    peerPhone = normTarget,
+                    peerName = targetName.ifBlank { normTarget },
+                    text = msg.text,
+                    isFromMe = true,
+                    kind = msg.kind,
+                    durationSec = msg.durationSec,
+                    timestampMillis = now
+                )
+            )
+            AppConnectionManager.sendEncryptedDirectMessage(
+                context = appContext,
+                id = newId,
+                toUserId = normTarget,
+                plainText = payloadToSend,
+                timestamp = now,
+                kind = msg.kind,
+                durationSec = msg.durationSec
+            )
+        }
+        AppConnectionManager.notifyMessagesChanged()
+        _uiState.update { it.copy(statusMessage = "تم إعادة توجيه ${msgs.size} رسالة إلى $targetName") }
+    }
+
+    fun setLinkPreviewsEnabled(enabled: Boolean) {
+        storage.setLinkPreviewsEnabled(enabled)
+        _uiState.update { it.copy(linkPreviewsEnabled = enabled) }
+    }
+
+    fun setAdaptiveVideoBitrateEnabled(enabled: Boolean) {
+        storage.setAdaptiveVideoBitrateEnabled(enabled)
+        _uiState.update { it.copy(adaptiveVideoBitrateEnabled = enabled) }
+    }
+
+    fun togglePeerVerified(peerPhone: String, verified: Boolean) {
+        val updated = storage.setPeerVerified(peerPhone, verified)
+        _uiState.update {
+            it.copy(
+                verifiedPeers = updated,
+                statusMessage = if (verified) "تم توثيق جهة الاتصال بنجاح" else "تم إلغاء التوثيق"
+            )
+        }
+    }
+
+    fun getSafetyNumberBundle(peerPhone: String): com.example.webrtccall.security.SafetyNumberHelper.SafetyNumberBundle {
+        val norm = CallStorage.normalizePhone(peerPhone)
+        val peerKey = crypto.getPeerPublicKey(norm)
+        return com.example.webrtccall.security.SafetyNumberHelper.compute(
+            myPhone = _uiState.value.localUserId,
+            myPublicKeyB64 = crypto.getDevicePublicKeyBase64(),
+            peerPhone = norm,
+            peerPublicKeyB64 = peerKey
+        )
+    }
+
+    fun setVaultPin(pin: String?) {
+        storage.setVaultPin(pin)
+        _uiState.update {
+            it.copy(
+                hasVaultPin = storage.hasVaultPin(),
+                statusMessage = if (pin.isNullOrBlank()) "تم إلغاء رمز الخزنة المخفية" else "تم تعيين رمز الخزنة المخفية بنجاح"
+            )
+        }
+    }
+
+    fun unlockVaultWithPin(pin: String): Boolean {
+        val ok = storage.verifyVaultPin(pin)
+        if (ok) {
+            _uiState.update { it.copy(isVaultUnlocked = true) }
+        }
+        return ok
+    }
+
+    fun lockVault() {
+        _uiState.update { it.copy(isVaultUnlocked = false) }
+    }
+
+    fun requestActiveSessions() {
+        AppConnectionManager.requestActiveSessions()
+    }
+
+    fun revokeSession(sessionId: String) {
+        AppConnectionManager.revokeSession(sessionId)
+        _uiState.update {
+            it.copy(
+                activeSessions = it.activeSessions.filterNot { s -> s.sessionId == sessionId },
+                statusMessage = "تم إرسال أمر إنهاء الجلسة"
+            )
+        }
+    }
+
+    fun setBackupSchedule(mode: String) {
+        storage.setBackupSchedule(mode)
+        _uiState.update { it.copy(backupSchedule = mode) }
     }
 
     fun sendChatMessage(text: String) {
@@ -2813,9 +3064,17 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         statsJob?.cancel()
         if (isDemoCall) return
         statsJob = viewModelScope.launch {
+            var lastAppliedQuality: NetworkQuality? = null
             while (isActive) {
                 delay(3000L)
                 webRtcClient.collectCallStats { rttMs, quality ->
+                    if (_uiState.value.adaptiveVideoBitrateEnabled &&
+                        _uiState.value.callType == CallType.VIDEO &&
+                        quality != lastAppliedQuality
+                    ) {
+                        lastAppliedQuality = quality
+                        webRtcClient.applyAdaptiveVideoBitrate(quality)
+                    }
                     val label = if (rttMs != null) {
                         "${quality.labelAr} • ${rttMs}ms"
                     } else {
