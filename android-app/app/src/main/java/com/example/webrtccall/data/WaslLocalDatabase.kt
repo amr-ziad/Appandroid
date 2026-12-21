@@ -81,7 +81,7 @@ class WaslLocalDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
         val cv = ContentValues().apply {
             put("id", msg.id)
             put("peer_phone", normPeer)
-            put("peer_name", msg.peerName)
+            put("peer_name", crypto.encryptLocalString(msg.peerName))
             put("body", crypto.encryptLocalString(msg.text))
             put("is_from_me", if (msg.isFromMe) 1 else 0)
             put("kind", msg.kind.raw)
@@ -303,7 +303,7 @@ class WaslLocalDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
         return DirectMessage(
             id = c.getString(c.getColumnIndexOrThrow("id")),
             peerPhone = c.getString(c.getColumnIndexOrThrow("peer_phone")),
-            peerName = c.getString(c.getColumnIndexOrThrow("peer_name")),
+            peerName = crypto.decryptLocalString(c.getString(c.getColumnIndexOrThrow("peer_name"))),
             text = crypto.decryptLocalString(c.getString(c.getColumnIndexOrThrow("body"))),
             isFromMe = c.getInt(c.getColumnIndexOrThrow("is_from_me")) == 1,
             kind = MessageKind.fromRaw(c.getString(c.getColumnIndexOrThrow("kind"))),

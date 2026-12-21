@@ -41,11 +41,14 @@ import javax.crypto.spec.SecretKeySpec
  */
 class DeviceCryptoManager(context: Context) {
 
-    private val prefs = context.getSharedPreferences(CRYPTO_PREFS, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(CRYPTO_PREFS, Context.MODE_PRIVATE)
     private val secureRandom = SecureRandom()
 
     private var cachedPrivateKey: PrivateKey? = null
     private var cachedPublicKeyBase64: String? = null
+    @Volatile
+    private var cachedFallbackMasterKey: SecretKey? = null
 
     init {
         ensureDeviceKeyPair()
@@ -68,23 +71,56 @@ class DeviceCryptoManager(context: Context) {
         kg.init(spec)
         kg.generateKey()
     }.onFailure {
-        Log.w(TAG, "AndroidKeyStore unavailable, falling back to local storage", it)
+        Log.w(TAG, "AndroidKeyStore unavailable, using PBKDF2 device-bound fallback master key", it)
     }.getOrNull()
 
+    /**
+     * Never falls back to plaintext: derives a device-bound AES-256 key via PBKDF2WithHmacSHA256
+     * if AndroidKeyStore fails on older/broken OEM ROMs.
+     */
+    private fun getEffectiveLocalMasterKey(): SecretKey {
+        getOrCreateKeystoreMasterKey()?.let { return it }
+        cachedFallbackMasterKey?.let { return it }
+        val saltB64 = prefs.getString("local_fallback_salt_v1", null) ?: run {
+            val fresh = ByteArray(32).also { secureRandom.nextBytes(it) }
+            Base64.encodeToString(fresh, Base64.NO_WRAP).also {
+                prefs.edit().putString("local_fallback_salt_v1", it).apply()
+            }
+        }
+        val salt = Base64.decode(saltB64, Base64.NO_WRAP)
+        val androidId = runCatching {
+            android.provider.Settings.Secure.getString(
+                appContext.contentResolver,
+                android.provider.Settings.Secure.ANDROID_ID
+            )
+        }.getOrNull().orEmpty().ifBlank { "wasl_device_fallback" }
+        val spec = PBEKeySpec("$androidId:${appContext.packageName}".toCharArray(), salt, 60_000, 256)
+        val derived = try {
+            SecretKeySpec(SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded, "AES")
+        } finally {
+            spec.clearPassword()
+        }
+        cachedFallbackMasterKey = derived
+        return derived
+    }
+
     fun encryptLocalBytes(plainBytes: ByteArray): ByteArray {
-        val master = getOrCreateKeystoreMasterKey() ?: return plainBytes
+        val master = getEffectiveLocalMasterKey()
         return runCatching {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, master)
             val iv = cipher.iv // 12 bytes
             val enc = cipher.doFinal(plainBytes)
             byteArrayOf(LOCAL_ENC_MAGIC) + iv + enc
-        }.getOrDefault(plainBytes)
+        }.getOrElse { e ->
+            Log.e(TAG, "Local AES-GCM encryption failed", e)
+            throw SecurityException("Local encryption failed — refusing plaintext fallback", e)
+        }
     }
 
     fun decryptLocalBytes(storedBytes: ByteArray): ByteArray {
         if (storedBytes.size <= 13 || storedBytes[0] != LOCAL_ENC_MAGIC) return storedBytes
-        val master = getOrCreateKeystoreMasterKey() ?: return storedBytes
+        val master = getEffectiveLocalMasterKey()
         return runCatching {
             val iv = storedBytes.copyOfRange(1, 13)
             val cipherBytes = storedBytes.copyOfRange(13, storedBytes.size)

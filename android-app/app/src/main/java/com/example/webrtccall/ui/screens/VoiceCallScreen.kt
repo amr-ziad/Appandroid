@@ -38,7 +38,7 @@ import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
-import androidx.compose.material3.AlertDialog
+import com.example.webrtccall.ui.components.WaslAlertSheet
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -448,7 +448,7 @@ fun VoiceCallScreen(
         }
 
         if (showUpgradeVideoConfirm) {
-            AlertDialog(
+            WaslAlertSheet(
                 onDismissRequest = { showUpgradeVideoConfirm = false },
                 containerColor = Color(0xFF0E1B26),
                 title = { Text("التحويل لمكالمة فيديو؟", color = TextPrimary, fontWeight = FontWeight.Bold) },

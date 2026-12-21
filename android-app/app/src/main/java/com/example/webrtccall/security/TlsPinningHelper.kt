@@ -1,28 +1,49 @@
 package com.example.webrtccall.security
 
 import android.util.Base64
+import okhttp3.OkHttpClient
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
+import java.util.concurrent.TimeUnit
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
 /**
- * Hardened TLS 1.2/1.3 & Optional SPKI SHA-256 Certificate Pinning Helper for Wasl.
- * Uses Android's built-in TrustManagerFactory + SPKI SHA-256 pin verification (zero extra deps).
+ * Hardened TLS 1.2/1.3 & SPKI SHA-256 Certificate Pinning Helper for Wasl.
+ * Protects BOTH REST (`HttpURLConnection`) and Socket.IO WebSocket (`OkHttpClient`) against
+ * MITM proxies (Burp/Charles/rogue CAs) while pinning multiple trusted Root CAs used by Render/Cloudflare
+ * so normal leaf certificate renewals never disrupt users.
  */
 object TlsPinningHelper {
 
     /**
-     * Map of hostname -> allowed SPKI SHA-256 Base64 pins ("sha256/...").
-     * Populate with your production domain's leaf + backup CA SPKI pins when deploying to custom domain.
+     * Multi-CA Root SPKI SHA-256 pins for Render.com (Cloudflare / Google Trust Services / Let's Encrypt / DigiCert).
+     * Rejects any user-installed MITM proxy CA while remaining resilient to automatic leaf cert renewals.
      */
-    private val hostSpkiPins: Map<String, Set<String>> = emptyMap()
+    private val renderRootCaPins: Set<String> = setOf(
+        // Google Trust Services - GTS Root R1, R2, R3, R4
+        "sha256/hxqRlPTu1bMS/0DITB1SSu0vd4u/8l8TjPgfaAp63Gc=",
+        "sha256/Vfd95BwDeSQo+NUYxVEEIlvkOlwy2SalKK1lPhzOx78=",
+        "sha256/QXnt2YHvdHR3tJYmQIr0Paosp6t/nggsEGD4QJZ3Q0g=",
+        "sha256/mEflZT5enoR1FuXLgYYGqnVEoZvmf9c2bVBpiOjYQ0c=",
+        // Let's Encrypt - ISRG Root X1 & X2
+        "sha256/C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M=",
+        "sha256/diGVwiVYbubAI3RW4hB9xU8e/CH2GnkuvVFZE8zmgzI=",
+        // DigiCert Global Root CA & G2 & Baltimore CyberTrust
+        "sha256/r/mIkG3eEpVdm+u/ko/cwxzOMo1bk4TyHIlByibiA5E=",
+        "sha256/i7WTqTvh0OioIruIfFR4kMPnBqrS2rdiVPl/s2uC/CY=",
+        "sha256/Y9mvm0exBk1JoQ57f9Vm28jKo5lFm/woKcVxrYxu80o="
+    )
+
+    private val hostSpkiPins: Map<String, Set<String>> = mapOf(
+        "webrtc-signaling-server-s16f.onrender.com" to renderRootCaPins
+    )
 
     fun computeSpkiSha256Pin(cert: X509Certificate): String {
         val spki = cert.publicKey.encoded
@@ -36,15 +57,44 @@ object TlsPinningHelper {
         conn.connectTimeout = connectTimeoutMs
         conn.readTimeout = readTimeoutMs
         if (conn is HttpsURLConnection) {
-            val pins = hostSpkiPins[url.host]
+            val pins = resolvePinsForHost(url.host)
             if (!pins.isNullOrEmpty()) {
-                conn.sslSocketFactory = createPinnedSslContext(pins).socketFactory
+                val (ctx, _) = createPinnedSslContext(pins)
+                conn.sslSocketFactory = ctx.socketFactory
             }
         }
         return conn
     }
 
-    private fun createPinnedSslContext(allowedPins: Set<String>): SSLContext {
+    /**
+     * Creates a hardened OkHttpClient with SPKI Certificate Pinning for Socket.IO WebSocket connections.
+     */
+    fun createPinnedOkHttpClient(serverUrl: String): OkHttpClient {
+        val builder = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS) // Required for persistent WebSocket
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+
+        runCatching {
+            val host = URL(serverUrl).host
+            val pins = resolvePinsForHost(host)
+            if (!pins.isNullOrEmpty()) {
+                val (ctx, tm) = createPinnedSslContext(pins)
+                builder.sslSocketFactory(ctx.socketFactory, tm)
+            }
+        }
+        return builder.build()
+    }
+
+    private fun resolvePinsForHost(host: String?): Set<String>? {
+        val h = host?.lowercase()?.trim() ?: return null
+        hostSpkiPins[h]?.let { return it }
+        if (h.endsWith(".onrender.com")) return renderRootCaPins
+        return null
+    }
+
+    private fun createPinnedSslContext(allowedPins: Set<String>): Pair<SSLContext, X509TrustManager> {
         val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
         tmf.init(null as KeyStore?)
         val defaultTm = tmf.trustManagers.filterIsInstance<X509TrustManager>().first()
@@ -66,8 +116,9 @@ object TlsPinningHelper {
             override fun getAcceptedIssuers(): Array<X509Certificate> = defaultTm.acceptedIssuers
         }
 
-        return SSLContext.getInstance("TLS").apply {
+        val sslContext = SSLContext.getInstance("TLS").apply {
             init(null, arrayOf(pinningTm), null)
         }
+        return sslContext to pinningTm
     }
 }

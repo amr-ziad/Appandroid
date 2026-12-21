@@ -3,6 +3,9 @@ package com.example.webrtccall.service
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.os.Build
 import android.util.Log
 
 /**
@@ -35,7 +38,14 @@ class NetworkMonitor(
         if (registered) return
         runCatching {
             activeNetworkId = connectivityManager.activeNetwork?.networkHandle
-            connectivityManager.registerDefaultNetworkCallback(callback)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                connectivityManager.registerDefaultNetworkCallback(callback)
+            } else {
+                val request = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
+                connectivityManager.registerNetworkCallback(request, callback)
+            }
             registered = true
         }.onFailure {
             Log.w(TAG, "Failed to register network callback", it)

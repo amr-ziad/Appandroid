@@ -97,6 +97,7 @@ import com.example.webrtccall.model.CallUiState
 import com.example.webrtccall.model.ChatWallpaper
 import com.example.webrtccall.model.PrivacyVisibility
 import com.example.webrtccall.model.ProfilePhotoItem
+import com.example.webrtccall.ui.components.WaslAlertSheet
 import com.example.webrtccall.ui.components.WaslAvatar
 import com.example.webrtccall.ui.components.WaslBottomSheet
 import com.example.webrtccall.ui.theme.AcceptGreen
@@ -708,7 +709,7 @@ fun TelegramFullSettingsScreen(
     if (showAccountsDialog) {
         var newAccName by remember { mutableStateOf("") }
         var newAccPhone by remember { mutableStateOf("") }
-        AlertDialog(
+        WaslAlertSheet(
             onDismissRequest = { showAccountsDialog = false },
             containerColor = colors.surface,
             title = { Text("تعدد الحسابات (Multi-Account)", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
@@ -773,7 +774,7 @@ fun TelegramFullSettingsScreen(
         val qrHash = remember(state.localUserId) {
             state.localUserId.hashCode()
         }
-        AlertDialog(
+        WaslAlertSheet(
             onDismissRequest = { showQrDialog = false },
             containerColor = colors.surface,
             title = { Text("بطاقة QR الشخصية — وَصل", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
@@ -814,7 +815,7 @@ fun TelegramFullSettingsScreen(
     // --- Advanced Customization, Privacy Exceptions, Auto-Lock, Auto-Cache & Power Saving ---
     if (showAdvancedDialog) {
         var exPhone by remember { mutableStateOf("") }
-        AlertDialog(
+        WaslAlertSheet(
             onDismissRequest = { showAdvancedDialog = false },
             containerColor = colors.surface,
             title = { Text("التخصيص المتقدم والخصوصية", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
@@ -926,7 +927,7 @@ fun TelegramFullSettingsScreen(
         var userDraft by remember { mutableStateOf(state.localUsername) }
         var bioDraft by remember { mutableStateOf(state.localBio) }
 
-        AlertDialog(
+        WaslAlertSheet(
             onDismissRequest = { showEditProfileDialog = false },
             containerColor = colors.surface,
             title = { Text("تعديل الملف الشخصي", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
@@ -978,7 +979,7 @@ fun TelegramFullSettingsScreen(
 
     // --- Dialog 3: Telegram Privacy & Visibility Controls ---
     if (showPrivacyDialog) {
-        AlertDialog(
+        WaslAlertSheet(
             onDismissRequest = { showPrivacyDialog = false },
             containerColor = colors.surface,
             title = { Text("الخصوصية ومن يرى بياناتك", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
@@ -1026,7 +1027,7 @@ fun TelegramFullSettingsScreen(
 
     // --- Dialog 4: Chat Appearance Settings ---
     if (showChatSettingsDialog) {
-        AlertDialog(
+        WaslAlertSheet(
             onDismissRequest = { showChatSettingsDialog = false },
             containerColor = colors.surface,
             title = { Text("إعدادات المحادثات والمظهر", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
@@ -1174,7 +1175,7 @@ fun TelegramFullSettingsScreen(
 
     // --- Dialog 5: PIN Setup ---
     if (showPinDialog) {
-        AlertDialog(
+        WaslAlertSheet(
             onDismissRequest = { showPinDialog = false },
             containerColor = colors.surface,
             title = { Text("تعيين رمز قفل (4 أرقام)", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
@@ -1211,7 +1212,7 @@ fun TelegramFullSettingsScreen(
 
     // --- Dialog 6: Blocked Users ---
     if (showBlockedDialog) {
-        AlertDialog(
+        WaslAlertSheet(
             onDismissRequest = { showBlockedDialog = false },
             containerColor = colors.surface,
             title = { Text("المستخدمون المحظورون", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
@@ -1246,7 +1247,7 @@ fun TelegramFullSettingsScreen(
     // --- Dialog 7: Change Phone Number ---
     if (showChangePhoneDialog) {
         var newPhoneDraft by remember { mutableStateOf(state.localUserId) }
-        AlertDialog(
+        WaslAlertSheet(
             onDismissRequest = { showChangePhoneDialog = false },
             containerColor = colors.surface,
             title = { Text("تغيير رقم الجوال", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
@@ -1296,7 +1297,7 @@ fun TelegramFullSettingsScreen(
             else -> "$bytes B"
         }
 
-        AlertDialog(
+        WaslAlertSheet(
             onDismissRequest = { showStorageDialog = false },
             containerColor = colors.surface,
             title = { Text("البيانات والتخزين", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
@@ -1422,7 +1423,7 @@ private fun ProfilePhotosGalleryDialog(
     val colors = LocalWaslColors.current
     val context = LocalContext.current
 
-    AlertDialog(
+    WaslAlertSheet(
         onDismissRequest = onDismiss,
         containerColor = colors.surface,
         title = {

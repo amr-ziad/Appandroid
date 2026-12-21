@@ -143,6 +143,7 @@ import com.example.webrtccall.ui.components.ConnectivityStatusBanner
 import com.example.webrtccall.ui.components.GlobalMiniAudioPlayerBar
 import com.example.webrtccall.ui.components.SkeletonChatRow
 import com.example.webrtccall.ui.components.TelegramFullScreenStoryViewer
+import com.example.webrtccall.ui.components.WaslAlertSheet
 import com.example.webrtccall.ui.components.WaslAvatar
 import com.example.webrtccall.ui.components.WaslBottomSheet
 import com.example.webrtccall.ui.components.telegramStoryGradients
@@ -1338,7 +1339,7 @@ fun HomeScreen(
     }
 
     state.pendingDeviceLoginRequest?.let { req ->
-        AlertDialog(
+        WaslAlertSheet(
             onDismissRequest = {},
             containerColor = colors.surface,
             title = {
@@ -1383,7 +1384,7 @@ fun HomeScreen(
     }
 
     if (showQuickLockSetupDialog) {
-        AlertDialog(
+        WaslAlertSheet(
             onDismissRequest = { showQuickLockSetupDialog = false },
             containerColor = colors.surface,
             title = {
@@ -1471,7 +1472,7 @@ fun HomeScreen(
 
     if (showCreateFolderDialog) {
         var folderName by remember { mutableStateOf("") }
-        AlertDialog(
+        WaslAlertSheet(
             onDismissRequest = { showCreateFolderDialog = false },
             containerColor = colors.surface,
             title = { Text("إنشاء مجلد محادثات مخصص", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
@@ -1504,7 +1505,7 @@ fun HomeScreen(
     }
 
     if (showStarredDialog) {
-        AlertDialog(
+        WaslAlertSheet(
             onDismissRequest = { showStarredDialog = false },
             containerColor = colors.surface,
             title = { Text("الرسائل المميزة بنجمة ⭐", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
@@ -1668,7 +1669,7 @@ fun HomeScreen(
     if (showAddContactDialog) {
         var newPhone by remember { mutableStateOf("") }
         var newName by remember { mutableStateOf("") }
-        AlertDialog(
+        WaslAlertSheet(
             onDismissRequest = { showAddContactDialog = false },
             containerColor = colors.surface,
             title = { Text("إضافة جهة اتصال", color = colors.textPrimary, fontWeight = FontWeight.Bold) },

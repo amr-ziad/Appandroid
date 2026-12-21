@@ -153,6 +153,7 @@ import com.example.webrtccall.model.MessageKind
 import com.example.webrtccall.model.OnlineUser
 import com.example.webrtccall.model.PendingAttachment
 import com.example.webrtccall.ui.components.ConnectivityStatusBanner
+import com.example.webrtccall.ui.components.WaslAlertSheet
 import com.example.webrtccall.ui.components.WaslAvatar
 import com.example.webrtccall.ui.components.WaslBottomSheet
 import com.example.webrtccall.ui.theme.AcceptGreen
@@ -683,6 +684,7 @@ fun ChatScreen(
                         isUploading = isUploading,
                         uploadPercent = uploadPct,
                         linkPreviewsEnabled = linkPreviewsEnabled,
+                        isPeerVerified = isPeerVerified,
                         onLongPress = {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             actionTargetMsg = msg
@@ -985,7 +987,7 @@ fun ChatScreen(
 
     // Security Verification + Self-Destruct Timer + Block Dialog
     if (showSecurityDialog) {
-        AlertDialog(
+        WaslAlertSheet(
             onDismissRequest = { showSecurityDialog = false },
             containerColor = colors.surface,
             title = {
@@ -1073,7 +1075,7 @@ fun ChatScreen(
         val sharedImages = remember(messages) { messages.count { it.kind == MessageKind.IMAGE } }
         val sharedFiles = remember(messages) { messages.count { it.kind == MessageKind.FILE } }
         val sharedVoice = remember(messages) { messages.count { it.kind == MessageKind.VOICE } }
-        AlertDialog(
+        WaslAlertSheet(
             onDismissRequest = { showProfileDialog = false },
             containerColor = colors.surface,
             title = {
@@ -1260,7 +1262,7 @@ fun ChatScreen(
             MessageKind.CONTACT -> "تأكيد إرسال بطاقة الاتصال"
             MessageKind.TEXT -> "تأكيد الإرسال"
         }
-        AlertDialog(
+        WaslAlertSheet(
             onDismissRequest = onCancelPendingAttachment,
             containerColor = colors.surface,
             title = {
@@ -1420,7 +1422,7 @@ fun ChatScreen(
 
     // Scheduled & Silent Send Dialog
     if (showScheduleDialog && draft.trim().isNotEmpty()) {
-        AlertDialog(
+        WaslAlertSheet(
             onDismissRequest = { showScheduleDialog = false },
             containerColor = colors.surface,
             title = { Text("خيارات الإرسال الذكي", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
@@ -1457,7 +1459,7 @@ fun ChatScreen(
     // Quick Replies Picker & Creator Dialog
     if (showQuickRepliesDialog) {
         var newReply by remember { mutableStateOf("") }
-        AlertDialog(
+        WaslAlertSheet(
             onDismissRequest = { showQuickRepliesDialog = false },
             containerColor = colors.surface,
             title = { Text("الردود السريعة الجاهزة ⚡", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
@@ -1507,7 +1509,7 @@ fun ChatScreen(
     // Location Share Dialog
     if (showLocationDialog) {
         var locLabel by remember { mutableStateOf("") }
-        AlertDialog(
+        WaslAlertSheet(
             onDismissRequest = { showLocationDialog = false },
             containerColor = colors.surface,
             title = { Text("مشاركة الموقع الجغرافي", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
@@ -1544,7 +1546,7 @@ fun ChatScreen(
     if (showContactCardDialog) {
         var cName by remember { mutableStateOf("") }
         var cPhone by remember { mutableStateOf("") }
-        AlertDialog(
+        WaslAlertSheet(
             onDismissRequest = { showContactCardDialog = false },
             containerColor = colors.surface,
             title = { Text("مشاركة بطاقة جهة اتصال", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
@@ -1754,7 +1756,8 @@ private fun WaslMessageBubble(
     onOpenImageFullScreen: (Bitmap) -> Unit,
     onTogglePlayVoice: () -> Unit,
     onCycleVoiceSpeed: () -> Unit,
-    linkPreviewsEnabled: Boolean = true
+    linkPreviewsEnabled: Boolean = true,
+    isPeerVerified: Boolean = false
 ) {
     val colors = LocalWaslColors.current
     val ctx = LocalContext.current
@@ -1848,6 +1851,7 @@ private fun WaslMessageBubble(
                                     text = displayStr,
                                     enabled = linkPreviewsEnabled,
                                     isFromMe = message.isFromMe,
+                                    allowAutoFetch = message.isFromMe || isPeerVerified,
                                     onOpenUrl = { url ->
                                         runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
                                     }

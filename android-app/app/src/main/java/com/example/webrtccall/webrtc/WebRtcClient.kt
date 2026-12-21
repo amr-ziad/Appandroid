@@ -14,6 +14,7 @@ import com.example.webrtccall.security.CallSecurity
 import javax.crypto.SecretKey
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
+import org.webrtc.Camera1Enumerator
 import org.webrtc.Camera2Enumerator
 import org.webrtc.CameraVideoCapturer
 import org.webrtc.DataChannel
@@ -295,16 +296,27 @@ class WebRtcClient(
 
     private fun setupLocalVideo() {
         if (localVideoTrack != null) return
-        val enumerator = Camera2Enumerator(context)
+        // Fall back to Camera1Enumerator on older Android 6-7 / OEM devices without full Camera2 support
+        val enumerator = if (Camera2Enumerator.isSupported(context)) {
+            Camera2Enumerator(context)
+        } else {
+            Camera1Enumerator(true)
+        }
         val frontCamera = enumerator.deviceNames.firstOrNull { enumerator.isFrontFacing(it) }
             ?: enumerator.deviceNames.firstOrNull()
             ?: return
+
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        val isLowEndDevice = am?.isLowRamDevice == true || Build.VERSION.SDK_INT < Build.VERSION_CODES.O
+        val captureW = if (isLowEndDevice) 640 else 1280
+        val captureH = if (isLowEndDevice) 480 else 720
+        val captureFps = if (isLowEndDevice) 24 else 30
 
         videoCapturer = enumerator.createCapturer(frontCamera, null)
         surfaceTextureHelper = SurfaceTextureHelper.create("CaptureThread", eglBase.eglBaseContext)
         videoSource = peerConnectionFactory?.createVideoSource(videoCapturer?.isScreencast ?: false)
         videoCapturer?.initialize(surfaceTextureHelper, context, videoSource?.capturerObserver)
-        videoCapturer?.startCapture(1280, 720, 30)
+        videoCapturer?.startCapture(captureW, captureH, captureFps)
 
         localVideoTrack = peerConnectionFactory?.createVideoTrack("ARDAMSv0", videoSource)
         localVideoTrack?.setEnabled(true)

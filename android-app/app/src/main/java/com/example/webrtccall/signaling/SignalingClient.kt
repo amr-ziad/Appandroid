@@ -80,6 +80,7 @@ class SignalingClient(
         fun onDeviceLoginRequest(request: com.example.webrtccall.model.DeviceLoginRequest) {}
         fun onSessionTransferred(reason: String) {}
         fun onActiveSessionsUpdated(sessions: List<com.example.webrtccall.model.ActiveSessionItem>) {}
+        fun onSealedMessageReceived(id: String, sealedEnvelope: String, timestamp: Long) {}
     }
 
     private var socket: Socket? = null
@@ -96,6 +97,7 @@ class SignalingClient(
     ) {
         disconnect()
         try {
+            val pinnedClient = com.example.webrtccall.security.TlsPinningHelper.createPinnedOkHttpClient(serverUrl)
             val optionsBuilder = IO.Options.builder()
                 .setReconnection(true)
                 .setReconnectionAttempts(Int.MAX_VALUE)
@@ -104,7 +106,10 @@ class SignalingClient(
             if (!authToken.isNullOrBlank()) {
                 optionsBuilder.setAuth(mapOf("token" to authToken))
             }
-            val options = optionsBuilder.build()
+            val options = optionsBuilder.build().apply {
+                callFactory = pinnedClient
+                webSocketFactory = pinnedClient
+            }
 
             socket = IO.socket(serverUrl, options).apply {
                 on(Socket.EVENT_CONNECT) {
@@ -159,6 +164,18 @@ class SignalingClient(
                 on("session-transferred") { args ->
                     val obj = args.firstOrNull() as? JSONObject ?: return@on
                     listener.onSessionTransferred(obj.optString("reason", "تم نقل الجلسة إلى جهاز آخر"))
+                }
+
+                on("sealed-message") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    val env = obj.optString("sealedEnvelope")
+                    if (env.isNotBlank()) {
+                        listener.onSealedMessageReceived(
+                            id = obj.optString("id"),
+                            sealedEnvelope = env,
+                            timestamp = obj.optLong("timestamp", System.currentTimeMillis())
+                        )
+                    }
                 }
 
                 on("active-sessions-list") { args ->
@@ -1257,6 +1274,18 @@ class SignalingClient(
     fun sendRevokeSession(sessionId: String) {
         socket?.emit("revoke-session", JSONObject().apply {
             put("sessionId", sessionId)
+        })
+    }
+
+    /**
+     * Sealed Sender Blind Relay emission: server NEVER receives fromUserId, fromName, kind, or message length.
+     */
+    fun sendSealedMessage(id: String, toUserId: String, sealedEnvelope: String, timestamp: Long) {
+        socket?.emit("sealed-message", JSONObject().apply {
+            put("id", id)
+            put("toUserId", toUserId)
+            put("sealedEnvelope", sealedEnvelope)
+            put("timestamp", timestamp)
         })
     }
 

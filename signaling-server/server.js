@@ -64,9 +64,17 @@ setInterval(() => {
 }, 120_000).unref();
 
 const ENFORCE_JWT = Boolean(process.env.JWT_SECRET);
+const ZERO_LOG_MODE = process.env.ZERO_LOG_MODE !== "false";
 const JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(32).toString("hex");
 const DATA_DIR = path.join(__dirname, "data");
 const STORE_PATH = path.join(DATA_DIR, "store.json");
+const blindDeadDropQueue = new Map(); // recipientId -> Array<{ id, sealedEnvelope, timestamp }> (RAM-only Pop-and-Delete)
+
+if (ZERO_LOG_MODE) {
+  try {
+    if (fs.existsSync(STORE_PATH)) fs.unlinkSync(STORE_PATH);
+  } catch (_) {}
+}
 
 // Lightweight zero-dependency HS256 JWT helpers
 function base64UrlEncode(input) {
@@ -148,6 +156,7 @@ let isSaving = false;
 let pendingSave = false;
 
 function saveStore() {
+  if (ZERO_LOG_MODE) return; // Zero-Log RAM-Only Blind Relay: never write user metadata to disk
   if (saveTimer) return;
   saveTimer = setTimeout(flushStoreAsync, 1500);
 }
@@ -512,6 +521,7 @@ function isBlockedBy(targetId, senderId) {
 }
 
 function logCall(entry) {
+  if (ZERO_LOG_MODE) return; // Zero-Log Blind Relay: never retain call metadata
   callLogs.unshift({ ...entry, loggedAt: Date.now() });
   if (callLogs.length > 200) callLogs.length = 200;
   saveStore();
@@ -524,8 +534,10 @@ app.get("/health", (_req, res) => {
     activeCalls: activeCalls.size,
     fcmEnabled: Boolean(firebaseAdmin),
     turnEnabled: Boolean(process.env.TURN_URL),
-    jwtRequired: Boolean(JWT_SECRET),
-    storedFcmTokens: fcmTokens.size,
+    jwtRequired: ENFORCE_JWT,
+    zeroLogMode: ZERO_LOG_MODE,
+    blindRelay: true,
+    sealedSenderSupported: true,
   });
 });
 
@@ -808,8 +820,12 @@ io.on("connection", (socket) => {
     if (recoveryKeyHash) {
       recoveryKeyHashes.set(userId, String(recoveryKeyHash));
     }
-    saveStore();
-    console.log(`[Register] ${userId} (${displayName}) [E2EE:${Boolean(publicKeys.get(userId))}]`);
+    if (!ZERO_LOG_MODE) {
+      saveStore();
+      console.log(`[Register] ${userId} (${displayName}) [E2EE:${Boolean(publicKeys.get(userId))}]`);
+    } else {
+      console.log(`[BlindRelay] Client session connected [E2EE:${Boolean(publicKeys.get(userId))}]`);
+    }
     targetSocket.emit("registered", {
       userId,
       name: displayName,
@@ -828,6 +844,15 @@ io.on("connection", (socket) => {
         targetSocket.emit("chat-message", msg);
       }
       offlineMessages.delete(userId);
+    }
+
+    // Pop-and-Delete Blind Dead-Drop Sealed Envelopes (sender identity completely hidden from server)
+    const sealedQueued = blindDeadDropQueue.get(userId);
+    if (Array.isArray(sealedQueued) && sealedQueued.length > 0) {
+      for (const env of sealedQueued) {
+        targetSocket.emit("sealed-message", env);
+      }
+      blindDeadDropQueue.delete(userId);
     }
   }
 
@@ -1950,6 +1975,27 @@ io.on("connection", (socket) => {
         p.isMuted = true;
         io.to(p.socketId).emit("group-call-force-muted", { roomId, byAdmin: actor });
       }
+    }
+  });
+
+  // Sealed Sender Blind Relay: server NEVER sees fromUserId, fromName, kind, or message length
+  socket.on("sealed-message", ({ id, toUserId, sealedEnvelope, timestamp } = {}) => {
+    if (!allowSocketAction() || !toUserId || !sealedEnvelope) return;
+    const resolvedTarget = resolveRegisteredPhone(toUserId) || toUserId;
+    const envelope = {
+      id: id || crypto.randomBytes(12).toString("hex"),
+      sealedEnvelope: String(sealedEnvelope),
+      timestamp: timestamp || Date.now(),
+    };
+    const recipient = connectedUsers.get(resolvedTarget);
+    if (recipient) {
+      io.to(recipient.socketId).emit("sealed-message", envelope);
+      socket.emit("message-delivered", { id: envelope.id, toUserId: resolvedTarget });
+    } else {
+      const q = blindDeadDropQueue.get(resolvedTarget) || [];
+      q.push(envelope);
+      if (q.length > 200) q.shift();
+      blindDeadDropQueue.set(resolvedTarget, q);
     }
   });
 

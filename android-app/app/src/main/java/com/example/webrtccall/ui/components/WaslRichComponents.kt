@@ -424,14 +424,43 @@ fun LinkPreviewCard(
     text: String,
     enabled: Boolean,
     isFromMe: Boolean,
-    onOpenUrl: (String) -> Unit
+    onOpenUrl: (String) -> Unit,
+    allowAutoFetch: Boolean = true
 ) {
     if (!enabled) return
     val url = remember(text) { LinkPreviewFetcher.extractFirstUrl(text) } ?: return
+    if (!LinkPreviewFetcher.isSafePublicUrl(url)) return
+    var userRequestedFetch by remember(url) { mutableStateOf(allowAutoFetch) }
     var preview by remember(url) { mutableStateOf<LinkPreviewData?>(null) }
 
-    LaunchedEffect(url) {
-        preview = LinkPreviewFetcher.fetchPreview(url)
+    LaunchedEffect(url, userRequestedFetch) {
+        if (userRequestedFetch) {
+            preview = LinkPreviewFetcher.fetchPreview(url)
+        }
+    }
+
+    if (!userRequestedFetch) {
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(0xFF0F172A))
+                .clickable { userRequestedFetch = true }
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Default.Link, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(15.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "معاينة الرابط محجوبة لحماية IP — اضغط للتحميل",
+                color = Color(0xFF94A3B8),
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        return
     }
 
     val data = preview ?: return

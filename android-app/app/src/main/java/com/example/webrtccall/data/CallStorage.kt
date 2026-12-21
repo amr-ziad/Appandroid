@@ -940,21 +940,70 @@ class CallStorage(context: Context) {
     fun hasVaultPin(): Boolean = !prefs.getString(KEY_VAULT_PIN_HASH, null).isNullOrBlank()
     fun setVaultPin(pin: String?) {
         if (pin.isNullOrBlank()) {
-            prefs.edit().remove(KEY_VAULT_PIN_HASH).apply()
+            prefs.edit()
+                .remove(KEY_VAULT_PIN_HASH)
+                .remove("vault_pin_fails")
+                .remove("vault_pin_lock_until")
+                .apply()
         } else {
-            val hash = java.security.MessageDigest.getInstance("SHA-256")
-                .digest("WASL_VAULT_PIN:$pin".toByteArray(Charsets.UTF_8))
-                .joinToString("") { "%02x".format(it) }
-            prefs.edit().putString(KEY_VAULT_PIN_HASH, hash).apply()
+            val salt = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+            val hash = pbkdf2VaultPin(pin, salt)
+            val encoded = "PBKDF2_V1:" +
+                android.util.Base64.encodeToString(salt, android.util.Base64.NO_WRAP) + ":" +
+                android.util.Base64.encodeToString(hash, android.util.Base64.NO_WRAP)
+            prefs.edit()
+                .putString(KEY_VAULT_PIN_HASH, encoded)
+                .putInt("vault_pin_fails", 0)
+                .putLong("vault_pin_lock_until", 0L)
+                .apply()
         }
     }
 
+    fun getVaultPinLockoutRemainingSeconds(): Long {
+        val until = prefs.getLong("vault_pin_lock_until", 0L)
+        return ((until - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
+    }
+
     fun verifyVaultPin(pin: String): Boolean {
+        if (getVaultPinLockoutRemainingSeconds() > 0L) return false
         val stored = prefs.getString(KEY_VAULT_PIN_HASH, null) ?: return true
-        val actual = java.security.MessageDigest.getInstance("SHA-256")
-            .digest("WASL_VAULT_PIN:$pin".toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
-        return java.security.MessageDigest.isEqual(stored.toByteArray(), actual.toByteArray())
+        val ok = if (stored.startsWith("PBKDF2_V1:")) {
+            val parts = stored.removePrefix("PBKDF2_V1:").split(":")
+            if (parts.size == 2) {
+                val salt = android.util.Base64.decode(parts[0], android.util.Base64.NO_WRAP)
+                val expected = android.util.Base64.decode(parts[1], android.util.Base64.NO_WRAP)
+                val actual = pbkdf2VaultPin(pin, salt)
+                java.security.MessageDigest.isEqual(expected, actual)
+            } else false
+        } else {
+            // Seamless one-time migration from legacy SHA-256 hash to PBKDF2
+            val legacyActual = java.security.MessageDigest.getInstance("SHA-256")
+                .digest("WASL_VAULT_PIN:$pin".toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+            val matched = java.security.MessageDigest.isEqual(stored.toByteArray(), legacyActual.toByteArray())
+            if (matched) setVaultPin(pin)
+            matched
+        }
+        if (ok) {
+            prefs.edit().putInt("vault_pin_fails", 0).putLong("vault_pin_lock_until", 0L).apply()
+        } else {
+            val fails = prefs.getInt("vault_pin_fails", 0) + 1
+            val lockUntil = if (fails >= 5) System.currentTimeMillis() + 60_000L else 0L
+            prefs.edit()
+                .putInt("vault_pin_fails", if (fails >= 5) 0 else fails)
+                .putLong("vault_pin_lock_until", lockUntil)
+                .apply()
+        }
+        return ok
+    }
+
+    private fun pbkdf2VaultPin(pin: String, salt: ByteArray): ByteArray {
+        val spec = javax.crypto.spec.PBEKeySpec(pin.toCharArray(), salt, 100_000, 256)
+        return try {
+            javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
+        }
     }
 
     fun getBackupSchedule(): String = prefs.getString(KEY_BACKUP_SCHEDULE, "off") ?: "off"

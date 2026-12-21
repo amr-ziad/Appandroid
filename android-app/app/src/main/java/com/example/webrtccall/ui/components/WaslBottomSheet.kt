@@ -42,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -188,6 +189,148 @@ fun WaslBottomSheet(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 content = content
             )
+        }
+    }
+}
+
+/**
+ * Drop-in modern Bottom Sheet replacement for centered Material3 AlertDialogs.
+ * Ensures 100% of popups across Wasl slide smoothly from the bottom with drag handle,
+ * one-tap Expand/Collapse size toggle, circular Close button, and unified styling.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun WaslAlertSheet(
+    onDismissRequest: () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    dismissButton: (@Composable () -> Unit)? = null,
+    title: (@Composable () -> Unit)? = null,
+    text: (@Composable () -> Unit)? = null,
+    containerColor: Color? = null,
+    allowExpandToggle: Boolean = true,
+    scrollable: Boolean = true
+) {
+    val colors = LocalWaslColors.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+    val scope = rememberCoroutineScope()
+    var isExpandedFull by remember { mutableStateOf(false) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismissRequest,
+        sheetState = sheetState,
+        containerColor = containerColor ?: colors.surface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(42.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(colors.textSecondary.copy(alpha = 0.42f))
+                )
+            }
+        }
+    ) {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .then(if (isExpandedFull) Modifier.fillMaxHeight(0.92f) else Modifier.heightIn(max = 580.dp))
+                .animateContentSize()
+                .navigationBarsPadding()
+                .imePadding()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    title?.invoke()
+                }
+                Spacer(Modifier.width(8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (allowExpandToggle) {
+                        IconButton(
+                            onClick = {
+                                isExpandedFull = !isExpandedFull
+                                scope.launch {
+                                    if (isExpandedFull) sheetState.expand()
+                                    else sheetState.partialExpand()
+                                }
+                            },
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(colors.card)
+                                .border(0.6.dp, colors.divider, CircleShape)
+                        ) {
+                            Icon(
+                                imageVector = if (isExpandedFull) Icons.Rounded.CloseFullscreen else Icons.Rounded.OpenInFull,
+                                contentDescription = if (isExpandedFull) "تصغير النافذة" else "تكبير النافذة",
+                                tint = colors.accent,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            scope.launch {
+                                sheetState.hide()
+                                onDismissRequest()
+                            }
+                        },
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(colors.card)
+                            .border(0.6.dp, colors.divider, CircleShape)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "إغلاق",
+                            tint = colors.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = colors.divider, thickness = 0.7.dp)
+
+            if (text != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .then(if (scrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                        .padding(horizontal = 18.dp, vertical = 14.dp)
+                ) {
+                    text()
+                }
+            }
+
+            HorizontalDivider(color = colors.divider.copy(alpha = 0.6f), thickness = 0.6.dp)
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                dismissButton?.invoke()
+                confirmButton()
+            }
         }
     }
 }

@@ -38,7 +38,37 @@ object LinkPreviewFetcher {
         return urlRegex.findAll(text).map { it.value.trimEnd('.', ',', ')', ']', ';') }.toList()
     }
 
+    /**
+     * Blocks SSRF / private LAN / loopback / link-local URLs before any network request is made.
+     */
+    fun isSafePublicUrl(rawUrl: String): Boolean {
+        return runCatching {
+            val uri = URI(rawUrl)
+            val scheme = uri.scheme?.lowercase() ?: return false
+            if (scheme != "https" && scheme != "http") return false
+            val host = (uri.host ?: "").lowercase().trim()
+            if (host.isBlank()) return false
+            if (host == "localhost" || host == "::1" || host.endsWith(".local") || host.endsWith(".internal")) {
+                return false
+            }
+            if (host.startsWith("127.") ||
+                host.startsWith("10.") ||
+                host.startsWith("192.168.") ||
+                host.startsWith("169.254.") ||
+                host.startsWith("0.")
+            ) {
+                return false
+            }
+            if (host.startsWith("172.")) {
+                val secondOctet = host.split(".").getOrNull(1)?.toIntOrNull()
+                if (secondOctet != null && secondOctet in 16..31) return false
+            }
+            true
+        }.getOrDefault(false)
+    }
+
     suspend fun fetchPreview(rawUrl: String): LinkPreviewData? {
+        if (!isSafePublicUrl(rawUrl)) return null
         cache.get(rawUrl)?.let { return it }
         if (failedUrls.contains(rawUrl)) return null
 

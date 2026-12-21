@@ -20,7 +20,13 @@ import java.io.ByteArrayOutputStream
  */
 object ImageMediaHelper {
 
-    private val bitmapCache = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
+    // Dynamically scale cache for low-RAM older devices (4MB..16MB) to prevent OOM
+    private val cacheSizeBytes: Int = minOf(
+        16 * 1024 * 1024,
+        (Runtime.getRuntime().maxMemory() / 10L).toInt()
+    ).coerceAtLeast(4 * 1024 * 1024)
+
+    private val bitmapCache = object : LruCache<String, Bitmap>(cacheSizeBytes) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 

@@ -25,10 +25,19 @@ android {
 
     defaultConfig {
         applicationId = "com.example.webrtccall"
-        minSdk = 26
+        minSdk = 23
         targetSdk = 35
         versionCode = 1
         versionName = "1.0.0"
+
+        vectorDrawables {
+            useSupportLibrary = true
+        }
+
+        // Universal 32-bit & 64-bit ARM + x86 support (old phones, new flagships, tablets, Chromebooks)
+        ndk {
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+        }
 
         // Live Signaling Server URL hosted on Render.com
         buildConfigField("String", "SIGNALING_URL", "\"https://webrtc-signaling-server-s16f.onrender.com\"")

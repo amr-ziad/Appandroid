@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.os.Build
 import android.util.Base64
 import android.util.Log
 import com.example.webrtccall.data.CallStorage
@@ -144,7 +146,7 @@ object AppConnectionManager {
                 _serverPingMs.value = null
             }
 
-            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+            val netCallback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     val caps = cm.getNetworkCapabilities(network)
                     val validated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
@@ -192,7 +194,15 @@ object AppConnectionManager {
                         ensureConnected(ctx)
                     }
                 }
-            })
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                cm.registerDefaultNetworkCallback(netCallback)
+            } else {
+                val req = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .build()
+                cm.registerNetworkCallback(req, netCallback)
+            }
             networkCallbackRegistered = true
         }
     }
@@ -810,6 +820,64 @@ object AppConnectionManager {
                 override fun onActiveSessionsUpdated(sessions: List<com.example.webrtccall.model.ActiveSessionItem>) {
                     _activeSessions.value = sessions
                 }
+
+                override fun onSealedMessageReceived(id: String, sealedEnvelope: String, timestamp: Long) {
+                    val unsealed = com.example.webrtccall.security.SealedSenderEnvelope.unseal(
+                        crypto = crypto,
+                        sealedPayload = sealedEnvelope,
+                        fallbackId = id,
+                        fallbackTs = timestamp
+                    ) ?: return
+                    val normFrom = CallStorage.normalizePhone(unsealed.fromUserId)
+                    if (storage.isPhoneBlocked(normFrom)) return
+                    val resolvedName = CallStorage.findSavedContactName(normFrom, storage.getSavedContactsMap())
+                        ?: unsealed.fromName.ifBlank { normFrom }
+                    val storedBody = when (unsealed.kind) {
+                        MessageKind.IMAGE, MessageKind.VOICE ->
+                            EncryptedMediaStore.saveBase64AsEncryptedFile(ctx, unsealed.id, unsealed.body)
+                        MessageKind.FILE, MessageKind.VIDEO ->
+                            FileMediaHelper.persistIncomingWirePayload(ctx, unsealed.id, unsealed.body)
+                        else -> unsealed.body
+                    }
+                    val isViewingChat = CallStorage.phonesMatch(activeChatPeerPhone.orEmpty(), normFrom)
+                    val dm = DirectMessage(
+                        id = unsealed.id,
+                        peerPhone = normFrom,
+                        peerName = resolvedName,
+                        text = storedBody,
+                        isFromMe = false,
+                        kind = unsealed.kind,
+                        replyToId = unsealed.replyToId,
+                        replyToPreview = unsealed.replyToPreview,
+                        expiresAtMillis = unsealed.expiresAt,
+                        durationSec = unsealed.durationSec,
+                        timestampMillis = unsealed.timestamp,
+                        isDelivered = true,
+                        isRead = isViewingChat
+                    )
+                    storage.addDirectMessage(dm)
+                    if (isViewingChat) {
+                        storage.markThreadRead(normFrom)
+                        signalingClient?.sendMessageRead(normFrom, unsealed.id)
+                    } else if (storage.isNotificationsEnabled() && !storage.isPhoneMuted(normFrom) && !unsealed.body.startsWith("[SILENT]")) {
+                        val preview = when (unsealed.kind) {
+                            MessageKind.VOICE -> "🎤 رسالة صوتية (${unsealed.durationSec} ث)"
+                            MessageKind.IMAGE -> "🖼️ صورة"
+                            MessageKind.VIDEO -> "🎬 فيديو"
+                            MessageKind.FILE -> "📎 ملف"
+                            MessageKind.LOCATION -> "📍 موقع جغرافي"
+                            MessageKind.CONTACT -> "👤 جهة اتصال"
+                            MessageKind.TEXT -> unsealed.body
+                        }
+                        CallNotificationManager.showChatMessageNotification(
+                            context = ctx,
+                            peerPhone = normFrom,
+                            peerName = resolvedName,
+                            messageText = preview
+                        )
+                    }
+                    _messagesVersion.update { it + 1 }
+                }
             }
         )
         val recKey = pendingRecoveryKeyForNextConnect
@@ -899,6 +967,28 @@ object AppConnectionManager {
             return
         }
         val crypto = getCrypto(context)
+        val myName = CallStorage(context).getUserName().ifBlank { currentPhone }
+        val peerPub = crypto.getPeerPublicKey(normTo)
+        if (!peerPub.isNullOrBlank()) {
+            val sealed = com.example.webrtccall.security.SealedSenderEnvelope.seal(
+                crypto = crypto,
+                peerPublicKeyBase64 = peerPub,
+                id = id,
+                fromUserId = currentPhone,
+                fromName = myName,
+                kind = kind,
+                body = plainText,
+                replyToId = replyToId,
+                replyToPreview = replyToPreview,
+                durationSec = durationSec,
+                expiresAt = expiresAt,
+                timestamp = timestamp
+            )
+            if (sealed != null) {
+                signalingClient?.sendSealedMessage(id, normTo, sealed, timestamp)
+                return
+            }
+        }
         val encrypted = crypto.encryptForPeer(normTo, plainText)
         val encryptedReply = replyToPreview?.let { crypto.encryptForPeer(normTo, it) }
         if (encrypted != null) {
@@ -909,6 +999,24 @@ object AppConnectionManager {
             fetchAndCachePeerPublicKey(context, normTo) { pubKey ->
                 if (pubKey.isNullOrBlank()) {
                     Log.w(TAG, "Refused unencrypted send to $normTo: missing peer public key (Zero-Downgrade E2EE)")
+                    return@fetchAndCachePeerPublicKey
+                }
+                val sealed = com.example.webrtccall.security.SealedSenderEnvelope.seal(
+                    crypto = crypto,
+                    peerPublicKeyBase64 = pubKey,
+                    id = id,
+                    fromUserId = currentPhone,
+                    fromName = myName,
+                    kind = kind,
+                    body = plainText,
+                    replyToId = replyToId,
+                    replyToPreview = replyToPreview,
+                    durationSec = durationSec,
+                    expiresAt = expiresAt,
+                    timestamp = timestamp
+                )
+                if (sealed != null) {
+                    signalingClient?.sendSealedMessage(id, normTo, sealed, timestamp)
                     return@fetchAndCachePeerPublicKey
                 }
                 val payload = crypto.encryptWithPublicKey(pubKey, plainText) ?: return@fetchAndCachePeerPublicKey
@@ -1003,7 +1111,30 @@ object AppConnectionManager {
     }
 
     fun sendRemoveRoomMember(roomId: String, memberPhone: String) {
-        signalingClient?.sendRemoveRoomMember(roomId, memberPhone)
+        val normRemoved = CallStorage.normalizePhone(memberPhone)
+        signalingClient?.sendRemoveRoomMember(roomId, normRemoved)
+        // Auto Group Key Rotation (Post-Compromise Secrecy): rotate AES-256 key and redistribute to remaining members
+        val ctx = appContext ?: return
+        val room = _rooms.value.firstOrNull { it.id == roomId } ?: return
+        val newRoomKey = getGroupCrypto(ctx).rotateRoomKey(roomId)
+        val crypto = getCrypto(ctx)
+        val remaining = room.members
+            .map { CallStorage.normalizePhone(it) }
+            .filter { it.isNotBlank() && !CallStorage.phonesMatch(it, normRemoved) && !CallStorage.phonesMatch(it, currentPhone) }
+            .distinct()
+        remaining.forEach { peer ->
+            val encKey = crypto.encryptForPeer(peer, newRoomKey)
+            if (encKey != null) {
+                signalingClient?.sendShareRoomKey(roomId, peer, encKey)
+            } else {
+                fetchAndCachePeerPublicKey(ctx, peer) { pubKey ->
+                    if (!pubKey.isNullOrBlank()) {
+                        val enc = crypto.encryptWithPublicKey(pubKey, newRoomKey)
+                        if (enc != null) signalingClient?.sendShareRoomKey(roomId, peer, enc)
+                    }
+                }
+            }
+        }
     }
 
     fun sendToggleRoomAdmin(roomId: String, memberPhone: String) {
@@ -1260,10 +1391,8 @@ object AppConnectionManager {
     private fun fetchAuthTokenIfEnabled(serverUrl: String, userId: String, userName: String): String? {
         return runCatching {
             val base = serverUrl.trimEnd('/')
-            val conn = (URL("$base/api/auth/token").openConnection() as HttpURLConnection).apply {
+            val conn = com.example.webrtccall.security.TlsPinningHelper.openSecureConnection("$base/api/auth/token", 5000, 5000).apply {
                 requestMethod = "POST"
-                connectTimeout = 5000
-                readTimeout = 5000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
             }

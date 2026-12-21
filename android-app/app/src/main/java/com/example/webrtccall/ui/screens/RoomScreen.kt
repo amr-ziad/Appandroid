@@ -112,6 +112,7 @@ import com.example.webrtccall.model.MessageKind
 import com.example.webrtccall.model.OnlineUser
 import com.example.webrtccall.model.RoomMessage
 import com.example.webrtccall.data.CallStorage
+import com.example.webrtccall.ui.components.WaslAlertSheet
 import com.example.webrtccall.ui.components.WaslAvatar
 import com.example.webrtccall.ui.components.WaslBottomSheet
 import com.example.webrtccall.ui.theme.AcceptGreen
@@ -583,7 +584,7 @@ fun RoomScreen(
 
     // Room Attachment Dialog
     if (showAttachDialog) {
-        AlertDialog(
+        WaslAlertSheet(
             onDismissRequest = { showAttachDialog = false },
             containerColor = colors.surface,
             title = { Text("إرسال مرفق للمجموعة", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
@@ -645,7 +646,7 @@ fun RoomScreen(
             }
         }
 
-        AlertDialog(
+        WaslAlertSheet(
             onDismissRequest = { showAddMembersDialog = false },
             containerColor = colors.surface,
             title = {
@@ -870,7 +871,7 @@ fun RoomScreen(
         var signMsgs by remember(room.signChannelMessages) { mutableStateOf(room.signChannelMessages) }
         var reqApproval by remember(room.requireJoinApproval) { mutableStateOf(room.requireJoinApproval) }
 
-        AlertDialog(
+        WaslAlertSheet(
             onDismissRequest = { showManageDialog = false },
             containerColor = colors.surface,
             title = { Text("إدارة ${if (room.isChannel) "القناة" else "المجموعة"}", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
@@ -1154,7 +1155,7 @@ fun RoomScreen(
         var isQuiz by remember { mutableStateOf(false) }
         var correctIdx by remember { mutableStateOf(0) }
 
-        AlertDialog(
+        WaslAlertSheet(
             onDismissRequest = { showPollDialog = false },
             containerColor = colors.surface,
             title = { Text(if (isQuiz) "إنشاء اختبار (Quiz)" else "إنشاء استطلاع رأي (Poll)", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
@@ -1401,7 +1402,7 @@ fun RoomScreen(
 
     // Admin Audit Log Dialog
     if (showAuditLogDialog) {
-        AlertDialog(
+        WaslAlertSheet(
             onDismissRequest = { showAuditLogDialog = false },
             containerColor = colors.surface,
             title = { Text("سجل أحداث المشرفين", color = colors.textPrimary, fontWeight = FontWeight.Bold) },

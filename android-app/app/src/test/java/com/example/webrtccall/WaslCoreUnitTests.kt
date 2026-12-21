@@ -135,4 +135,68 @@ class WaslCoreUnitTests {
         assertEquals(1, mergedAfterLeave.size)
         assertFalse(mergedAfterLeave.any { it.id == "r2" })
     }
+
+    @Test
+    fun doubleRatchetForwardSecrecyAndSelfHealing() {
+        val sharedRoot = ByteArray(32) { (it + 7).toByte() }
+        val bobInitKp = com.example.webrtccall.security.WaslDoubleRatchetEngine.generateRatchetKeyPair()
+        val alice = com.example.webrtccall.security.WaslDoubleRatchetEngine.initInitiator(sharedRoot, bobInitKp.public.encoded)
+        val bob = com.example.webrtccall.security.WaslDoubleRatchetEngine.initResponder(sharedRoot, bobInitKp)
+
+        val c1 = com.example.webrtccall.security.WaslDoubleRatchetEngine.encrypt(alice, "رسالة أولى سرية")
+        val c2 = com.example.webrtccall.security.WaslDoubleRatchetEngine.encrypt(alice, "رسالة أولى سرية")
+        assertTrue(c1.startsWith(com.example.webrtccall.security.WaslDoubleRatchetEngine.PREFIX_V4))
+        assertTrue(c1 != c2) // Unique per-message ratchet key + IV
+
+        // Out-of-order delivery: Bob receives c2 before c1
+        assertEquals("رسالة أولى سرية", com.example.webrtccall.security.WaslDoubleRatchetEngine.decrypt(bob, c2))
+        assertEquals("رسالة أولى سرية", com.example.webrtccall.security.WaslDoubleRatchetEngine.decrypt(bob, c1))
+
+        // Bob replies -> triggers DH Ratchet self-healing on Alice
+        val c3 = com.example.webrtccall.security.WaslDoubleRatchetEngine.encrypt(bob, "رد مشفر بعد تدوير المفتاح")
+        assertEquals("رد مشفر بعد تدوير المفتاح", com.example.webrtccall.security.WaslDoubleRatchetEngine.decrypt(alice, c3))
+    }
+
+    @Test
+    fun groupKeyRotationPreventsOldKeyDecryption() {
+        val oldKey = com.example.webrtccall.security.GroupCryptoManager.generateRoomKeyBase64()
+        val newKey = com.example.webrtccall.security.GroupCryptoManager.generateRoomKeyBase64()
+        val cipherAfterKick = com.example.webrtccall.security.GroupCryptoManager.encryptWithKeyBase64(newKey, "سر بعد طرد العضو")
+        assertEquals("سر بعد طرد العضو", com.example.webrtccall.security.GroupCryptoManager.decryptWithKeyBase64(newKey, cipherAfterKick))
+        assertEquals(null, com.example.webrtccall.security.GroupCryptoManager.decryptWithKeyBase64(oldKey, cipherAfterKick))
+    }
+
+    @Test
+    fun linkPreviewBlocksSsrfAndPrivateIps() {
+        assertFalse(com.example.webrtccall.media.LinkPreviewFetcher.isSafePublicUrl("http://127.0.0.1/admin"))
+        assertFalse(com.example.webrtccall.media.LinkPreviewFetcher.isSafePublicUrl("http://localhost:8080/secret"))
+        assertFalse(com.example.webrtccall.media.LinkPreviewFetcher.isSafePublicUrl("http://192.168.1.1/router"))
+        assertFalse(com.example.webrtccall.media.LinkPreviewFetcher.isSafePublicUrl("http://169.254.169.254/latest/meta-data"))
+        assertFalse(com.example.webrtccall.media.LinkPreviewFetcher.isSafePublicUrl("file:///etc/passwd"))
+        assertTrue(com.example.webrtccall.media.LinkPreviewFetcher.isSafePublicUrl("https://example.com/article"))
+    }
+
+    @Test
+    fun sealedSenderPaddingHidesMessageLength() {
+        val shortMsg = "نعم"
+        val mediumMsg = "هذه رسالة أطول بكثير لاختبار إخفاء حجم الرسالة عن السيرفر الأعمى"
+        val paddedShort = com.example.webrtccall.security.SealedSenderEnvelope.padToBlockSize(shortMsg)
+        val paddedMedium = com.example.webrtccall.security.SealedSenderEnvelope.padToBlockSize(mediumMsg)
+
+        // Both must be padded to the exact same 256-byte block size!
+        assertEquals(256, paddedShort.toByteArray(Charsets.UTF_8).size)
+        assertEquals(256, paddedMedium.toByteArray(Charsets.UTF_8).size)
+        assertEquals(shortMsg, com.example.webrtccall.security.SealedSenderEnvelope.unpad(paddedShort))
+        assertEquals(mediumMsg, com.example.webrtccall.security.SealedSenderEnvelope.unpad(paddedMedium))
+    }
+
+    @Test
+    fun blindRoomMetadataHidesGroupNameAndDescription() {
+        val roomKey = com.example.webrtccall.security.GroupCryptoManager.generateRoomKeyBase64()
+        val encMeta = com.example.webrtccall.security.GroupCryptoManager.encryptRoomMetadata(roomKey, "مجموعة سرية", "وصف خاص لا يراه السيرفر")
+        assertTrue(encMeta.startsWith("WASL_GRP_META_V1:"))
+        assertFalse(encMeta.contains("مجموعة سرية"))
+        val dec = com.example.webrtccall.security.GroupCryptoManager.decryptRoomMetadata(roomKey, encMeta)
+        assertEquals("مجموعة سرية" to "وصف خاص لا يراه السيرفر", dec)
+    }
 }
