@@ -205,6 +205,12 @@ class SignalingClient(
                     listener.onConnectionChanged(false)
                 }
 
+                on(Socket.EVENT_CONNECT_ERROR) { args ->
+                    val err = args.firstOrNull()
+                    Log.w(TAG, "Socket connect error: $err")
+                    listener.onConnectionChanged(false)
+                }
+
                 on("pong-health") { args ->
                     val obj = args.firstOrNull() as? JSONObject ?: return@on
                     val sentAt = obj.optLong("sentAt", 0L)

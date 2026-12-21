@@ -1,14 +1,18 @@
+# Hugging Face Spaces (Docker) — Wasl Zero-Log Blind Signaling Relay
 FROM node:20-alpine
 
 WORKDIR /app
 
-COPY package.json package-lock.json* ./
-RUN npm install --omit=dev --no-audit --no-fund
+# Install dependencies first for fast cached builds
+COPY package*.json ./
+RUN npm install --omit=dev
 
+# Copy server source
 COPY server.js ./
 
-RUN mkdir -p /app/data && chown -R node:node /app
-USER node
+# Hugging Face Spaces expects the container to listen on port 7860
+ENV PORT=7860
+ENV ZERO_LOG_MODE=true
+EXPOSE 7860
 
-EXPOSE 3000
 CMD ["node", "server.js"]

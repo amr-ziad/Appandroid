@@ -1,6 +1,8 @@
 package com.example.webrtccall.security
 
+import android.net.http.X509TrustManagerExtensions
 import android.util.Base64
+import okhttp3.CertificatePinner
 import okhttp3.OkHttpClient
 import java.net.HttpURLConnection
 import java.net.URL
@@ -16,15 +18,13 @@ import javax.net.ssl.X509TrustManager
 
 /**
  * Hardened TLS 1.2/1.3 & SPKI SHA-256 Certificate Pinning Helper for Wasl.
- * Protects BOTH REST (`HttpURLConnection`) and Socket.IO WebSocket (`OkHttpClient`) against
- * MITM proxies (Burp/Charles/rogue CAs) while pinning multiple trusted Root CAs used by Render/Cloudflare
- * so normal leaf certificate renewals never disrupt users.
+ * Uses OkHttp's native CertificatePinner (full verified chain including trust anchor) for Socket.IO,
+ * and Android's X509TrustManagerExtensions for HttpURLConnection REST calls.
  */
 object TlsPinningHelper {
 
     /**
-     * Multi-CA Root SPKI SHA-256 pins for Render.com (Cloudflare / Google Trust Services / Let's Encrypt / DigiCert).
-     * Rejects any user-installed MITM proxy CA while remaining resilient to automatic leaf cert renewals.
+     * Multi-CA Root & Intermediate SPKI SHA-256 pins for Render.com (Cloudflare / Google Trust Services / GlobalSign / Let's Encrypt / DigiCert).
      */
     private val renderRootCaPins: Set<String> = setOf(
         // Google Trust Services - WE1 Intermediate + GTS Root R1, R2, R3, R4
@@ -33,6 +33,9 @@ object TlsPinningHelper {
         "sha256/Vfd95BwDeSQo+NUYxVEEIlvkOlwy2SalKK1lPhzOx78=",
         "sha256/QXnt2YHvdHR3tJYmQIr0Paosp6t/nggsEGD4QJZ3Q0g=",
         "sha256/mEflZT5enoR1FuXLgYYGqnVEoZvmf9c2bVBpiOjYQ0c=",
+        // GlobalSign ECC Root CA - R4 & R46 (cross-signs Google Trust Services WE1 on Android)
+        "sha256/CLOmM1/OXvSPjw5UOYbAf9GKOxImEp9hhku9W90fHMk=",
+        "sha256/rn+WLLnmp9v3uDP7GPqbcaiRdd+UnCMrap73yz3yu/w=",
         // Let's Encrypt - ISRG Root X1 & X2
         "sha256/C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M=",
         "sha256/diGVwiVYbubAI3RW4hB9xU8e/CH2GnkuvVFZE8zmgzI=",
@@ -60,7 +63,7 @@ object TlsPinningHelper {
         if (conn is HttpsURLConnection) {
             val pins = resolvePinsForHost(url.host)
             if (!pins.isNullOrEmpty()) {
-                val (ctx, _) = createPinnedSslContext(pins)
+                val (ctx, _) = createPinnedSslContext(url.host, pins)
                 conn.sslSocketFactory = ctx.socketFactory
             }
         }
@@ -68,21 +71,23 @@ object TlsPinningHelper {
     }
 
     /**
-     * Creates a hardened OkHttpClient with SPKI Certificate Pinning for Socket.IO WebSocket connections.
+     * Creates a hardened OkHttpClient using OkHttp's native CertificatePinner (checks full verified chain).
      */
     fun createPinnedOkHttpClient(serverUrl: String): OkHttpClient {
         val builder = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS) // Required for persistent WebSocket
-            .writeTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
 
         runCatching {
             val host = URL(serverUrl).host
             val pins = resolvePinsForHost(host)
             if (!pins.isNullOrEmpty()) {
-                val (ctx, tm) = createPinnedSslContext(pins)
-                builder.sslSocketFactory(ctx.socketFactory, tm)
+                val pinner = CertificatePinner.Builder()
+                    .add(host, *pins.toTypedArray())
+                    .build()
+                builder.certificatePinner(pinner)
             }
         }
         return builder.build()
@@ -95,10 +100,11 @@ object TlsPinningHelper {
         return null
     }
 
-    private fun createPinnedSslContext(allowedPins: Set<String>): Pair<SSLContext, X509TrustManager> {
+    private fun createPinnedSslContext(host: String, allowedPins: Set<String>): Pair<SSLContext, X509TrustManager> {
         val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
         tmf.init(null as KeyStore?)
         val defaultTm = tmf.trustManagers.filterIsInstance<X509TrustManager>().first()
+        val tmExt = X509TrustManagerExtensions(defaultTm)
 
         val pinningTm = object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
@@ -106,9 +112,9 @@ object TlsPinningHelper {
             }
 
             override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
-                defaultTm.checkServerTrusted(chain, authType)
-                val certs = chain ?: throw CertificateException("Empty server certificate chain")
-                val matched = certs.any { cert -> computeSpkiSha256Pin(cert) in allowedPins }
+                val rawChain = chain ?: throw CertificateException("Empty server certificate chain")
+                val verifiedChain = tmExt.checkServerTrusted(rawChain, authType ?: "RSA", host)
+                val matched = verifiedChain.any { cert -> computeSpkiSha256Pin(cert) in allowedPins }
                 if (!matched) {
                     throw CertificateException("TLS Certificate Pinning mismatch — possible MITM proxy detected")
                 }
