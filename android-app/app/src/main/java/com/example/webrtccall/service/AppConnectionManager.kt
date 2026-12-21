@@ -210,25 +210,42 @@ object AppConnectionManager {
     @Volatile
     private var lastPongAtMillis: Long = 0L
 
+    private fun checkLiveSystemInternet(ctx: Context): Boolean {
+        return runCatching {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val active = cm.activeNetwork ?: return@runCatching false
+            val caps = cm.getNetworkCapabilities(active) ?: return@runCatching false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }.getOrDefault(hasSystemInternet)
+    }
+
     private fun startPingMonitor() {
         pingJob?.cancel()
         lastPongAtMillis = System.currentTimeMillis()
         pingJob = scope.launch {
             while (isActive) {
-                if (signalingClient?.isConnected() == true) {
+                val ctx = appContext
+                if (ctx != null) {
+                    hasSystemInternet = checkLiveSystemInternet(ctx)
+                }
+                if (!hasSystemInternet) {
+                    _isConnected.value = false
+                    _serverPingMs.value = null
+                    _internetStatus.value = InternetStatus.NO_INTERNET
+                } else if (signalingClient?.isConnected() == true) {
                     signalingClient?.sendHealthPing()
                     val sincePong = System.currentTimeMillis() - lastPongAtMillis
                     if (sincePong > 9_000L) {
                         _serverPingMs.value = null
-                        _internetStatus.value = if (hasSystemInternet) InternetStatus.CONNECTING else InternetStatus.NO_INTERNET
-                        appContext?.let { ensureConnected(it, forceReconnect = true) }
+                        _internetStatus.value = InternetStatus.CONNECTING
+                        ctx?.let { ensureConnected(it, forceReconnect = true) }
                     } else if (sincePong > 5_000L && _internetStatus.value == InternetStatus.GOOD) {
                         _internetStatus.value = InternetStatus.WEAK
                     }
-                } else if (hasSystemInternet) {
-                    _internetStatus.value = InternetStatus.CONNECTING
                 } else {
-                    _internetStatus.value = InternetStatus.NO_INTERNET
+                    _internetStatus.value = InternetStatus.CONNECTING
+                    ctx?.let { ensureConnected(it, forceReconnect = false) }
                 }
                 delay(3_500L)
             }
@@ -238,12 +255,20 @@ object AppConnectionManager {
     fun onAppForegrounded(context: Context) {
         val ctx = context.applicationContext
         appContext = ctx
+        hasSystemInternet = checkLiveSystemInternet(ctx)
+        if (!hasSystemInternet) {
+            _isConnected.value = false
+            _serverPingMs.value = null
+            _internetStatus.value = InternetStatus.NO_INTERNET
+            return
+        }
         if (signalingClient?.isConnected() == true) {
             signalingClient?.sendPresenceState(true)
             signalingClient?.sendHealthPing()
             signalingClient?.sendRequestPresenceRefresh()
         } else {
-            ensureConnected(ctx)
+            _internetStatus.value = InternetStatus.CONNECTING
+            ensureConnected(ctx, forceReconnect = true)
         }
     }
 

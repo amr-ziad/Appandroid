@@ -249,6 +249,13 @@ fun ChatScreen(
     val haptics = LocalHapticFeedback.current
     val coroutineScope = rememberCoroutineScope()
     var highlightedMsgId by remember { mutableStateOf<String?>(null) }
+    var nowTickMillis by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000L)
+            nowTickMillis = System.currentTimeMillis()
+        }
+    }
     var draft by remember(peerPhone) { mutableStateOf(initialDraft) }
     var showSecurityDialog by remember { mutableStateOf(false) }
     var showProfileDialog by remember { mutableStateOf(false) }
@@ -356,7 +363,7 @@ fun ChatScreen(
                         )
                         val offlineLabel = remember(peerLastSeenMillis, peerPhone) {
                             if (peerLastSeenMillis != 0L) {
-                                CallStorage.formatSmartLastSeen(peerLastSeenMillis)
+                                CallStorage.formatSmartLastSeen(peerLastSeenMillis, nowTickMillis)
                             } else {
                                 peerPhone
                             }
@@ -1761,8 +1768,8 @@ private fun WaslMessageBubble(
 ) {
     val colors = LocalWaslColors.current
     val ctx = LocalContext.current
-    val timeText = remember(message.timestampMillis) {
-        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(message.timestampMillis))
+    val timeText = remember(message.timestampMillis, com.example.webrtccall.ui.TimeFormatHelper.use24Hour) {
+        com.example.webrtccall.ui.TimeFormatHelper.formatClockTime(message.timestampMillis)
     }
     SwipeToReplyContainer(
         onReply = onSwipeReply

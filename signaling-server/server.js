@@ -527,6 +527,17 @@ function logCall(entry) {
   saveStore();
 }
 
+app.get("/", (_req, res) => {
+  res.json({
+    service: "Wasl Blind Signaling Relay",
+    status: "ok",
+    blindRelay: true,
+    zeroLogMode: ZERO_LOG_MODE,
+    sealedSenderSupported: true,
+    healthEndpoint: "/health",
+  });
+});
+
 app.get("/health", (_req, res) => {
   res.json({
     status: "ok",

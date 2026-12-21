@@ -440,5 +440,6 @@ data class CallUiState(
     val lastBackupTimestamp: Long = 0L,
     val isIceRestarting: Boolean = false,
     val hasMoreOlderMessages: Boolean = false,
+    val use24HourFormat: Boolean = false,
     val statusMessage: String? = null
 )

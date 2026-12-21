@@ -67,8 +67,10 @@ class WaslCoreUnitTests {
         assertEquals("آخر ظهور منذ لحظات", CallStorage.formatSmartLastSeen(now - 20_000L, now))
         assertEquals("آخر ظهور منذ دقيقة", CallStorage.formatSmartLastSeen(now - 65_000L, now))
         assertEquals("آخر ظهور منذ 5 دقائق", CallStorage.formatSmartLastSeen(now - 5 * 60_000L, now))
-        assertEquals("آخر ظهور منذ ساعتين", CallStorage.formatSmartLastSeen(now - 2 * 3_600_000L, now))
-        assertEquals("آخر ظهور منذ 3 أيام", CallStorage.formatSmartLastSeen(now - 3 * 86_400_000L, now))
+        val twoHoursAgo = CallStorage.formatSmartLastSeen(now - 2 * 3_600_000L, now)
+        assertTrue(twoHoursAgo.startsWith("آخر ظهور اليوم الساعة ") || twoHoursAgo.startsWith("آخر ظهور أمس الساعة "))
+        val threeDaysAgo = CallStorage.formatSmartLastSeen(now - 3 * 86_400_000L, now)
+        assertTrue(threeDaysAgo.startsWith("آخر ظهور ") && threeDaysAgo.contains("الساعة"))
     }
 
     @Test
@@ -198,5 +200,29 @@ class WaslCoreUnitTests {
         assertFalse(encMeta.contains("مجموعة سرية"))
         val dec = com.example.webrtccall.security.GroupCryptoManager.decryptRoomMetadata(roomKey, encMeta)
         assertEquals("مجموعة سرية" to "وصف خاص لا يراه السيرفر", dec)
+    }
+
+    @Test
+    fun timeFormatHelperSupports12hAnd24hRealistically() {
+        val cal = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 21, 13, 25, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val tsAfternoon = cal.timeInMillis
+        assertEquals("1:25 م", com.example.webrtccall.ui.TimeFormatHelper.formatClockTime(tsAfternoon, is24Hour = false))
+        assertEquals("13:25", com.example.webrtccall.ui.TimeFormatHelper.formatClockTime(tsAfternoon, is24Hour = true))
+
+        val calMorning = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 21, 0, 5, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        assertEquals("12:05 ص", com.example.webrtccall.ui.TimeFormatHelper.formatClockTime(calMorning.timeInMillis, is24Hour = false))
+
+        // Smart Last Seen: same day 3 hours ago shows "اليوم الساعة ..." in 12h
+        val now = tsAfternoon + 3 * 3_600_000L
+        assertEquals(
+            "آخر ظهور اليوم الساعة 1:25 م",
+            com.example.webrtccall.ui.TimeFormatHelper.formatSmartLastSeen(tsAfternoon, now, is24Hour = false)
+        )
     }
 }

@@ -27,7 +27,8 @@ object TlsPinningHelper {
      * Rejects any user-installed MITM proxy CA while remaining resilient to automatic leaf cert renewals.
      */
     private val renderRootCaPins: Set<String> = setOf(
-        // Google Trust Services - GTS Root R1, R2, R3, R4
+        // Google Trust Services - WE1 Intermediate + GTS Root R1, R2, R3, R4
+        "sha256/kIdp6NNEd8wsugYyyIYFsi1ylMCED3hZbSR8ZFsa/A4=",
         "sha256/hxqRlPTu1bMS/0DITB1SSu0vd4u/8l8TjPgfaAp63Gc=",
         "sha256/Vfd95BwDeSQo+NUYxVEEIlvkOlwy2SalKK1lPhzOx78=",
         "sha256/QXnt2YHvdHR3tJYmQIr0Paosp6t/nggsEGD4QJZ3Q0g=",

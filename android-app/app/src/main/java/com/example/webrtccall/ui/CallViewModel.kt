@@ -125,7 +125,8 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             verifiedPeers = storage.getVerifiedPeers(),
             hasVaultPin = storage.hasVaultPin(),
             backupSchedule = storage.getBackupSchedule(),
-            lastBackupTimestamp = storage.getLastBackupTimestamp()
+            lastBackupTimestamp = storage.getLastBackupTimestamp(),
+            use24HourFormat = storage.isUse24HourFormat().also { TimeFormatHelper.use24Hour = it }
         )
     )
     val uiState: StateFlow<CallUiState> = _uiState.asStateFlow()
@@ -2899,6 +2900,11 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
     fun setBackupSchedule(mode: String) {
         storage.setBackupSchedule(mode)
         _uiState.update { it.copy(backupSchedule = mode) }
+    }
+
+    fun setUse24HourFormat(use24h: Boolean) {
+        storage.setUse24HourFormat(use24h)
+        _uiState.update { it.copy(use24HourFormat = use24h) }
     }
 
     fun sendChatMessage(text: String) {

@@ -1016,6 +1016,13 @@ class CallStorage(context: Context) {
         prefs.edit().putLong(KEY_LAST_BACKUP_TS, ts).apply()
     }
 
+    /** Defaults to false (12-hour Arabic format ص/م). */
+    fun isUse24HourFormat(): Boolean = prefs.getBoolean(KEY_USE_24H_FORMAT, false)
+    fun setUse24HourFormat(use24h: Boolean) {
+        prefs.edit().putBoolean(KEY_USE_24H_FORMAT, use24h).apply()
+        com.example.webrtccall.ui.TimeFormatHelper.use24Hour = use24h
+    }
+
     fun loadMessagesPage(peerPhone: String, limit: Int = 50, beforeTimestampMillis: Long = Long.MAX_VALUE): List<DirectMessage> {
         return db.loadMessagesPage(peerPhone, limit, beforeTimestampMillis)
     }
@@ -1098,6 +1105,7 @@ class CallStorage(context: Context) {
         private const val KEY_VAULT_PIN_HASH = "vault_pin_hash_v1"
         private const val KEY_BACKUP_SCHEDULE = "backup_schedule_mode"
         private const val KEY_LAST_BACKUP_TS = "last_backup_timestamp"
+        private const val KEY_USE_24H_FORMAT = "use_24h_time_format"
         private const val MAX_HISTORY_ITEMS = 50
         private const val MAX_MESSAGES = 500
 
@@ -1171,33 +1179,7 @@ class CallStorage(context: Context) {
          * Supports reciprocal privacy sentinel (-1L => "آخر ظهور قريبًا").
          */
         fun formatSmartLastSeen(lastSeenMillis: Long, nowMillis: Long = System.currentTimeMillis()): String {
-            if (lastSeenMillis == -1L) return "آخر ظهور قريبًا"
-            if (lastSeenMillis <= 0L) return "غير متصل • مسجّل في وَصل"
-            val diffSec = ((nowMillis - lastSeenMillis) / 1000L).coerceAtLeast(0L)
-            val diffMin = diffSec / 60L
-            val diffHours = diffMin / 60L
-            val diffDays = diffHours / 24L
-            return when {
-                diffSec < 60L -> "آخر ظهور منذ لحظات"
-                diffMin == 1L -> "آخر ظهور منذ دقيقة"
-                diffMin == 2L -> "آخر ظهور منذ دقيقتين"
-                diffMin in 3L..10L -> "آخر ظهور منذ $diffMin دقائق"
-                diffMin < 60L -> "آخر ظهور منذ $diffMin دقيقة"
-                diffHours == 1L -> "آخر ظهور منذ ساعة"
-                diffHours == 2L -> "آخر ظهور منذ ساعتين"
-                diffHours in 3L..10L -> "آخر ظهور منذ $diffHours ساعات"
-                diffHours < 24L -> "آخر ظهور منذ $diffHours ساعة"
-                diffDays == 1L -> {
-                    val time = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(lastSeenMillis))
-                    "آخر ظهور أمس الساعة $time"
-                }
-                diffDays == 2L -> "آخر ظهور منذ يومين"
-                diffDays in 3L..6L -> "آخر ظهور منذ $diffDays أيام"
-                else -> {
-                    val date = java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.getDefault()).format(java.util.Date(lastSeenMillis))
-                    "آخر ظهور $date"
-                }
-            }
+            return com.example.webrtccall.ui.TimeFormatHelper.formatSmartLastSeen(lastSeenMillis, nowMillis)
         }
 
         fun mergeRooms(

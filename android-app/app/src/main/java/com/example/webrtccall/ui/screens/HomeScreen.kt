@@ -178,6 +178,7 @@ fun HomeScreen(
     onRequestActiveSessions: () -> Unit = {},
     onRevokeSession: (String) -> Unit = {},
     onSetBackupSchedule: (String) -> Unit = {},
+    onToggle24HourFormat: () -> Unit = {},
     onRestoreActiveCall: () -> Unit = {},
     onToggleActiveCallMute: () -> Unit = {},
     onEndActiveCall: () -> Unit = {},
@@ -1281,6 +1282,7 @@ fun HomeScreen(
                         onRequestActiveSessions = onRequestActiveSessions,
                         onRevokeSession = onRevokeSession,
                         onSetBackupSchedule = onSetBackupSchedule,
+                        onToggle24HourFormat = onToggle24HourFormat,
                         onQuickLockApp = {
                             if (state.isAppLockEnabled) {
                                 onLockAppNow()
@@ -2086,8 +2088,8 @@ private fun TelegramChatThreadRow(
     val colors = LocalWaslColors.current
     val haptics = LocalHapticFeedback.current
     var dragAccum by remember { mutableFloatStateOf(0f) }
-    val timeText = remember(thread.lastTimestampMillis) {
-        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(thread.lastTimestampMillis))
+    val timeText = remember(thread.lastTimestampMillis, com.example.webrtccall.ui.TimeFormatHelper.use24Hour) {
+        com.example.webrtccall.ui.TimeFormatHelper.formatThreadTime(thread.lastTimestampMillis)
     }
 
     Row(
@@ -2311,8 +2313,8 @@ private fun CallHistoryCard(
         CallDirection.MISSED -> Triple(Icons.AutoMirrored.Rounded.CallMissed, RejectRed, "فائتة")
         CallDirection.REJECTED -> Triple(Icons.AutoMirrored.Rounded.CallMissed, WaslGold, "مرفوضة")
     }
-    val formattedTime = remember(item.timestampMillis) {
-        SimpleDateFormat("HH:mm • dd/MM", Locale.getDefault()).format(Date(item.timestampMillis))
+    val formattedTime = remember(item.timestampMillis, com.example.webrtccall.ui.TimeFormatHelper.use24Hour) {
+        com.example.webrtccall.ui.TimeFormatHelper.formatDateTime(item.timestampMillis)
     }
     val durationText = if (item.durationSeconds > 0) " • ${formatDuration(item.durationSeconds)}" else ""
 

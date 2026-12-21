@@ -548,6 +548,7 @@ class MainActivity : ComponentActivity() {
                             onRequestActiveSessions = { viewModel.requestActiveSessions() },
                             onRevokeSession = { sid -> viewModel.revokeSession(sid) },
                             onSetBackupSchedule = { mode -> viewModel.setBackupSchedule(mode) },
+                            onToggle24HourFormat = { viewModel.setUse24HourFormat(!state.use24HourFormat) },
                             onRestoreActiveCall = {
                                 viewModel.restoreActiveCall()
                             },

@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Person
@@ -151,6 +152,7 @@ fun TelegramFullSettingsScreen(
     onRequestActiveSessions: () -> Unit = {},
     onRevokeSession: (String) -> Unit = {},
     onSetBackupSchedule: (String) -> Unit = {},
+    onToggle24HourFormat: () -> Unit = {},
     onQuickLockApp: () -> Unit = {},
     onPreviewVoiceUi: () -> Unit,
     onLogout: () -> Unit
@@ -460,6 +462,15 @@ fun TelegramFullSettingsScreen(
             )
             HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
             TelegramSettingsRow(
+                icon = Icons.Rounded.Schedule,
+                iconBg = Color(0xFFF59E0B),
+                title = "نظام عرض الوقت (12 / 24 ساعة)",
+                subtitle = if (state.use24HourFormat) "نظام 24 ساعة (مثال: 13:25)" else "نظام 12 ساعة (مثال: 1:25 م)",
+                trailing = { Switch(checked = state.use24HourFormat, onCheckedChange = { onToggle24HourFormat() }) },
+                onClick = onToggle24HourFormat
+            )
+            HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
+            TelegramSettingsRow(
                 icon = Icons.Rounded.Wifi,
                 iconBg = AcceptGreen,
                 title = "ضبط جودة الفيديو تلقائيًا",
@@ -582,10 +593,9 @@ fun TelegramFullSettingsScreen(
     if (showBackupDialog) {
         var backupPass by remember { mutableStateOf("") }
         var backupErr by remember { mutableStateOf<String?>(null) }
-        val lastBackupLabel = remember(state.lastBackupTimestamp) {
+        val lastBackupLabel = remember(state.lastBackupTimestamp, state.use24HourFormat) {
             if (state.lastBackupTimestamp <= 0L) "لم يتم إنشاء نسخة احتياطية بعد"
-            else "آخر نسخة: " + java.text.SimpleDateFormat("yyyy/MM/dd HH:mm", java.util.Locale.getDefault())
-                .format(java.util.Date(state.lastBackupTimestamp))
+            else "آخر نسخة: " + com.example.webrtccall.ui.TimeFormatHelper.formatDateTime(state.lastBackupTimestamp, is24Hour = state.use24HourFormat)
         }
         WaslBottomSheet(
             title = "النسخ الاحتياطي والاستعادة",
