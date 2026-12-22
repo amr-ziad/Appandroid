@@ -897,12 +897,27 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_VIEW) {
+        if (intent?.action == Intent.ACTION_VIEW || intent?.action == "android.nfc.action.NDEF_DISCOVERED") {
             val data = intent.data
             if (data != null && data.scheme == "wasl" && data.host == "connect") {
                 val token = data.getQueryParameter("t").orEmpty()
                 if (token.isNotBlank()) {
                     viewModel.resolveQrLinkOrToken(token)
+                }
+                return
+            }
+            if (data != null && data.scheme == "wasl-key" && data.host == "exchange") {
+                val card = com.example.webrtccall.service.WaslMeshProtocol.parseOfflineKeyUri(data.toString())
+                if (card != null) {
+                    val norm = CallStorage.normalizePhone(card.phone)
+                    CallStorage(applicationContext).addSavedContact(norm, card.displayName)
+                    com.example.webrtccall.security.DeviceCryptoManager(applicationContext).savePeerPublicKey(norm, card.publicKeyBase64)
+                    android.widget.Toast.makeText(
+                        this,
+                        "تم حفظ ${card.displayName} للتواصل والمكالمات بدون إنترنت ✓",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                    viewModel.openChat(norm, card.displayName)
                 }
                 return
             }

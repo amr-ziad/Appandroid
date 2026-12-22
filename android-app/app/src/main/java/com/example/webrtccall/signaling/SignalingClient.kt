@@ -82,6 +82,8 @@ class SignalingClient(
         fun onActiveSessionsUpdated(sessions: List<com.example.webrtccall.model.ActiveSessionItem>) {}
         fun onSealedMessageReceived(id: String, sealedEnvelope: String, timestamp: Long) {}
         fun onQrTokenResolved(found: Boolean, userId: String?, name: String?, publicKey: String?) {}
+        fun onMeshDownlinkEnvelope(id: String, recipientHash: String, toUserId: String, sealedEnvelope: String, timestamp: Long) {}
+        fun onProximityGraphReceived(authorized: Boolean, reason: String, links: List<com.example.webrtccall.service.WaslMeshProtocol.ProximityLinkItem>) {}
     }
 
     private var socket: Socket? = null
@@ -177,6 +179,48 @@ class SignalingClient(
                             timestamp = obj.optLong("timestamp", System.currentTimeMillis())
                         )
                     }
+                }
+
+                on("mesh-downlink-envelope") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    val env = obj.optString("sealedEnvelope")
+                    val recipientHash = obj.optString("recipientHash")
+                    if (env.isNotBlank() && recipientHash.isNotBlank()) {
+                        listener.onMeshDownlinkEnvelope(
+                            id = obj.optString("id"),
+                            recipientHash = recipientHash,
+                            toUserId = obj.optString("toUserId"),
+                            sealedEnvelope = env,
+                            timestamp = obj.optLong("timestamp", System.currentTimeMillis())
+                        )
+                    }
+                }
+
+                on("mesh-proximity-graph-response") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    val authorized = obj.optBoolean("authorized", false)
+                    val reason = obj.optString("reason", "")
+                    val arr = obj.optJSONArray("links")
+                    val list = mutableListOf<com.example.webrtccall.service.WaslMeshProtocol.ProximityLinkItem>()
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val it = arr.optJSONObject(i) ?: continue
+                            list.add(
+                                com.example.webrtccall.service.WaslMeshProtocol.ProximityLinkItem(
+                                    bridgeUserId = it.optString("bridgeUserId"),
+                                    bridgeName = it.optString("bridgeName"),
+                                    bridgeOnline = it.optBoolean("bridgeOnline", false),
+                                    targetUserId = it.optString("targetUserId"),
+                                    targetName = it.optString("targetName"),
+                                    targetHash = it.optString("targetHash"),
+                                    targetOnline = it.optBoolean("targetOnline", false),
+                                    lastSeenMillis = it.optLong("lastSeenMillis", System.currentTimeMillis()),
+                                    transport = it.optString("transport", "جسر إنترنت")
+                                )
+                            )
+                        }
+                    }
+                    listener.onProximityGraphReceived(authorized, reason, list)
                 }
 
                 on("qr-token-resolved") { args ->
@@ -1304,6 +1348,28 @@ class SignalingClient(
             put("toUserId", toUserId)
             put("sealedEnvelope", sealedEnvelope)
             put("timestamp", timestamp)
+        })
+    }
+
+    fun sendMeshNearbyHashes(hashes: List<String>) {
+        if (hashes.isEmpty()) return
+        socket?.emit("mesh-nearby-hashes", JSONObject().apply {
+            val arr = org.json.JSONArray()
+            hashes.take(60).forEach { arr.put(it) }
+            put("hashes", arr)
+        })
+    }
+
+    fun sendMeshAckReceived(messageId: String) {
+        if (messageId.isBlank()) return
+        socket?.emit("mesh-ack-received", JSONObject().apply {
+            put("messageId", messageId)
+        })
+    }
+
+    fun requestProximityGraph(passProof: String) {
+        socket?.emit("mesh-proximity-graph-request", JSONObject().apply {
+            put("passProof", passProof)
         })
     }
 

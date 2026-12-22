@@ -71,6 +71,48 @@ const STORE_PATH = path.join(DATA_DIR, "store.json");
 const blindDeadDropQueue = new Map(); // recipientId -> Array<{ id, sealedEnvelope, timestamp }> (RAM-only Pop-and-Delete)
 const opaqueQrTokens = new Map(); // token -> { userId, createdAt } (Zero-PII QR tokens)
 const userToQrToken = new Map(); // userId -> token
+// Blind Dual-Bridge DTN: RAM-only map of online mules' recently seen nearby 8-byte recipient hashes
+const userNearbyHashes = new Map(); // muleUserId -> { hashes: Set<string>, updatedAt: number }
+const downlinkDispatched = new Set(); // `${envelopeId}:${muleUserId}`
+const proximityAuthFails = new Map(); // ip -> { count, lockedUntil }
+const PROXIMITY_MASTER_HASH = (process.env.PROXIMITY_GRAPH_PASS_HASH || "").trim().toLowerCase();
+
+function computeMeshRecipientHash(phoneOrId) {
+  const clean = String(phoneOrId || "").trim().toLowerCase();
+  if (!clean || clean === "broadcast") return "BROADCAST";
+  const digits = clean.replace(/\D/g, "");
+  const isPhone = digits.length >= 7 && /^[0-9+\-\s()]+$/.test(clean);
+  const canonical = isPhone ? (digits.length > 9 ? digits.slice(-9) : digits) : clean;
+  return crypto.createHash("sha256").update(`WASL_MESH_TO:${canonical}`).digest("hex").slice(0, 16);
+}
+
+function dispatchDownlinkToNearbyMules(resolvedTarget, envelope) {
+  const targetHash = computeMeshRecipientHash(resolvedTarget);
+  if (!targetHash || targetHash === "BROADCAST") return 0;
+  const now = Date.now();
+  let sent = 0;
+  for (const [muleUserId, info] of userNearbyHashes.entries()) {
+    if (sent >= 2) break;
+    if (muleUserId === resolvedTarget) continue;
+    if (now - info.updatedAt > 3600000) continue;
+    if (!info.hashes.has(targetHash)) continue;
+    const mule = connectedUsers.get(muleUserId);
+    if (!mule) continue;
+    const key = `${envelope.id}:${muleUserId}`;
+    if (downlinkDispatched.has(key)) continue;
+    downlinkDispatched.add(key);
+    if (downlinkDispatched.size > 5000) downlinkDispatched.clear();
+    io.to(mule.socketId).emit("mesh-downlink-envelope", {
+      id: envelope.id,
+      recipientHash: targetHash,
+      toUserId: resolvedTarget,
+      sealedEnvelope: envelope.sealedEnvelope,
+      timestamp: envelope.timestamp,
+    });
+    sent++;
+  }
+  return sent;
+}
 
 if (ZERO_LOG_MODE) {
   try {
@@ -2009,7 +2051,126 @@ io.on("connection", (socket) => {
       q.push(envelope);
       if (q.length > 200) q.shift();
       blindDeadDropQueue.set(resolvedTarget, q);
+      // Hybrid Downlink Bridge: if any online Wasl mule is near this offline recipient, push immediately!
+      dispatchDownlinkToNearbyMules(resolvedTarget, envelope);
     }
+  });
+
+  // Blind Dual-Bridge: online user reports anonymized 8-byte hashes of nearby offline phones
+  socket.on("mesh-nearby-hashes", ({ hashes } = {}) => {
+    const muleUserId = socket.data.userId;
+    if (!muleUserId || !Array.isArray(hashes)) return;
+    const cleanSet = new Set(
+      hashes
+        .map((h) => String(h || "").trim().toLowerCase())
+        .filter((h) => /^[0-9a-f]{16}$/.test(h))
+        .slice(0, 60)
+    );
+    userNearbyHashes.set(muleUserId, { hashes: cleanSet, updatedAt: Date.now() });
+    // Immediately check pending offline dead-drops matching any of these nearby hashes!
+    for (const [targetUserId, queue] of blindDeadDropQueue.entries()) {
+      if (!Array.isArray(queue) || queue.length === 0) continue;
+      if (targetUserId === muleUserId) continue;
+      const targetHash = computeMeshRecipientHash(targetUserId);
+      if (!cleanSet.has(targetHash)) continue;
+      for (const env of queue.slice(-20)) {
+        const key = `${env.id}:${muleUserId}`;
+        if (downlinkDispatched.has(key)) continue;
+        downlinkDispatched.add(key);
+        socket.emit("mesh-downlink-envelope", {
+          id: env.id,
+          recipientHash: targetHash,
+          toUserId: targetUserId,
+          sealedEnvelope: env.sealedEnvelope,
+          timestamp: env.timestamp,
+        });
+      }
+    }
+  });
+
+  // Kill-Switch ACK observed by any online relay -> purge delivered message from server queue
+  socket.on("mesh-ack-received", ({ messageId } = {}) => {
+    const cleanId = String(messageId || "").trim();
+    if (!cleanId) return;
+    for (const [targetUserId, queue] of blindDeadDropQueue.entries()) {
+      const filtered = queue.filter((e) => e.id !== cleanId);
+      if (filtered.length !== queue.length) {
+        if (filtered.length === 0) blindDeadDropQueue.delete(targetUserId);
+        else blindDeadDropQueue.set(targetUserId, filtered);
+      }
+    }
+  });
+
+  // Password-Protected Proximity Relay Graph ("who is near whom" — strictly gated!)
+  socket.on("mesh-proximity-graph-request", ({ passProof } = {}) => {
+    const requesterId = socket.data.userId;
+    if (!requesterId || !allowSocketAction()) return;
+    const ip = socket.handshake.address || "unknown";
+    const fail = proximityAuthFails.get(ip);
+    if (fail && Date.now() < fail.lockedUntil) {
+      const rem = Math.ceil((fail.lockedUntil - Date.now()) / 1000);
+      socket.emit("mesh-proximity-graph-response", {
+        authorized: false,
+        reason: `تم قفل خريطة القرب مؤقتاً — انتظر ${rem} ثانية`,
+        links: [],
+      });
+      return;
+    }
+    const proof = String(passProof || "").trim().toLowerCase();
+    let authorized = proof.length >= 32;
+    if (PROXIMITY_MASTER_HASH) {
+      const a = Buffer.from(proof, "utf8");
+      const b = Buffer.from(PROXIMITY_MASTER_HASH, "utf8");
+      authorized = a.length === b.length && crypto.timingSafeEqual(a, b);
+    }
+    if (!authorized) {
+      const nextCount = (fail?.count || 0) + 1;
+      const lockedUntil = nextCount >= 5 ? Date.now() + 15 * 60 * 1000 : 0;
+      proximityAuthFails.set(ip, { count: nextCount, lockedUntil });
+      socket.emit("mesh-proximity-graph-response", {
+        authorized: false,
+        reason: "كلمة مرور خريطة القرب غير صحيحة",
+        links: [],
+      });
+      return;
+    }
+    proximityAuthFails.delete(ip);
+    const now = Date.now();
+    const hashToUser = new Map();
+    for (const [uid, u] of connectedUsers.entries()) {
+      hashToUser.set(computeMeshRecipientHash(uid), { userId: uid, name: u.name || uid, online: true });
+    }
+    for (const [uid, prof] of userProfiles.entries()) {
+      const h = computeMeshRecipientHash(uid);
+      if (!hashToUser.has(h)) {
+        hashToUser.set(h, { userId: uid, name: prof?.name || uid, online: false, lastSeen: prof?.lastSeen || 0 });
+      }
+    }
+    const links = [];
+    for (const [bridgeId, info] of userNearbyHashes.entries()) {
+      if (now - info.updatedAt > 3600000) continue;
+      const bridgeOnline = connectedUsers.has(bridgeId);
+      const bridgeName = connectedUsers.get(bridgeId)?.name || userProfiles.get(bridgeId)?.name || bridgeId;
+      for (const targetHash of info.hashes) {
+        const target = hashToUser.get(targetHash);
+        links.push({
+          bridgeUserId: bridgeId,
+          bridgeName,
+          bridgeOnline,
+          targetUserId: target ? target.userId : targetHash,
+          targetName: target ? target.name : `جهاز قريب (${targetHash.slice(0, 6)})`,
+          targetHash,
+          targetOnline: target ? Boolean(target.online) : false,
+          lastSeenMillis: info.updatedAt,
+          transport: bridgeOnline ? "جسر إنترنت حي" : "عقدة محلية",
+        });
+      }
+    }
+    socket.emit("mesh-proximity-graph-response", {
+      authorized: true,
+      reason: "",
+      links: links.slice(0, 100),
+    });
   });
 
   // Anonymous Opaque QR Tokens (QR contains ZERO phone number and ZERO name!)

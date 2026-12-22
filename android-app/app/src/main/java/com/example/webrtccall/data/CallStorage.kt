@@ -1156,6 +1156,7 @@ class CallStorage(context: Context) {
 
         fun normalizePhone(raw: String): String {
             val trimmed = raw.trim()
+            if (trimmed.startsWith("bt_") || trimmed.startsWith("offline_")) return trimmed
             val hasPlus = trimmed.startsWith("+")
             val digits = toAsciiDigits(trimmed)
             if (digits.isEmpty()) return ""
@@ -1182,6 +1183,9 @@ class CallStorage(context: Context) {
             val normB = normalizePhone(b)
             if (normA.isBlank() || normB.isBlank()) return false
             if (normA == normB) return true
+            if (normA.startsWith("bt_") || normA.startsWith("offline_") ||
+                normB.startsWith("bt_") || normB.startsWith("offline_")
+            ) return false
             val coreA = phoneCoreKey(normA)
             val coreB = phoneCoreKey(normB)
             return coreA.length >= 7 && coreA == coreB

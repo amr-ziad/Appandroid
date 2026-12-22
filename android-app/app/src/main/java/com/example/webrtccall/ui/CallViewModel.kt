@@ -1060,7 +1060,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             }
             storage.clearMessagesForPeer(peerPhone)
             AppConnectionManager.notifyMessagesChanged()
-            _uiState.update { it.copy(statusMessage = "تم مسح سجل المحادثة وملفاتها المشفّرة") }
+            _uiState.update { it.copy(statusMessage = "تم مسح سجل المحادثة وملفاتها") }
         }
     }
 
@@ -1296,7 +1296,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         } else if (prevOpen != story.userId) {
             openChat(prevOpen, prevName)
         }
-        _uiState.update { it.copy(statusMessage = "تم إرسال ردّك المشفّر إلى ${story.userName}") }
+        _uiState.update { it.copy(statusMessage = "تم إرسال ردّك إلى ${story.userName}") }
     }
 
     fun switchOrAddAccount(phone: String, name: String) {
@@ -1516,17 +1516,20 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             ?: matchedOnline?.name
             ?: CallStorage.findSavedContactName(norm, storage.getSavedContactsMap())
             ?: norm
+        val isLocalRadarPeer = norm.startsWith("bt_") || norm.startsWith("offline_")
         AppConnectionManager.activeChatPeerPhone = norm
-        if (!CallStorage.phonesMatch(norm, _uiState.value.localUserId)) {
+        if (!isLocalRadarPeer && !CallStorage.phonesMatch(norm, _uiState.value.localUserId)) {
             storage.addSavedContact(norm, resolvedName)
             AppConnectionManager.sendSyncContacts(listOf(norm))
         }
         storage.markThreadRead(norm)
         AppConnectionManager.notifyMessagesChanged()
-        AppConnectionManager.sendMessageRead(norm)
+        if (!isLocalRadarPeer) {
+            AppConnectionManager.sendMessageRead(norm)
+        }
         val totalCount = storage.countMessagesForPeer(norm)
         val msgs = storage.loadMessagesPage(norm, limit = 50)
-        val initialSafety = crypto.computeSafetyNumber(norm)
+        val initialSafety = if (isLocalRadarPeer) null else crypto.computeSafetyNumber(norm)
 
         _uiState.update {
             it.copy(
@@ -1539,11 +1542,13 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 isActiveChatE2ee = initialSafety != null
             )
         }
-        AppConnectionManager.fetchAndCachePeerPublicKey(appContext, norm) {
-            val updatedSafety = crypto.computeSafetyNumber(norm)
-            if (updatedSafety != null && _uiState.value.openChatPeerPhone == norm) {
-                _uiState.update {
-                    it.copy(activeChatSafetyNumber = updatedSafety, isActiveChatE2ee = true)
+        if (!isLocalRadarPeer) {
+            AppConnectionManager.fetchAndCachePeerPublicKey(appContext, norm) {
+                val updatedSafety = crypto.computeSafetyNumber(norm)
+                if (updatedSafety != null && _uiState.value.openChatPeerPhone == norm) {
+                    _uiState.update {
+                        it.copy(activeChatSafetyNumber = updatedSafety, isActiveChatE2ee = true)
+                    }
                 }
             }
         }
@@ -1610,6 +1615,12 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             isRead = isSelfChat
         )
         storage.addDirectMessage(message)
+        storage.setChatDraft(peerPhone, "")
+        _uiState.update { st ->
+            if (st.openChatPeerPhone == peerPhone) {
+                st.copy(activeThreadMessages = (st.activeThreadMessages + message).distinctBy { it.id })
+            } else st
+        }
         if (!isSelfChat) {
             AppConnectionManager.sendTyping(peerPhone, false)
             AppConnectionManager.sendEncryptedDirectMessage(
@@ -1845,7 +1856,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val pair = FileMediaHelper.readUriAsWirePayload(appContext, uri)
                 if (pair == null) {
-                    _uiState.update { it.copy(statusMessage = "الفيديو أكبر من الحد المسموح (1.4 MB) للرفع المشفّر السريع") }
+                    _uiState.update { it.copy(statusMessage = "الفيديو أكبر من الحد المسموح (1.4 MB) للرفع السريع") }
                     return@launch
                 }
                 val (wireJson, _) = pair

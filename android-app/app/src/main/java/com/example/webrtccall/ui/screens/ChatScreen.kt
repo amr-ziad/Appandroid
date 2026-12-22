@@ -372,7 +372,7 @@ fun ChatScreen(
                             text = when {
                                 isPeerBlocked -> "محظور"
                                 isPeerTyping -> "يكتب الآن..."
-                                isPeerOnline -> "متصل الآن • E2EE"
+                                isPeerOnline -> "متصل الآن"
                                 else -> offlineLabel
                             },
                             color = when {
@@ -521,9 +521,9 @@ fun ChatScreen(
                         Text(
                             text = when (pinnedMsg.kind) {
                                 MessageKind.VOICE -> "🎤 رسالة صوتية"
-                                MessageKind.IMAGE -> "🖼️ صورة مشفّرة"
-                                MessageKind.VIDEO -> "🎬 فيديو مشفّر"
-                                MessageKind.FILE -> "📎 ملف مشفّر"
+                                MessageKind.IMAGE -> "🖼️ صورة"
+                                MessageKind.VIDEO -> "🎬 فيديو"
+                                MessageKind.FILE -> "📎 ملف"
                                 MessageKind.LOCATION -> "📍 موقع جغرافي"
                                 MessageKind.CONTACT -> "👤 بطاقة جهة اتصال"
                                 MessageKind.TEXT -> pinnedMsg.text
@@ -619,7 +619,7 @@ fun ChatScreen(
                                 )
                             }
                             Text(
-                                "قد يكون انتقل لجهاز جديد أو أعاد تثبيت وَصل. يُنصح بالتحقق من رقم الأمان (Safety Number).",
+                                "قد يكون انتقل لجهاز جديد أو أعاد تثبيت وَصل. يُنصح بالتحقق من رمز الأمان.",
                                 color = colors.textPrimary,
                                 fontSize = 11.sp
                             )
@@ -1007,7 +1007,7 @@ fun ChatScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "كل رسالة نصية وصوتية وصورة مشفّرة بين الجهازين (ECDH P-256 + AES-256-GCM).",
+                        text = "جميع رسائلك ومكالماتك وصورك محمية بالكامل بين جهازيكما ولا يمكن لأي طرف ثالث الاطلاع عليها.",
                         color = colors.textSecondary,
                         fontSize = 12.sp
                     )
@@ -1151,7 +1151,7 @@ fun ChatScreen(
 
                     HorizontalDivider(color = colors.divider)
 
-                    MessageActionItem(Icons.Rounded.Call, "مكالمة صوتية مشفّرة", AcceptGreen) {
+                    MessageActionItem(Icons.Rounded.Call, "مكالمة صوتية", AcceptGreen) {
                         showProfileDialog = false
                         onStartAudioCall()
                     }
@@ -1163,7 +1163,7 @@ fun ChatScreen(
                         onToggleMute()
                         showProfileDialog = false
                     }
-                    MessageActionItem(Icons.Rounded.Shield, "التشفير ورمز الأمان E2EE", WaslGold) {
+                    MessageActionItem(Icons.Rounded.Shield, "التحقق من رمز الأمان", WaslGold) {
                         showProfileDialog = false
                         showSecurityDialog = true
                     }
@@ -1924,7 +1924,7 @@ private fun WaslMessageBubble(
                                 if (bmp != null) {
                                     Image(
                                         bitmap = bmp.asImageBitmap(),
-                                        contentDescription = "صورة مشفّرة",
+                                        contentDescription = "صورة",
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1933,7 +1933,7 @@ private fun WaslMessageBubble(
                                             .clickable { onOpenImageFullScreen(bmp) }
                                     )
                                 } else {
-                                    Text("🖼️ صورة مشفّرة", color = colors.textPrimary, fontSize = 14.sp)
+                                    Text("🖼️ صورة", color = colors.textPrimary, fontSize = 14.sp)
                                 }
                                 if (isUploading) {
                                     Box(

@@ -113,6 +113,12 @@ object AppConnectionManager {
     private val _activeSessions = MutableStateFlow<List<com.example.webrtccall.model.ActiveSessionItem>>(emptyList())
     val activeSessions: StateFlow<List<com.example.webrtccall.model.ActiveSessionItem>> = _activeSessions.asStateFlow()
 
+    private val _serverProximityLinks = MutableStateFlow<List<WaslMeshProtocol.ProximityLinkItem>>(emptyList())
+    val serverProximityLinks: StateFlow<List<WaslMeshProtocol.ProximityLinkItem>> = _serverProximityLinks.asStateFlow()
+
+    private val _proximityGraphError = MutableStateFlow<String?>(null)
+    val proximityGraphError: StateFlow<String?> = _proximityGraphError.asStateFlow()
+
     private val _networkSwitchEvent = MutableStateFlow(0L)
     val networkSwitchEvent: StateFlow<Long> = _networkSwitchEvent.asStateFlow()
 
@@ -171,6 +177,10 @@ object AppConnectionManager {
                     if (!stillOnline) {
                         _internetStatus.value = InternetStatus.NO_INTERNET
                         _serverPingMs.value = null
+                        val st = CallStorage(ctx)
+                        if (st.isLoggedIn()) {
+                            OfflineNearbyMeshManager.maybeAutoWakeWhenOffline(ctx, st.getUserName(), st.getUserId())
+                        }
                     }
                 }
 
@@ -209,6 +219,83 @@ object AppConnectionManager {
 
     @Volatile
     private var lastPongAtMillis: Long = 0L
+
+    private val seenSealedIds = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    fun handleIncomingSealedMessage(
+        ctx: Context,
+        id: String,
+        sealedEnvelope: String,
+        timestamp: Long,
+        fromOfflineMesh: Boolean = false
+    ) {
+        val crypto = getCrypto(ctx)
+        val storage = CallStorage(ctx)
+        val unsealed = com.example.webrtccall.security.SealedSenderEnvelope.unseal(
+            crypto = crypto,
+            sealedPayload = sealedEnvelope,
+            fallbackId = id,
+            fallbackTs = timestamp
+        ) ?: return
+        // Deduplicate so a message delivered via Offline P2P Mesh + later via Server/Bridge never duplicates
+        if (!seenSealedIds.add(unsealed.id)) return
+        if (seenSealedIds.size > 3000) seenSealedIds.clear()
+
+        val normFrom = CallStorage.normalizePhone(unsealed.fromUserId)
+        if (storage.isPhoneBlocked(normFrom)) return
+        val resolvedName = CallStorage.findSavedContactName(normFrom, storage.getSavedContactsMap())
+            ?: unsealed.fromName.ifBlank { normFrom }
+        val storedBody = when (unsealed.kind) {
+            MessageKind.IMAGE, MessageKind.VOICE ->
+                EncryptedMediaStore.saveBase64AsEncryptedFile(ctx, unsealed.id, unsealed.body)
+            MessageKind.FILE, MessageKind.VIDEO ->
+                FileMediaHelper.persistIncomingWirePayload(ctx, unsealed.id, unsealed.body)
+            else -> unsealed.body
+        }
+        val isViewingChat = CallStorage.phonesMatch(activeChatPeerPhone.orEmpty(), normFrom)
+        val dm = DirectMessage(
+            id = unsealed.id,
+            peerPhone = normFrom,
+            peerName = resolvedName,
+            text = storedBody,
+            isFromMe = false,
+            kind = unsealed.kind,
+            replyToId = unsealed.replyToId,
+            replyToPreview = unsealed.replyToPreview,
+            expiresAtMillis = unsealed.expiresAt,
+            durationSec = unsealed.durationSec,
+            timestampMillis = unsealed.timestamp,
+            isDelivered = true,
+            isRead = isViewingChat
+        )
+        storage.addDirectMessage(dm)
+        if (fromOfflineMesh) {
+            OfflineNearbyMeshManager.sendOfflineDeliveryAck(normFrom, unsealed.id)
+        }
+        if (isViewingChat) {
+            storage.markThreadRead(normFrom)
+            if (!fromOfflineMesh) {
+                signalingClient?.sendMessageRead(normFrom, unsealed.id)
+            }
+        } else if (storage.isNotificationsEnabled() && !storage.isPhoneMuted(normFrom) && !unsealed.body.startsWith("[SILENT]")) {
+            val preview = when (unsealed.kind) {
+                MessageKind.VOICE -> "🎤 رسالة صوتية (${unsealed.durationSec} ث)"
+                MessageKind.IMAGE -> "🖼️ صورة"
+                MessageKind.VIDEO -> "🎬 فيديو"
+                MessageKind.FILE -> "📎 ملف"
+                MessageKind.LOCATION -> "📍 موقع جغرافي"
+                MessageKind.CONTACT -> "👤 جهة اتصال"
+                MessageKind.TEXT -> unsealed.body
+            }
+            CallNotificationManager.showChatMessageNotification(
+                context = ctx,
+                peerPhone = normFrom,
+                peerName = resolvedName,
+                messageText = if (fromOfflineMesh) "📡 $preview" else preview
+            )
+        }
+        _messagesVersion.update { it + 1 }
+    }
 
     private fun checkLiveSystemInternet(ctx: Context): Boolean {
         return runCatching {
@@ -279,10 +366,12 @@ object AppConnectionManager {
     }
 
     private fun flushPendingOutgoingQueue(ctx: Context) {
+        val flushedIds = HashSet<String>()
         val db = com.example.webrtccall.data.WaslLocalDatabase.getInstance(ctx)
         val persistedItems = runCatching { db.loadAllOutbox() }.getOrDefault(emptyList())
         persistedItems.forEach { item ->
             db.removeOutbox(item.id)
+            if (!flushedIds.add(item.id)) return@forEach
             sendEncryptedDirectMessage(
                 context = ctx,
                 id = item.id,
@@ -302,6 +391,7 @@ object AppConnectionManager {
             copy
         }
         snapshot.forEach { item ->
+            if (!flushedIds.add(item.id)) return@forEach
             sendEncryptedDirectMessage(
                 context = ctx,
                 id = item.id,
@@ -390,8 +480,35 @@ object AppConnectionManager {
     fun ensureConnected(context: Context, forceReconnect: Boolean = false) {
         val ctx = context.applicationContext
         appContext = ctx
+        OfflineNearbyMeshManager.loadAutoWakeSetting(ctx)
+        OfflineNearbyMeshManager.setDirectSealedMessageListener { pktId, sealedEnv, ts ->
+            handleIncomingSealedMessage(ctx, pktId, sealedEnv, ts, fromOfflineMesh = true)
+        }
+        OfflineNearbyMeshManager.setDirectAckListener { ackMsgId ->
+            CallStorage(ctx).markMessageDelivered(ackMsgId)
+            _messagesVersion.update { it + 1 }
+        }
+        OfflineNearbyMeshManager.setOfflineCallSignalListener { sigJson ->
+            handleIncomingOfflineCallSignal(ctx, sigJson)
+        }
+        OfflineNearbyMeshManager.setNearbyHashesChangedListener { hashes ->
+            if (signalingClient?.isConnected() == true) {
+                signalingClient?.sendMeshNearbyHashes(hashes)
+            }
+        }
+        OfflineNearbyMeshManager.setRelayAckObservedListener { msgId ->
+            if (signalingClient?.isConnected() == true) {
+                signalingClient?.sendMeshAckReceived(msgId)
+            }
+        }
+        OfflineNearbyMeshManager.setOfflineDirectChatListener { msgId, senderId, senderName, kindRaw, body, durationSec, ts ->
+            handleIncomingOfflineDirectChat(ctx, msgId, senderId, senderName, kindRaw, body, durationSec, ts)
+        }
         startNetworkHealthWatcher(ctx)
         val storage = CallStorage(ctx)
+        if (storage.isLoggedIn() && !checkLiveSystemInternet(ctx)) {
+            OfflineNearbyMeshManager.maybeAutoWakeWhenOffline(ctx, storage.getUserName(), storage.getUserId())
+        }
         if (_rooms.value.isEmpty()) {
             val cached = storage.loadRooms()
             if (cached.isNotEmpty()) _rooms.value = cached
@@ -450,6 +567,9 @@ object AppConnectionManager {
                             signalingClient?.sendSyncFavorites(favs)
                         }
                         flushPendingOutgoingQueue(ctx)
+                        OfflineNearbyMeshManager.flushInternetBridgePackets(ctx) { pktId, toPhone, sealedEnv, ts ->
+                            signalingClient?.sendSealedMessage(pktId, toPhone, sealedEnv, ts)
+                        }
                     } else {
                         pingJob?.cancel()
                         _serverPingMs.value = null
@@ -520,6 +640,9 @@ object AppConnectionManager {
                     // Auto-retry queued offline E2EE messages the instant this peer comes online!
                     if (user.isOnline) {
                         flushPendingOutgoingQueue(ctx)
+                        OfflineNearbyMeshManager.flushInternetBridgePackets(ctx) { pktId, toPhone, sealedEnv, ts ->
+                            signalingClient?.sendSealedMessage(pktId, toPhone, sealedEnv, ts)
+                        }
                     }
                 }
 
@@ -857,61 +980,36 @@ object AppConnectionManager {
                 }
 
                 override fun onSealedMessageReceived(id: String, sealedEnvelope: String, timestamp: Long) {
-                    val unsealed = com.example.webrtccall.security.SealedSenderEnvelope.unseal(
-                        crypto = crypto,
-                        sealedPayload = sealedEnvelope,
-                        fallbackId = id,
-                        fallbackTs = timestamp
-                    ) ?: return
-                    val normFrom = CallStorage.normalizePhone(unsealed.fromUserId)
-                    if (storage.isPhoneBlocked(normFrom)) return
-                    val resolvedName = CallStorage.findSavedContactName(normFrom, storage.getSavedContactsMap())
-                        ?: unsealed.fromName.ifBlank { normFrom }
-                    val storedBody = when (unsealed.kind) {
-                        MessageKind.IMAGE, MessageKind.VOICE ->
-                            EncryptedMediaStore.saveBase64AsEncryptedFile(ctx, unsealed.id, unsealed.body)
-                        MessageKind.FILE, MessageKind.VIDEO ->
-                            FileMediaHelper.persistIncomingWirePayload(ctx, unsealed.id, unsealed.body)
-                        else -> unsealed.body
-                    }
-                    val isViewingChat = CallStorage.phonesMatch(activeChatPeerPhone.orEmpty(), normFrom)
-                    val dm = DirectMessage(
-                        id = unsealed.id,
-                        peerPhone = normFrom,
-                        peerName = resolvedName,
-                        text = storedBody,
-                        isFromMe = false,
-                        kind = unsealed.kind,
-                        replyToId = unsealed.replyToId,
-                        replyToPreview = unsealed.replyToPreview,
-                        expiresAtMillis = unsealed.expiresAt,
-                        durationSec = unsealed.durationSec,
-                        timestampMillis = unsealed.timestamp,
-                        isDelivered = true,
-                        isRead = isViewingChat
+                    handleIncomingSealedMessage(ctx, id, sealedEnvelope, timestamp, fromOfflineMesh = false)
+                }
+
+                override fun onMeshDownlinkEnvelope(
+                    id: String,
+                    recipientHash: String,
+                    toUserId: String,
+                    sealedEnvelope: String,
+                    timestamp: Long
+                ) {
+                    OfflineNearbyMeshManager.injectDownlinkFromServer(
+                        packetId = id,
+                        recipientHash = recipientHash,
+                        targetPhone = toUserId,
+                        sealedEnvelope = sealedEnvelope,
+                        timestampMillis = timestamp
                     )
-                    storage.addDirectMessage(dm)
-                    if (isViewingChat) {
-                        storage.markThreadRead(normFrom)
-                        signalingClient?.sendMessageRead(normFrom, unsealed.id)
-                    } else if (storage.isNotificationsEnabled() && !storage.isPhoneMuted(normFrom) && !unsealed.body.startsWith("[SILENT]")) {
-                        val preview = when (unsealed.kind) {
-                            MessageKind.VOICE -> "🎤 رسالة صوتية (${unsealed.durationSec} ث)"
-                            MessageKind.IMAGE -> "🖼️ صورة"
-                            MessageKind.VIDEO -> "🎬 فيديو"
-                            MessageKind.FILE -> "📎 ملف"
-                            MessageKind.LOCATION -> "📍 موقع جغرافي"
-                            MessageKind.CONTACT -> "👤 جهة اتصال"
-                            MessageKind.TEXT -> unsealed.body
-                        }
-                        CallNotificationManager.showChatMessageNotification(
-                            context = ctx,
-                            peerPhone = normFrom,
-                            peerName = resolvedName,
-                            messageText = preview
-                        )
+                }
+
+                override fun onProximityGraphReceived(
+                    authorized: Boolean,
+                    reason: String,
+                    links: List<WaslMeshProtocol.ProximityLinkItem>
+                ) {
+                    if (authorized) {
+                        _proximityGraphError.value = null
+                        _serverProximityLinks.value = links
+                    } else {
+                        _proximityGraphError.value = reason.ifBlank { "غير مصرّح بالوصول لخريطة القرب" }
                     }
-                    _messagesVersion.update { it + 1 }
                 }
             }
         )
@@ -927,6 +1025,70 @@ object AppConnectionManager {
             recoveryKeyHash = crypto.getRecoveryKeyHash(),
             signChallenge = { nonce -> crypto.signAuthChallenge(nonce) }
         )
+    }
+
+    private fun handleIncomingOfflineDirectChat(
+        ctx: Context,
+        msgId: String,
+        senderId: String,
+        senderName: String,
+        kindRaw: String,
+        body: String,
+        durationSec: Int,
+        timestamp: Long
+    ) {
+        if (!seenSealedIds.add(msgId)) return
+        if (seenSealedIds.size > 3000) seenSealedIds.clear()
+        val storage = CallStorage(ctx)
+        val normFrom = if (senderId.startsWith("bt_") || senderId.startsWith("offline_")) senderId
+        else CallStorage.normalizePhone(senderId).ifBlank { senderId }
+        if (storage.isPhoneBlocked(normFrom)) return
+        val resolvedName = CallStorage.findSavedContactName(normFrom, storage.getSavedContactsMap())
+            ?: senderName.ifBlank { normFrom }
+        val kind = MessageKind.fromRaw(kindRaw)
+        val storedBody = when (kind) {
+            MessageKind.IMAGE, MessageKind.VOICE ->
+                EncryptedMediaStore.saveBase64AsEncryptedFile(ctx, msgId, body)
+            MessageKind.FILE, MessageKind.VIDEO ->
+                FileMediaHelper.persistIncomingWirePayload(ctx, msgId, body)
+            else -> body
+        }
+        val isViewingChat = CallStorage.phonesMatch(activeChatPeerPhone.orEmpty(), normFrom) ||
+            activeChatPeerPhone == normFrom
+        val dm = DirectMessage(
+            id = msgId,
+            peerPhone = normFrom,
+            peerName = resolvedName,
+            text = storedBody,
+            isFromMe = false,
+            kind = kind,
+            durationSec = durationSec,
+            timestampMillis = timestamp,
+            isDelivered = true,
+            isRead = isViewingChat
+        )
+        storage.addDirectMessage(dm)
+        OfflineNearbyMeshManager.sendOfflineDeliveryAck(normFrom, msgId)
+        if (isViewingChat) {
+            storage.markThreadRead(normFrom)
+        } else if (storage.isNotificationsEnabled() && !storage.isPhoneMuted(normFrom)) {
+            val preview = when (kind) {
+                MessageKind.VOICE -> "🎤 رسالة صوتية (${durationSec} ث)"
+                MessageKind.IMAGE -> "🖼️ صورة"
+                MessageKind.VIDEO -> "🎬 فيديو"
+                MessageKind.FILE -> "📎 ملف"
+                MessageKind.LOCATION -> "📍 موقع جغرافي"
+                MessageKind.CONTACT -> "👤 جهة اتصال"
+                MessageKind.TEXT -> body
+            }
+            CallNotificationManager.showChatMessageNotification(
+                context = ctx,
+                peerPhone = normFrom,
+                peerName = resolvedName,
+                messageText = "📡 $preview"
+            )
+        }
+        _messagesVersion.update { it + 1 }
     }
 
     fun fetchAndCachePeerPublicKey(context: Context, peerPhone: String, onReady: (String?) -> Unit = {}) {
@@ -979,6 +1141,27 @@ object AppConnectionManager {
         expiresAt: Long? = null,
         durationSec: Int = 0
     ) {
+        // Direct Offline Radar peer chat (bt_... / offline_...): ALWAYS route directly over local Mesh
+        // (Wi-Fi / Wi-Fi Direct / Classic Bluetooth RFCOMM / BLE) even if THIS phone has internet!
+        if (toUserId.startsWith("bt_") || toUserId.startsWith("offline_")) {
+            val myStorage = CallStorage(context)
+            val myId = currentPhone.ifBlank { myStorage.getUserId() }
+            val myName = myStorage.getUserName().ifBlank { myId }
+            if (!OfflineNearbyMeshManager.isActive.value) {
+                OfflineNearbyMeshManager.start(context, myName, myId)
+            }
+            OfflineNearbyMeshManager.sendOfflineDirectChatMessage(
+                msgId = id,
+                targetPeerId = toUserId,
+                senderId = myId,
+                senderName = myName,
+                kindRaw = kind.raw,
+                body = plainText,
+                durationSec = durationSec,
+                timestampMillis = timestamp
+            )
+            return
+        }
         val normTo = CallStorage.normalizePhone(toUserId)
         if (signalingClient?.isConnected() != true) {
             runCatching {
@@ -999,6 +1182,54 @@ object AppConnectionManager {
                 PendingOutgoingMessage(id, normTo, plainText, timestamp, kind, replyToId, replyToPreview, expiresAt, durationSec)
             )
             PendingOutboxJobService.schedule(context)
+            // Unified Seamless Offline Delivery across the ENTIRE app:
+            // Automatically wakes Offline Mesh if not already active, then sends via Sealed Sender
+            // (Direct P2P + Internet Bridge) OR OFFLINE_DM (strangers / Galaxy J6 / first-time offline)!
+            if (kind in setOf(MessageKind.TEXT, MessageKind.VOICE, MessageKind.IMAGE, MessageKind.LOCATION, MessageKind.CONTACT)) {
+                val crypto = getCrypto(context)
+                val myStorage = CallStorage(context)
+                val myId = currentPhone.ifBlank { myStorage.getUserId() }
+                val myName = myStorage.getUserName().ifBlank { myId }
+                if (!OfflineNearbyMeshManager.isActive.value) {
+                    OfflineNearbyMeshManager.start(context, myName, myId)
+                }
+                val isLocalOnlyId = toUserId.startsWith("bt_") || toUserId.startsWith("offline_")
+                val targetKey = if (isLocalOnlyId) toUserId else normTo
+                val peerPub = if (isLocalOnlyId) null else crypto.getPeerPublicKey(normTo)
+                var sentSealed = false
+                if (!peerPub.isNullOrBlank()) {
+                    val sealed = com.example.webrtccall.security.SealedSenderEnvelope.seal(
+                        crypto = crypto,
+                        peerPublicKeyBase64 = peerPub,
+                        id = id,
+                        fromUserId = myId,
+                        fromName = myName,
+                        kind = kind,
+                        body = plainText,
+                        replyToId = replyToId,
+                        replyToPreview = replyToPreview,
+                        durationSec = durationSec,
+                        expiresAt = expiresAt,
+                        timestamp = timestamp
+                    )
+                    if (sealed != null && sealed.length <= 512_000) {
+                        OfflineNearbyMeshManager.queueInternetBridgePacket(normTo, sealed, packetIdOverride = id)
+                        sentSealed = true
+                    }
+                }
+                if (!sentSealed && plainText.length <= 450_000) {
+                    OfflineNearbyMeshManager.sendOfflineDirectChatMessage(
+                        msgId = id,
+                        targetPeerId = targetKey,
+                        senderId = myId,
+                        senderName = myName,
+                        kindRaw = kind.raw,
+                        body = plainText,
+                        durationSec = durationSec,
+                        timestampMillis = timestamp
+                    )
+                }
+            }
             return
         }
         val crypto = getCrypto(context)
@@ -1349,40 +1580,185 @@ object AppConnectionManager {
         signalingClient?.sendVotePoll(roomId, messageId, optionIndex)
     }
 
+    private fun handleIncomingOfflineCallSignal(ctx: Context, signalJson: String) {
+        val obj = runCatching { JSONObject(signalJson) }.getOrNull() ?: return
+        val type = obj.optString("type")
+        val storage = CallStorage(ctx)
+        when (type) {
+            "CALL_INVITE" -> {
+                val callId = obj.optString("callId")
+                val callerId = obj.optString("callerId")
+                val callerName = obj.optString("callerName", callerId)
+                val callType = if (obj.optString("callType") == "VIDEO") CallType.VIDEO else CallType.AUDIO
+                if (callId.isBlank() || callerId.isBlank() || storage.isPhoneBlocked(callerId)) return
+                val resolved = CallStorage.findSavedContactName(callerId, storage.getSavedContactsMap()) ?: callerName
+                val info = IncomingCallInfo(callId, callerId, resolved, callType)
+                CallNotificationManager.showIncomingCallNotification(ctx, callId, callerId, resolved, callType)
+                callDelegate?.onIncomingCall(info)
+            }
+            "CALL_ACCEPT" -> {
+                callDelegate?.onCallAccepted(obj.optString("callId"), obj.optString("calleeId"))
+            }
+            "CALL_REJECT" -> {
+                callDelegate?.onCallRejected(obj.optString("callId"), "تم رفض المكالمة المحلية")
+            }
+            "CALL_END" -> {
+                CallNotificationManager.cancelIncomingNotification(ctx)
+                callDelegate?.onCallEnded(obj.optString("callId"))
+            }
+            "OFFER" -> {
+                val from = obj.optString("from")
+                val sdpStr = obj.optString("sdp")
+                if (from.isNotBlank() && sdpStr.isNotBlank()) {
+                    callDelegate?.onOfferReceived(from, SessionDescription(SessionDescription.Type.OFFER, sdpStr))
+                }
+            }
+            "ANSWER" -> {
+                val from = obj.optString("from")
+                val sdpStr = obj.optString("sdp")
+                if (from.isNotBlank() && sdpStr.isNotBlank()) {
+                    callDelegate?.onAnswerReceived(from, SessionDescription(SessionDescription.Type.ANSWER, sdpStr))
+                }
+            }
+            "ICE" -> {
+                val from = obj.optString("from")
+                val sdpMid = obj.optString("sdpMid")
+                val sdpMLineIndex = obj.optInt("sdpMLineIndex", 0)
+                val cand = obj.optString("candidate")
+                if (from.isNotBlank() && cand.isNotBlank()) {
+                    callDelegate?.onIceCandidateReceived(from, IceCandidate(sdpMid, sdpMLineIndex, cand))
+                }
+            }
+            "MEDIA_STATE" -> {
+                callDelegate?.onRemoteMediaStateChanged(obj.optBoolean("muted", false), obj.optBoolean("cam", true))
+            }
+            "UPGRADE_VIDEO" -> {
+                callDelegate?.onUpgradeToVideoReceived(obj.optString("from"), obj.optString("callId"))
+            }
+        }
+    }
+
     fun sendCallRequest(callId: String, callerId: String, callerName: String, calleeId: String, callType: CallType) {
-        signalingClient?.sendCallRequest(callId, callerId, callerName, calleeId, callType)
+        if (signalingClient?.isConnected() == true) {
+            signalingClient?.sendCallRequest(callId, callerId, callerName, calleeId, callType)
+        } else if (OfflineNearbyMeshManager.isActive.value) {
+            val json = JSONObject().apply {
+                put("type", "CALL_INVITE")
+                put("callId", callId)
+                put("callerId", callerId)
+                put("callerName", callerName)
+                put("callType", if (callType == CallType.VIDEO) "VIDEO" else "AUDIO")
+            }.toString()
+            OfflineNearbyMeshManager.sendOfflineCallSignal(calleeId, json)
+        }
     }
 
     fun sendAcceptCall(callId: String, callerId: String, calleeId: String) {
-        signalingClient?.sendAcceptCall(callId, callerId, calleeId)
+        if (signalingClient?.isConnected() == true) {
+            signalingClient?.sendAcceptCall(callId, callerId, calleeId)
+        } else if (OfflineNearbyMeshManager.isActive.value) {
+            val json = JSONObject().apply {
+                put("type", "CALL_ACCEPT")
+                put("callId", callId)
+                put("calleeId", calleeId)
+            }.toString()
+            OfflineNearbyMeshManager.sendOfflineCallSignal(callerId, json)
+        }
     }
 
     fun sendRejectCall(callId: String, callerId: String, calleeId: String) {
-        signalingClient?.sendRejectCall(callId, callerId, calleeId)
+        if (signalingClient?.isConnected() == true) {
+            signalingClient?.sendRejectCall(callId, callerId, calleeId)
+        } else if (OfflineNearbyMeshManager.isActive.value) {
+            val json = JSONObject().apply {
+                put("type", "CALL_REJECT")
+                put("callId", callId)
+                put("calleeId", calleeId)
+            }.toString()
+            OfflineNearbyMeshManager.sendOfflineCallSignal(callerId, json)
+        }
     }
 
     fun sendEndCall(callId: String, targetUserId: String) {
-        signalingClient?.sendEndCall(callId, targetUserId)
+        if (signalingClient?.isConnected() == true) {
+            signalingClient?.sendEndCall(callId, targetUserId)
+        } else if (OfflineNearbyMeshManager.isActive.value) {
+            val json = JSONObject().apply {
+                put("type", "CALL_END")
+                put("callId", callId)
+            }.toString()
+            OfflineNearbyMeshManager.sendOfflineCallSignal(targetUserId, json)
+        }
     }
 
     fun sendOffer(targetUserId: String, callId: String, sdp: SessionDescription, renegotiate: Boolean = false) {
-        signalingClient?.sendOffer(targetUserId, callId, sdp, renegotiate)
+        if (signalingClient?.isConnected() == true) {
+            signalingClient?.sendOffer(targetUserId, callId, sdp, renegotiate)
+        } else if (OfflineNearbyMeshManager.isActive.value) {
+            val json = JSONObject().apply {
+                put("type", "OFFER")
+                put("callId", callId)
+                put("from", currentPhone)
+                put("sdp", sdp.description)
+            }.toString()
+            OfflineNearbyMeshManager.sendOfflineCallSignal(targetUserId, json)
+        }
     }
 
     fun sendAnswer(targetUserId: String, callId: String, sdp: SessionDescription) {
-        signalingClient?.sendAnswer(targetUserId, callId, sdp)
+        if (signalingClient?.isConnected() == true) {
+            signalingClient?.sendAnswer(targetUserId, callId, sdp)
+        } else if (OfflineNearbyMeshManager.isActive.value) {
+            val json = JSONObject().apply {
+                put("type", "ANSWER")
+                put("callId", callId)
+                put("from", currentPhone)
+                put("sdp", sdp.description)
+            }.toString()
+            OfflineNearbyMeshManager.sendOfflineCallSignal(targetUserId, json)
+        }
     }
 
     fun sendIceCandidate(targetUserId: String, callId: String, candidate: IceCandidate) {
-        signalingClient?.sendIceCandidate(targetUserId, callId, candidate)
+        if (signalingClient?.isConnected() == true) {
+            signalingClient?.sendIceCandidate(targetUserId, callId, candidate)
+        } else if (OfflineNearbyMeshManager.isActive.value) {
+            val json = JSONObject().apply {
+                put("type", "ICE")
+                put("callId", callId)
+                put("from", currentPhone)
+                put("sdpMid", candidate.sdpMid)
+                put("sdpMLineIndex", candidate.sdpMLineIndex)
+                put("candidate", candidate.sdp)
+            }.toString()
+            OfflineNearbyMeshManager.sendOfflineCallSignal(targetUserId, json)
+        }
     }
 
     fun sendMediaState(targetUserId: String, isMuted: Boolean, isCameraOn: Boolean) {
-        signalingClient?.sendMediaState(targetUserId, isMuted, isCameraOn)
+        if (signalingClient?.isConnected() == true) {
+            signalingClient?.sendMediaState(targetUserId, isMuted, isCameraOn)
+        } else if (OfflineNearbyMeshManager.isActive.value) {
+            val json = JSONObject().apply {
+                put("type", "MEDIA_STATE")
+                put("muted", isMuted)
+                put("cam", isCameraOn)
+            }.toString()
+            OfflineNearbyMeshManager.sendOfflineCallSignal(targetUserId, json)
+        }
     }
 
     fun sendUpgradeToVideo(targetUserId: String, callId: String) {
-        signalingClient?.sendUpgradeToVideo(targetUserId, callId)
+        if (signalingClient?.isConnected() == true) {
+            signalingClient?.sendUpgradeToVideo(targetUserId, callId)
+        } else if (OfflineNearbyMeshManager.isActive.value) {
+            val json = JSONObject().apply {
+                put("type", "UPGRADE_VIDEO")
+                put("callId", callId)
+                put("from", currentPhone)
+            }.toString()
+            OfflineNearbyMeshManager.sendOfflineCallSignal(targetUserId, json)
+        }
     }
 
     fun sendFcmTokenUpdate(userId: String, fcmToken: String) {
@@ -1415,6 +1791,14 @@ object AppConnectionManager {
 
     fun resolveOpaqueQrToken(token: String) {
         signalingClient?.sendResolveQrToken(token)
+    }
+
+    fun requestProximityGraph(passProof: String) {
+        val recent = OfflineNearbyMeshManager.getRecentNearbyHashes()
+        if (recent.isNotEmpty()) {
+            signalingClient?.sendMeshNearbyHashes(recent)
+        }
+        signalingClient?.requestProximityGraph(passProof)
     }
 
     fun notifyMessagesChanged() {

@@ -70,6 +70,7 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -141,6 +142,7 @@ import com.example.webrtccall.model.SearchCategory
 import com.example.webrtccall.model.StoryItem
 import com.example.webrtccall.ui.components.ConnectivityStatusBanner
 import com.example.webrtccall.ui.components.GlobalMiniAudioPlayerBar
+import com.example.webrtccall.ui.components.OfflineRadarMeshSheet
 import com.example.webrtccall.ui.components.SkeletonChatRow
 import com.example.webrtccall.ui.components.TelegramFullScreenStoryViewer
 import com.example.webrtccall.ui.components.WaslAlertSheet
@@ -277,6 +279,7 @@ fun HomeScreen(
     var showStarredDialog by remember { mutableStateOf(false) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var showQuickLockSetupDialog by remember { mutableStateOf(false) }
+    var showOfflineRadarSheet by remember { mutableStateOf(false) }
     var quickLockPinDraft by remember { mutableStateOf("") }
     var callFilterMissedOnly by remember { mutableStateOf(false) }
     var lastSwipedArchivedPhone by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -376,7 +379,7 @@ fun HomeScreen(
                                 Spacer(Modifier.width(6.dp))
                                 Icon(
                                     imageVector = Icons.Rounded.Shield,
-                                    contentDescription = "مشفّر",
+                                    contentDescription = "اتصال آمن",
                                     tint = WaslGold,
                                     modifier = Modifier.size(16.dp)
                                 )
@@ -448,9 +451,33 @@ fun HomeScreen(
                                 }
                             }
 
+                            IconButton(
+                                onClick = { showOfflineRadarSheet = true },
+                                modifier = Modifier.size(38.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Wifi,
+                                    contentDescription = "الرادار المحلي بدون إنترنت",
+                                    tint = AcceptGreen,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+
     var showVaultPinSheet by remember { mutableStateOf(false) }
     var vaultPinDraft by remember { mutableStateOf("") }
     var vaultPinError by remember { mutableStateOf<String?>(null) }
+
+    if (showOfflineRadarSheet) {
+        OfflineRadarMeshSheet(
+            localUserName = state.localUserName,
+            localUserId = state.localUserId,
+            onDismiss = { showOfflineRadarSheet = false },
+            onOpenOfflinePeerChat = { peerId, peerName ->
+                showOfflineRadarSheet = false
+                onOpenChat(peerId, peerName)
+            }
+        )
+    }
 
     if (showVaultPinSheet) {
         WaslBottomSheet(
@@ -563,6 +590,36 @@ fun HomeScreen(
                 }
             }
             ConnectivityStatusBanner(status = state.internetStatus, pingMs = state.serverPingMs)
+            if (state.internetStatus == InternetStatus.NO_INTERNET) {
+                Surface(
+                    color = Color(0xFF065F46),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showOfflineRadarSheet = true }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "انقطع الإنترنت — اضغط للتواصل المحلي عبر الرادار واللاسلكي",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "فتح الرادار",
+                            color = WaslGold,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
             GlobalMiniAudioPlayerBar()
             val hasMinimizedCall = state.isCallMinimized &&
                 state.phase != CallPhase.IDLE && state.phase != CallPhase.ENDED
@@ -898,7 +955,7 @@ fun HomeScreen(
                                         Spacer(Modifier.width(12.dp))
                                         Column {
                                             Text("الرسائل المحفوظة", color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                                            Text("مساحة مشفّرة خاصة بملاحظاتك وملفاتك", color = colors.textSecondary, fontSize = 12.sp)
+                                            Text("مساحة خاصة بملاحظاتك وملفاتك", color = colors.textSecondary, fontSize = 12.sp)
                                         }
                                     }
                                     HorizontalDivider(color = colors.divider, thickness = 0.8.dp)
@@ -1008,7 +1065,7 @@ fun HomeScreen(
                             EmptyStateBox(
                                 icon = Icons.Rounded.Call,
                                 title = if (callFilterMissedOnly) "لا توجد مكالمات فائتة" else "سجل المكالمات فارغ",
-                                subtitle = "ستظهر هنا جميع مكالماتك الصوتية والفيديو المشفّرة (DTLS-SRTP) الصادرة والواردة والفائتة.",
+                                subtitle = "ستظهر هنا جميع مكالماتك الصوتية والفيديو الصادرة والواردة والفائتة.",
                                 actionLabel = "تصفح المتصلين",
                                 onAction = { onSelectTab(AppTab.CONTACTS) }
                             )
@@ -1699,7 +1756,7 @@ fun HomeScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Text(
-                        text = "مطابقة ذكية وآمنة (SHA-256): يتخطى وَصل اختلاف المقدمة (+970 / +972 / 05...) أو يبحث بالـ @username دون كشف أرقامك.",
+                        text = "مطابقة ذكية وآمنة: يتخطى وَصل اختلاف المقدمة (+970 / +972 / 05...) أو يبحث بالـ @username دون كشف أرقامك.",
                         color = colors.textSecondary,
                         fontSize = 11.sp
                     )
@@ -1932,7 +1989,7 @@ private fun TelegramPhoneLoginScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "تواصل خاص ومكالمات مشفّرة من جهاز لجهاز (E2EE)",
+                    text = "تواصل خاص ومكالمات آمنة من جهاز لجهاز",
                     color = TextSecondary,
                     fontSize = 13.sp
                 )

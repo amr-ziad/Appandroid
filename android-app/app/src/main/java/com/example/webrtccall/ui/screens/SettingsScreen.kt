@@ -432,7 +432,7 @@ fun TelegramFullSettingsScreen(
                 icon = Icons.Rounded.Key,
                 iconBg = WaslGold,
                 title = "قفل رمز المرور (PIN + البصمة)",
-                subtitle = if (state.isAppLockEnabled) "مفعّل (PBKDF2 100k + فتح بالبصمة/الوجه)" else "غير مفعّل",
+                subtitle = if (state.isAppLockEnabled) "مفعّل • مع الفتح بالبصمة/الوجه" else "غير مفعّل",
                 onClick = {
                     if (state.isAppLockEnabled) onSetAppPin(null)
                     else {
@@ -979,158 +979,13 @@ fun TelegramFullSettingsScreen(
         }
     }
 
-    // --- Offline Nearby Mesh (Zero-Internet Wi-Fi / Hotspot Direct Encrypted Chat) ---
+    // --- Multi-Hop Offline Radar Hub (Radar + Walkie-Talkie + QR Room + Images + Wi-Fi Direct + LoRa) ---
     if (showNearbyMeshSheet) {
-        val ctx = LocalContext.current
-        val meshActive by com.example.webrtccall.service.OfflineNearbyMeshManager.isActive.collectAsState()
-        val meshPeers by com.example.webrtccall.service.OfflineNearbyMeshManager.nearbyPeers.collectAsState()
-        val meshMessages by com.example.webrtccall.service.OfflineNearbyMeshManager.nearbyMessages.collectAsState()
-        var selectedPeer by remember { mutableStateOf<com.example.webrtccall.service.NearbyPeer?>(null) }
-        var meshDraft by remember { mutableStateOf("") }
-        var meshPass by remember { mutableStateOf("") }
-
-        WaslBottomSheet(
-            title = "التواصل المحلي بدون إنترنت",
-            subtitle = if (meshActive) "نشط الآن • الأجهزة القريبة: ${meshPeers.size}" else "يعمل عبر Wi-Fi أو نقطة الاتصال (Hotspot) بدون إنترنت",
+        com.example.webrtccall.ui.components.OfflineRadarMeshSheet(
+            localUserName = state.localUserName,
+            localUserId = state.localUserId,
             onDismiss = { showNearbyMeshSheet = false }
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = {
-                            if (meshActive) {
-                                com.example.webrtccall.service.OfflineNearbyMeshManager.stop()
-                                selectedPeer = null
-                            } else {
-                                if (meshPass.isNotBlank()) {
-                                    com.example.webrtccall.service.OfflineNearbyMeshManager.setMeshPassphrase(meshPass)
-                                }
-                                com.example.webrtccall.service.OfflineNearbyMeshManager.start(
-                                    ctx,
-                                    state.localUserName.ifBlank { "مستخدم وَصل" }
-                                )
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth().height(44.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (meshActive) RejectRed else AcceptGreen
-                        )
-                    ) {
-                        Text(
-                            text = if (meshActive) "إيقاف البحث المحلي" else "تشغيل الوضع المحلي بدون إنترنت",
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-
-                if (!meshActive) {
-                    OutlinedTextField(
-                        value = meshPass,
-                        onValueChange = { meshPass = it },
-                        label = { Text("كلمة سر مشتركة للغرفة المحلية (اختياري)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Text(
-                        text = "لتجربة التواصل بدون إنترنت: وصّل الهاتفين بنفس شبكة Wi-Fi أو شغّل Hotspot من أحدهما، ثم اضغط تشغيل الوضع المحلي في كلا الهاتفين.",
-                        color = colors.textSecondary,
-                        fontSize = 12.sp
-                    )
-                } else {
-                    if (meshPeers.isEmpty()) {
-                        Text(
-                            text = "جارٍ البحث عن أجهزة وَصل القريبة على الشبكة المحلية...",
-                            color = colors.textSecondary,
-                            fontSize = 12.sp
-                        )
-                    } else {
-                        Text("الأجهزة المكتشفة قريبًا:", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        meshPeers.forEach { peer ->
-                            val isSel = selectedPeer?.nodeId == peer.nodeId
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isSel) colors.primary.copy(alpha = 0.22f) else colors.bg,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable { selectedPeer = peer }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Column {
-                                        Text(peer.displayName, color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                        Text(peer.ipAddress, color = colors.textSecondary, fontSize = 11.sp)
-                                    }
-                                    Text(
-                                        if (isSel) "محدد ✓" else "اختر للمراسلة",
-                                        color = colors.accent,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (meshMessages.isNotEmpty()) {
-                        HorizontalDivider(color = colors.divider)
-                        meshMessages.takeLast(8).forEach { m ->
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (m.isFromMe) colors.primary.copy(alpha = 0.2f) else colors.bg,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.padding(8.dp)) {
-                                    Text(
-                                        text = if (m.isFromMe) "أنت" else m.senderName,
-                                        color = colors.accent,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Text(m.text, color = colors.textPrimary, fontSize = 13.sp)
-                                }
-                            }
-                        }
-                    }
-
-                    val activePeer = selectedPeer ?: meshPeers.firstOrNull()
-                    if (activePeer != null) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = meshDraft,
-                                onValueChange = { meshDraft = it },
-                                placeholder = { Text("رسالة محلية إلى ${activePeer.displayName}...", fontSize = 12.sp) },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Button(
-                                enabled = meshDraft.isNotBlank(),
-                                onClick = {
-                                    com.example.webrtccall.service.OfflineNearbyMeshManager.sendEncryptedToPeer(activePeer, meshDraft)
-                                    meshDraft = ""
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
-                            ) {
-                                Text("إرسال", color = Color.White, fontSize = 12.sp)
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        )
     }
 
     // --- Advanced Customization, Privacy Exceptions, Auto-Lock, Auto-Cache & Power Saving ---
@@ -1625,7 +1480,7 @@ fun TelegramFullSettingsScreen(
                     Surface(shape = RoundedCornerShape(14.dp), color = colors.bg, modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("عدد الرسائل المحفوظة: ${st.messagesCount}", color = colors.textPrimary, fontSize = 13.sp)
-                            Text("ملفات الوسائط المشفّرة: ${st.mediaFilesCount} (${formatBytes(st.mediaSizeBytes)})", color = colors.textPrimary, fontSize = 13.sp)
+                            Text("ملفات الوسائط المحفوظة: ${st.mediaFilesCount} (${formatBytes(st.mediaSizeBytes)})", color = colors.textPrimary, fontSize = 13.sp)
                             Text("الكاش المؤقت: ${formatBytes(st.cacheSizeBytes)}", color = colors.accent, fontSize = 13.sp)
                         }
                     }

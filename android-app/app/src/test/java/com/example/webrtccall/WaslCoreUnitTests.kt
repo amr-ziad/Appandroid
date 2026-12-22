@@ -242,4 +242,153 @@ class WaslCoreUnitTests {
         // Verify dark module at (size - 8, 8)
         assertTrue(qr.get(qr.size - 8, 8))
     }
+
+    @Test
+    fun multiHopMeshProtocolEnforcesTtlDeduplicationAndLoRaFraming() {
+        val now = 1_750_000_000_000L
+        val pkt = com.example.webrtccall.service.WaslMeshProtocol.MeshPacket(
+            packetId = "pkt1234567890abc",
+            recipientHash = com.example.webrtccall.service.WaslMeshProtocol.computeRecipientHash("+970599123456"),
+            ttl = 3,
+            hops = 0,
+            createdAtMillis = now,
+            expiresAtMillis = now + 60_000L,
+            encryptedPayload = "WASL_GRP_E2EE_V1:iv123:cipher456"
+        )
+        // Compact LoRa wire frame round-trip
+        val wire = com.example.webrtccall.service.WaslMeshProtocol.encodeWireFrame(pkt)
+        val decoded = com.example.webrtccall.service.WaslMeshProtocol.decodeWireFrame(wire)
+        assertEquals(pkt, decoded)
+
+        // Multi-hop TTL decrement stops at 1 -> null
+        val hop1 = pkt.nextHopPacket()!!
+        assertEquals(2, hop1.ttl)
+        assertEquals(1, hop1.hops)
+        val hop2 = hop1.nextHopPacket()!!
+        assertEquals(1, hop2.ttl)
+        assertEquals(2, hop2.hops)
+        assertNull(hop2.nextHopPacket())
+
+        // Deduplication cache blocks loops
+        val seen = com.example.webrtccall.service.WaslMeshProtocol.SeenPacketCache(10)
+        assertTrue(seen.markIfNew(pkt.packetId))
+        assertFalse(seen.markIfNew(pkt.packetId))
+
+        // Internet Bridge packet framing round-trip
+        val bridgePkt = com.example.webrtccall.service.WaslMeshProtocol.MeshPacket(
+            packetId = "br_abcdef1234567",
+            recipientHash = "INTERNET_BRIDGE",
+            ttl = 7,
+            hops = 1,
+            createdAtMillis = now,
+            expiresAtMillis = now + 86_400_000L,
+            encryptedPayload = "BRIDGE|+970599123456|WASL_SEALED_V1:xyz"
+        )
+        assertEquals(
+            bridgePkt,
+            com.example.webrtccall.service.WaslMeshProtocol.decodeWireFrame(
+                com.example.webrtccall.service.WaslMeshProtocol.encodeWireFrame(bridgePkt)
+            )
+        )
+    }
+
+    @Test
+    fun extendedHopMeshAndPhonePrefixHashWorkCorrectly() {
+        assertEquals(20, com.example.webrtccall.service.WaslMeshProtocol.DEFAULT_TTL)
+        assertEquals(32, com.example.webrtccall.service.WaslMeshProtocol.MAX_TTL)
+
+        // Phone prefix resilience: +970 / 00970 / 05x must hash identically for Direct P2P Delivery
+        val h1 = com.example.webrtccall.service.WaslMeshProtocol.computeRecipientHash("+970599123456")
+        val h2 = com.example.webrtccall.service.WaslMeshProtocol.computeRecipientHash("0599123456")
+        val h3 = com.example.webrtccall.service.WaslMeshProtocol.computeRecipientHash("00970599123456")
+        assertEquals(h1, h2)
+        assertEquals(h2, h3)
+
+        // 32-hop wire frame round-trip must preserve full TTL
+        val now = 1_750_000_000_000L
+        val highHopPkt = com.example.webrtccall.service.WaslMeshProtocol.MeshPacket(
+            packetId = "dm_32hop_test01",
+            recipientHash = h1,
+            ttl = 32,
+            hops = 0,
+            createdAtMillis = now,
+            expiresAtMillis = now + 60_000L,
+            encryptedPayload = "BRIDGE|+970599123456|WASL_SEALED_V1:payload"
+        )
+        val decoded = com.example.webrtccall.service.WaslMeshProtocol.decodeWireFrame(
+            com.example.webrtccall.service.WaslMeshProtocol.encodeWireFrame(highHopPkt)
+        )
+        assertEquals(32, decoded?.ttl)
+        assertEquals(h1, decoded?.recipientHash)
+    }
+
+    @Test
+    fun offlineKeyExchangeAckAndCallSignalingFramingWork() {
+        // 1. Zero-Internet First-Contact QR/NFC key exchange card round-trip
+        val uri = com.example.webrtccall.service.WaslMeshProtocol.buildOfflineKeyUri(
+            phone = "+970599123456",
+            displayName = "أحمد المحلي",
+            publicKeyBase64 = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE1234567890abcdef"
+        )
+        assertTrue(uri.startsWith("wasl-key://exchange?"))
+        val card = com.example.webrtccall.service.WaslMeshProtocol.parseOfflineKeyUri(uri)
+        assertEquals("+970599123456", card?.phone)
+        assertEquals("أحمد المحلي", card?.displayName)
+        assertEquals("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE1234567890abcdef", card?.publicKeyBase64)
+        assertNull(com.example.webrtccall.service.WaslMeshProtocol.parseOfflineKeyUri("https://evil.com"))
+
+        // 2. Reverse Offline Delivery Receipt (✓✓ ACK) & Call Signaling wire frames
+        val now = 1_750_000_000_000L
+        val ackPkt = com.example.webrtccall.service.WaslMeshProtocol.MeshPacket(
+            packetId = "ack_1234567890ab",
+            recipientHash = com.example.webrtccall.service.WaslMeshProtocol.computeRecipientHash("+970599123456"),
+            ttl = 20,
+            hops = 3,
+            createdAtMillis = now,
+            expiresAtMillis = now + 60_000L,
+            encryptedPayload = "${com.example.webrtccall.service.WaslMeshProtocol.ACK_PAYLOAD_PREFIX}msg_999"
+        )
+        assertEquals(
+            ackPkt,
+            com.example.webrtccall.service.WaslMeshProtocol.decodeWireFrame(
+                com.example.webrtccall.service.WaslMeshProtocol.encodeWireFrame(ackPkt)
+            )
+        )
+
+        val sigPkt = com.example.webrtccall.service.WaslMeshProtocol.MeshPacket(
+            packetId = "sig_1234567890ab",
+            recipientHash = com.example.webrtccall.service.WaslMeshProtocol.computeRecipientHash("0599123456"),
+            ttl = 6,
+            hops = 0,
+            createdAtMillis = now,
+            expiresAtMillis = now + 60_000L,
+            encryptedPayload = "${com.example.webrtccall.service.WaslMeshProtocol.CALL_SIG_PAYLOAD_PREFIX}WASL_GRP_E2EE_V1:iv:ct"
+        )
+        assertEquals(
+            sigPkt,
+            com.example.webrtccall.service.WaslMeshProtocol.decodeWireFrame(
+                com.example.webrtccall.service.WaslMeshProtocol.encodeWireFrame(sigPkt)
+            )
+        )
+    }
+
+    @Test
+    fun signedKillSwitchAckAndProximityVaultStrengthWork() {
+        val recipHash = com.example.webrtccall.service.WaslMeshProtocol.computeRecipientHash("+970599123456")
+        val token = com.example.webrtccall.service.WaslMeshProtocol.computeSignedAckToken("msg_777", recipHash)
+        assertTrue(com.example.webrtccall.service.WaslMeshProtocol.verifySignedAckToken("msg_777", recipHash, token))
+        // Forged ACK for another message or tampered token must fail!
+        assertFalse(com.example.webrtccall.service.WaslMeshProtocol.verifySignedAckToken("msg_888", recipHash, token))
+        assertFalse(com.example.webrtccall.service.WaslMeshProtocol.verifySignedAckToken("msg_777", recipHash, "0000000000000000"))
+
+        // Proximity Vault strong password validation & PBKDF2-120k derivation
+        assertFalse(com.example.webrtccall.security.ProximityVaultGate.isStrongPassword("12345678"))
+        assertFalse(com.example.webrtccall.security.ProximityVaultGate.isStrongPassword("weak"))
+        assertTrue(com.example.webrtccall.security.ProximityVaultGate.isStrongPassword("Wasl#2026"))
+        val salt = ByteArray(16) { it.toByte() }
+        val k1 = com.example.webrtccall.security.ProximityVaultGate.derivePbkdf2("Wasl#2026", salt)
+        val k2 = com.example.webrtccall.security.ProximityVaultGate.derivePbkdf2("Wasl#2026", salt)
+        assertEquals(32, k1.size)
+        assertTrue(k1.contentEquals(k2))
+    }
 }
