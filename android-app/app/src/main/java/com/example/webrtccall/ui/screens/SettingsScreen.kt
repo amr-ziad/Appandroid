@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Person
@@ -73,6 +74,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -153,6 +155,9 @@ fun TelegramFullSettingsScreen(
     onRevokeSession: (String) -> Unit = {},
     onSetBackupSchedule: (String) -> Unit = {},
     onToggle24HourFormat: () -> Unit = {},
+    onRotateQrToken: () -> Unit = {},
+    onResolveQrLink: (String) -> Unit = {},
+    onSaveProxyConfig: (Boolean, String, Int, String) -> Unit = { _, _, _, _ -> },
     onQuickLockApp: () -> Unit = {},
     onPreviewVoiceUi: () -> Unit,
     onLogout: () -> Unit
@@ -181,6 +186,8 @@ fun TelegramFullSettingsScreen(
     var duressPinDraft by remember { mutableStateOf("") }
     var showVaultPinSetupDialog by remember { mutableStateOf(false) }
     var vaultPinSetupDraft by remember { mutableStateOf("") }
+    var showProxySheet by remember { mutableStateOf(false) }
+    var showNearbyMeshSheet by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
     var pinDraft by remember { mutableStateOf("") }
 
@@ -529,9 +536,25 @@ fun TelegramFullSettingsScreen(
             TelegramSettingsRow(
                 icon = Icons.Rounded.QrCode2,
                 iconBg = Color(0xFF14B8A6),
-                title = "رمز QR الشخصي للحساب",
-                subtitle = "شارك بطاقتك الرقمية للإضافة السريعة",
+                title = "رمز QR الشخصي الآمن",
+                subtitle = "رابط مجهول بدون رقم جوالك أو اسمك للإضافة السريعة",
                 onClick = { showQrDialog = true }
+            )
+            HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
+            TelegramSettingsRow(
+                icon = Icons.Rounded.Shield,
+                iconBg = Color(0xFF7C3AED),
+                title = "البروكسي وإخفاء الـ IP (Tor / SOCKS5)",
+                subtitle = if (state.proxyEnabled) "مُفعّل • ${state.proxyType} (${state.proxyHost}:${state.proxyPort})" else "اتصال مباشر — اضغط لتفعيل Tor أو SOCKS5",
+                onClick = { showProxySheet = true }
+            )
+            HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
+            TelegramSettingsRow(
+                icon = Icons.Rounded.Wifi,
+                iconBg = Color(0xFF059669),
+                title = "التواصل المحلي بدون إنترنت (Nearby Mesh)",
+                subtitle = "اكتشاف ومراسلة أجهزة وَصل القريبة عبر Wi-Fi / Hotspot",
+                onClick = { showNearbyMeshSheet = true }
             )
             HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
             val ctx = LocalContext.current
@@ -779,47 +802,335 @@ fun TelegramFullSettingsScreen(
         )
     }
 
-    // --- Personal QR Identity Card Dialog ---
+    // --- Personal Genuine ISO/IEC 18004 Anonymous QR Card (ZERO phone & ZERO name in QR!) ---
     if (showQrDialog) {
-        val qrHash = remember(state.localUserId) {
-            state.localUserId.hashCode()
+        val ctx = LocalContext.current
+        var peerQrLinkDraft by remember { mutableStateOf("") }
+        val qrPayload = remember(state.opaqueQrToken) {
+            "wasl://connect?t=${state.opaqueQrToken}"
+        }
+        val qrBitmap = remember(qrPayload) {
+            com.example.webrtccall.security.RealQrCodeEncoder.renderBitmap(
+                text = qrPayload,
+                sizePx = 720,
+                foregroundColor = android.graphics.Color.parseColor("#0A1622"),
+                backgroundColor = android.graphics.Color.WHITE
+            )
         }
         WaslAlertSheet(
             onDismissRequest = { showQrDialog = false },
             containerColor = colors.surface,
-            title = { Text("بطاقة QR الشخصية — وَصل", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            title = { Text("بطاقة QR الآمنة — وَصل", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
             text = {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    Surface(color = Color.White, shape = RoundedCornerShape(16.dp), modifier = Modifier.padding(4.dp)) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            for (r in 0 until 7) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    for (c in 0 until 7) {
-                                        val isCorner = (r < 2 && c < 2) || (r < 2 && c > 4) || (r > 4 && c < 2)
-                                        val bit = (((qrHash ushr ((r * 7 + c) % 31)) and 1) == 1)
-                                        Box(
-                                            modifier = Modifier
-                                                .size(16.dp)
-                                                .background(if (isCorner || bit) Color(0xFF0A1622) else Color.White)
-                                        )
-                                    }
-                                }
-                            }
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Surface(
+                        color = Color.White,
+                        shape = RoundedCornerShape(20.dp),
+                        shadowElevation = 4.dp,
+                        modifier = Modifier.size(230.dp)
+                    ) {
+                        Image(
+                            bitmap = qrBitmap.asImageBitmap(),
+                            contentDescription = "رمز QR الآمن المجهول",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(10.dp)
+                        )
+                    }
+                    Surface(
+                        color = AcceptGreen.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(
+                            text = "رابط مجهول آمن — لا يحتوي على رقم جوالك ولا اسمك",
+                            color = AcceptGreen,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                val saved = com.example.webrtccall.media.ImageMediaHelper.saveBitmapToGallery(
+                                    ctx,
+                                    qrBitmap,
+                                    "Wasl_QR_Safe"
+                                )
+                                android.widget.Toast.makeText(
+                                    ctx,
+                                    if (saved) "تم حفظ رمز QR في معرض الصور" else "تعذّر حفظ الصورة",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                        ) {
+                            Text("حفظ كصورة", color = Color.White, fontSize = 11.sp)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(qrPayload))
+                                android.widget.Toast.makeText(ctx, "تم نسخ الرابط المجهول الآمن", android.widget.Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("نسخ الرابط", color = colors.accent, fontSize = 11.sp)
+                        }
+                        OutlinedButton(
+                            onClick = onRotateQrToken,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("تجديد الرمز", color = WaslGold, fontSize = 11.sp)
                         }
                     }
-                    Text(state.localUserName.ifBlank { state.localUserId }, color = colors.textPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    Text(
-                        text = if (state.localUsername.isNotBlank()) "@${state.localUsername} • ${state.localUserId}" else state.localUserId,
-                        color = colors.accent,
-                        fontSize = 12.sp
+                    HorizontalDivider(color = colors.divider)
+                    OutlinedTextField(
+                        value = peerQrLinkDraft,
+                        onValueChange = { peerQrLinkDraft = it },
+                        label = { Text("ألصق رابط QR لصديق (wasl://connect?t=...)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
-                    Text("بصمة مفتاح العتاد: ${state.deviceKeyFingerprint}", color = WaslGold, fontSize = 10.sp)
+                    Button(
+                        enabled = peerQrLinkDraft.trim().length >= 10,
+                        onClick = {
+                            onResolveQrLink(peerQrLinkDraft.trim())
+                            peerQrLinkDraft = ""
+                            showQrDialog = false
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = AcceptGreen)
+                    ) {
+                        Text("التواصل عبر رمز QR", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
                 }
             },
             confirmButton = {
                 TextButton(onClick = { showQrDialog = false }) { Text("إغلاق", color = colors.accent) }
             }
         )
+    }
+
+    // --- SOCKS5 / Tor Proxy Configuration Sheet ---
+    if (showProxySheet) {
+        var enabled by remember(state.proxyEnabled) { mutableStateOf(state.proxyEnabled) }
+        var host by remember(state.proxyHost) { mutableStateOf(state.proxyHost) }
+        var portStr by remember(state.proxyPort) { mutableStateOf(state.proxyPort.toString()) }
+        var type by remember(state.proxyType) { mutableStateOf(state.proxyType) }
+
+        WaslBottomSheet(
+            title = "البروكسي وإخفاء الـ IP",
+            subtitle = "تمرير الاتصال عبر Tor (Orbot) أو خادم SOCKS5 / HTTP",
+            onDismiss = { showProxySheet = false }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("تفعيل البروكسي", color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Switch(checked = enabled, onCheckedChange = { enabled = it })
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("SOCKS5" to "SOCKS5 (Tor/Orbot)", "HTTP" to "HTTP Proxy").forEach { (k, lbl) ->
+                        FilterChip(selected = type == k, onClick = { type = k }, label = { Text(lbl, fontSize = 12.sp) })
+                    }
+                }
+                OutlinedTextField(
+                    value = host,
+                    onValueChange = { host = it },
+                    label = { Text("عنوان الخادم (مثال Orbot: 127.0.0.1)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = portStr,
+                    onValueChange = { if (it.length <= 5 && it.all(Char::isDigit)) portStr = it },
+                    label = { Text("المنفذ (مثال Tor: 9050)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    onClick = {
+                        onSaveProxyConfig(enabled, host, portStr.toIntOrNull() ?: 9050, type)
+                        showProxySheet = false
+                    },
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                ) {
+                    Text("حفظ وتطبيق إعدادات البروكسي", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+
+    // --- Offline Nearby Mesh (Zero-Internet Wi-Fi / Hotspot Direct Encrypted Chat) ---
+    if (showNearbyMeshSheet) {
+        val ctx = LocalContext.current
+        val meshActive by com.example.webrtccall.service.OfflineNearbyMeshManager.isActive.collectAsState()
+        val meshPeers by com.example.webrtccall.service.OfflineNearbyMeshManager.nearbyPeers.collectAsState()
+        val meshMessages by com.example.webrtccall.service.OfflineNearbyMeshManager.nearbyMessages.collectAsState()
+        var selectedPeer by remember { mutableStateOf<com.example.webrtccall.service.NearbyPeer?>(null) }
+        var meshDraft by remember { mutableStateOf("") }
+        var meshPass by remember { mutableStateOf("") }
+
+        WaslBottomSheet(
+            title = "التواصل المحلي بدون إنترنت",
+            subtitle = if (meshActive) "نشط الآن • الأجهزة القريبة: ${meshPeers.size}" else "يعمل عبر Wi-Fi أو نقطة الاتصال (Hotspot) بدون إنترنت",
+            onDismiss = { showNearbyMeshSheet = false }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            if (meshActive) {
+                                com.example.webrtccall.service.OfflineNearbyMeshManager.stop()
+                                selectedPeer = null
+                            } else {
+                                if (meshPass.isNotBlank()) {
+                                    com.example.webrtccall.service.OfflineNearbyMeshManager.setMeshPassphrase(meshPass)
+                                }
+                                com.example.webrtccall.service.OfflineNearbyMeshManager.start(
+                                    ctx,
+                                    state.localUserName.ifBlank { "مستخدم وَصل" }
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().height(44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (meshActive) RejectRed else AcceptGreen
+                        )
+                    ) {
+                        Text(
+                            text = if (meshActive) "إيقاف البحث المحلي" else "تشغيل الوضع المحلي بدون إنترنت",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                if (!meshActive) {
+                    OutlinedTextField(
+                        value = meshPass,
+                        onValueChange = { meshPass = it },
+                        label = { Text("كلمة سر مشتركة للغرفة المحلية (اختياري)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "لتجربة التواصل بدون إنترنت: وصّل الهاتفين بنفس شبكة Wi-Fi أو شغّل Hotspot من أحدهما، ثم اضغط تشغيل الوضع المحلي في كلا الهاتفين.",
+                        color = colors.textSecondary,
+                        fontSize = 12.sp
+                    )
+                } else {
+                    if (meshPeers.isEmpty()) {
+                        Text(
+                            text = "جارٍ البحث عن أجهزة وَصل القريبة على الشبكة المحلية...",
+                            color = colors.textSecondary,
+                            fontSize = 12.sp
+                        )
+                    } else {
+                        Text("الأجهزة المكتشفة قريبًا:", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        meshPeers.forEach { peer ->
+                            val isSel = selectedPeer?.nodeId == peer.nodeId
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isSel) colors.primary.copy(alpha = 0.22f) else colors.bg,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { selectedPeer = peer }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column {
+                                        Text(peer.displayName, color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                        Text(peer.ipAddress, color = colors.textSecondary, fontSize = 11.sp)
+                                    }
+                                    Text(
+                                        if (isSel) "محدد ✓" else "اختر للمراسلة",
+                                        color = colors.accent,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (meshMessages.isNotEmpty()) {
+                        HorizontalDivider(color = colors.divider)
+                        meshMessages.takeLast(8).forEach { m ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (m.isFromMe) colors.primary.copy(alpha = 0.2f) else colors.bg,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(8.dp)) {
+                                    Text(
+                                        text = if (m.isFromMe) "أنت" else m.senderName,
+                                        color = colors.accent,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(m.text, color = colors.textPrimary, fontSize = 13.sp)
+                                }
+                            }
+                        }
+                    }
+
+                    val activePeer = selectedPeer ?: meshPeers.firstOrNull()
+                    if (activePeer != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = meshDraft,
+                                onValueChange = { meshDraft = it },
+                                placeholder = { Text("رسالة محلية إلى ${activePeer.displayName}...", fontSize = 12.sp) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                enabled = meshDraft.isNotBlank(),
+                                onClick = {
+                                    com.example.webrtccall.service.OfflineNearbyMeshManager.sendEncryptedToPeer(activePeer, meshDraft)
+                                    meshDraft = ""
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                            ) {
+                                Text("إرسال", color = Color.White, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // --- Advanced Customization, Privacy Exceptions, Auto-Lock, Auto-Cache & Power Saving ---
@@ -831,7 +1142,6 @@ fun TelegramFullSettingsScreen(
             title = { Text("التخصيص المتقدم والخصوصية", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text("استدارة زوايا فقاعات المحادثة:", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -995,7 +1305,6 @@ fun TelegramFullSettingsScreen(
             title = { Text("الخصوصية ومن يرى بياناتك", color = colors.textPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     PrivacySelectorBlock(

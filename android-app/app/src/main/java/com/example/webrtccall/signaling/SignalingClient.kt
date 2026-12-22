@@ -81,6 +81,7 @@ class SignalingClient(
         fun onSessionTransferred(reason: String) {}
         fun onActiveSessionsUpdated(sessions: List<com.example.webrtccall.model.ActiveSessionItem>) {}
         fun onSealedMessageReceived(id: String, sealedEnvelope: String, timestamp: Long) {}
+        fun onQrTokenResolved(found: Boolean, userId: String?, name: String?, publicKey: String?) {}
     }
 
     private var socket: Socket? = null
@@ -176,6 +177,17 @@ class SignalingClient(
                             timestamp = obj.optLong("timestamp", System.currentTimeMillis())
                         )
                     }
+                }
+
+                on("qr-token-resolved") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    val found = obj.optBoolean("found", false)
+                    listener.onQrTokenResolved(
+                        found = found,
+                        userId = obj.optString("userId").takeIf { it.isNotBlank() && it != "null" },
+                        name = obj.optString("name").takeIf { it.isNotBlank() && it != "null" },
+                        publicKey = obj.optString("publicKey").takeIf { it.isNotBlank() && it != "null" }
+                    )
                 }
 
                 on("active-sessions-list") { args ->
@@ -1292,6 +1304,18 @@ class SignalingClient(
             put("toUserId", toUserId)
             put("sealedEnvelope", sealedEnvelope)
             put("timestamp", timestamp)
+        })
+    }
+
+    fun sendRegisterQrToken(token: String) {
+        socket?.emit("register-qr-token", JSONObject().apply {
+            put("token", token)
+        })
+    }
+
+    fun sendResolveQrToken(token: String) {
+        socket?.emit("resolve-qr-token", JSONObject().apply {
+            put("token", token)
         })
     }
 

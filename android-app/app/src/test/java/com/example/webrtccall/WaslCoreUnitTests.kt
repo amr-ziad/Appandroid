@@ -225,4 +225,21 @@ class WaslCoreUnitTests {
             com.example.webrtccall.ui.TimeFormatHelper.formatSmartLastSeen(tsAfternoon, now, is24Hour = false)
         )
     }
+
+    @Test
+    fun realQrCodeEncoderProducesValidIso18004Matrix() {
+        val qr = com.example.webrtccall.security.RealQrCodeEncoder.encode("wasl://add?p=+970599123456&u=amr")
+        assertTrue(qr.version in 1..8)
+        assertEquals(17 + 4 * qr.version, qr.size)
+        // Verify top-left 7x7 Finder Pattern (outer ring black, inner 3x3 black, separator white)
+        assertTrue(qr.get(0, 0) && qr.get(0, 6) && qr.get(6, 0) && qr.get(6, 6))
+        assertTrue(qr.get(3, 3))
+        assertFalse(qr.get(1, 1))
+        assertFalse(qr.get(7, 0)) // White separator
+        // Verify top-right & bottom-left finder centers
+        assertTrue(qr.get(3, qr.size - 4))
+        assertTrue(qr.get(qr.size - 4, 3))
+        // Verify dark module at (size - 8, 8)
+        assertTrue(qr.get(qr.size - 8, 8))
+    }
 }

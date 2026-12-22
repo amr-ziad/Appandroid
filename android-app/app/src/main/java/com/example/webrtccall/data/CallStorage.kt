@@ -1023,6 +1023,34 @@ class CallStorage(context: Context) {
         com.example.webrtccall.ui.TimeFormatHelper.use24Hour = use24h
     }
 
+    /** Opaque anonymous QR token (contains ZERO phone number & ZERO name). */
+    fun getOrCreateOpaqueQrToken(): String {
+        val existing = prefs.getString(KEY_OPAQUE_QR_TOKEN, null)
+        if (!existing.isNullOrBlank() && existing.length >= 16) return existing
+        return rotateOpaqueQrToken()
+    }
+
+    fun rotateOpaqueQrToken(): String {
+        val bytes = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+        val token = android.util.Base64.encodeToString(bytes, android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP)
+        prefs.edit().putString(KEY_OPAQUE_QR_TOKEN, token).apply()
+        return token
+    }
+
+    fun isProxyEnabled(): Boolean = prefs.getBoolean(KEY_PROXY_ENABLED, false)
+    fun getProxyHost(): String = prefs.getString(KEY_PROXY_HOST, "127.0.0.1") ?: "127.0.0.1"
+    fun getProxyPort(): Int = prefs.getInt(KEY_PROXY_PORT, 9050)
+    fun getProxyType(): String = prefs.getString(KEY_PROXY_TYPE, "SOCKS5") ?: "SOCKS5"
+    fun saveProxyConfig(enabled: Boolean, host: String, port: Int, type: String) {
+        prefs.edit()
+            .putBoolean(KEY_PROXY_ENABLED, enabled)
+            .putString(KEY_PROXY_HOST, host.trim().ifBlank { "127.0.0.1" })
+            .putInt(KEY_PROXY_PORT, port.coerceIn(1, 65535))
+            .putString(KEY_PROXY_TYPE, if (type.equals("HTTP", ignoreCase = true)) "HTTP" else "SOCKS5")
+            .apply()
+        com.example.webrtccall.security.TlsPinningHelper.configureProxy(enabled, host, port, type)
+    }
+
     fun loadMessagesPage(peerPhone: String, limit: Int = 50, beforeTimestampMillis: Long = Long.MAX_VALUE): List<DirectMessage> {
         return db.loadMessagesPage(peerPhone, limit, beforeTimestampMillis)
     }
@@ -1106,6 +1134,11 @@ class CallStorage(context: Context) {
         private const val KEY_BACKUP_SCHEDULE = "backup_schedule_mode"
         private const val KEY_LAST_BACKUP_TS = "last_backup_timestamp"
         private const val KEY_USE_24H_FORMAT = "use_24h_time_format"
+        private const val KEY_OPAQUE_QR_TOKEN = "opaque_qr_token_v1"
+        private const val KEY_PROXY_ENABLED = "proxy_enabled"
+        private const val KEY_PROXY_HOST = "proxy_host"
+        private const val KEY_PROXY_PORT = "proxy_port"
+        private const val KEY_PROXY_TYPE = "proxy_type"
         private const val MAX_HISTORY_ITEMS = 50
         private const val MAX_MESSAGES = 500
 

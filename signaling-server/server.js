@@ -69,6 +69,8 @@ const JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(32).toString("he
 const DATA_DIR = path.join(__dirname, "data");
 const STORE_PATH = path.join(DATA_DIR, "store.json");
 const blindDeadDropQueue = new Map(); // recipientId -> Array<{ id, sealedEnvelope, timestamp }> (RAM-only Pop-and-Delete)
+const opaqueQrTokens = new Map(); // token -> { userId, createdAt } (Zero-PII QR tokens)
+const userToQrToken = new Map(); // userId -> token
 
 if (ZERO_LOG_MODE) {
   try {
@@ -2008,6 +2010,39 @@ io.on("connection", (socket) => {
       if (q.length > 200) q.shift();
       blindDeadDropQueue.set(resolvedTarget, q);
     }
+  });
+
+  // Anonymous Opaque QR Tokens (QR contains ZERO phone number and ZERO name!)
+  socket.on("register-qr-token", ({ token } = {}) => {
+    const userId = socket.data.userId;
+    if (!userId || !token || String(token).length < 12) return;
+    const cleanToken = String(token).trim().slice(0, 64);
+    const oldToken = userToQrToken.get(userId);
+    if (oldToken && oldToken !== cleanToken) {
+      opaqueQrTokens.delete(oldToken);
+    }
+    userToQrToken.set(userId, cleanToken);
+    opaqueQrTokens.set(cleanToken, { userId, createdAt: Date.now() });
+  });
+
+  socket.on("resolve-qr-token", ({ token } = {}) => {
+    if (!allowSocketAction() || !token) return;
+    const cleanToken = String(token).trim();
+    const entry = opaqueQrTokens.get(cleanToken);
+    if (!entry) {
+      socket.emit("qr-token-resolved", { found: false, token: cleanToken });
+      return;
+    }
+    const profile = userProfiles.get(entry.userId) || {};
+    const online = connectedUsers.get(entry.userId);
+    socket.emit("qr-token-resolved", {
+      found: true,
+      token: cleanToken,
+      userId: entry.userId,
+      name: online?.name || profile.name || "مستخدم وَصل",
+      publicKey: publicKeys.get(entry.userId) || null,
+      isOnline: Boolean(online),
+    });
   });
 
   socket.on("request-active-sessions", () => {

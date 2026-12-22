@@ -840,6 +840,7 @@ fun SharedMediaGallerySheet(
     WaslBottomSheet(
         title = "الوسائط المشتركة",
         subtitle = title,
+        scrollable = false,
         onDismiss = onDismiss
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -1056,31 +1057,31 @@ fun SafetyNumberSheet(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Visual 15x15 QR-style verification matrix
+            // Genuine ISO/IEC 18004 Scannable QR Code encoding the 60-digit Safety Number
+            val safetyQrPayload = remember(bundle.groups) {
+                "wasl-safety:" + bundle.groups.joinToString("")
+            }
+            val safetyQrBitmap = remember(safetyQrPayload) {
+                com.example.webrtccall.security.RealQrCodeEncoder.renderBitmap(
+                    text = safetyQrPayload,
+                    sizePx = 560,
+                    foregroundColor = android.graphics.Color.parseColor("#0F172A"),
+                    backgroundColor = android.graphics.Color.WHITE
+                )
+            }
             Surface(
                 color = Color.White,
                 shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.size(180.dp)
+                modifier = Modifier.size(210.dp)
             ) {
-                Canvas(
+                Image(
+                    bitmap = safetyQrBitmap.asImageBitmap(),
+                    contentDescription = "رمز QR للتحقق من الأمان",
+                    contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(14.dp)
-                ) {
-                    val cell = size.width / bundle.matrixSize
-                    for (r in 0 until bundle.matrixSize) {
-                        for (c in 0 until bundle.matrixSize) {
-                            if (bundle.matrixBits[r * bundle.matrixSize + c]) {
-                                drawRoundRect(
-                                    color = Color(0xFF0F172A),
-                                    topLeft = Offset(c * cell, r * cell),
-                                    size = Size(cell * 0.92f, cell * 0.92f),
-                                    cornerRadius = CornerRadius(cell * 0.2f, cell * 0.2f)
-                                )
-                            }
-                        }
-                    }
-                }
+                        .padding(8.dp)
+                )
             }
 
             // 60-digit Safety Number in 3 rows x 4 groups

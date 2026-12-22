@@ -126,7 +126,12 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             hasVaultPin = storage.hasVaultPin(),
             backupSchedule = storage.getBackupSchedule(),
             lastBackupTimestamp = storage.getLastBackupTimestamp(),
-            use24HourFormat = storage.isUse24HourFormat().also { TimeFormatHelper.use24Hour = it }
+            use24HourFormat = storage.isUse24HourFormat().also { TimeFormatHelper.use24Hour = it },
+            opaqueQrToken = storage.getOrCreateOpaqueQrToken(),
+            proxyEnabled = storage.isProxyEnabled(),
+            proxyHost = storage.getProxyHost(),
+            proxyPort = storage.getProxyPort(),
+            proxyType = storage.getProxyType()
         )
     )
     val uiState: StateFlow<CallUiState> = _uiState.asStateFlow()
@@ -481,6 +486,21 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(statusMessage = "لم يتم العثور على مستخدم بالاسم @$username") }
             }
         }
+        AppConnectionManager.onQrTokenResolvedCallback = { found, userId, name, _ ->
+            if (found && !userId.isNullOrBlank()) {
+                val resolvedName = name?.takeIf { it.isNotBlank() } ?: "مستخدم وَصل"
+                _uiState.update { it.copy(statusMessage = "تم التحقق من رابط QR وفتح المحادثة مع $resolvedName") }
+                openChat(userId, resolvedName)
+            } else {
+                _uiState.update { it.copy(statusMessage = "رمز QR غير صالح أو منتهي الصلاحية") }
+            }
+        }
+        com.example.webrtccall.security.TlsPinningHelper.configureProxy(
+            storage.isProxyEnabled(),
+            storage.getProxyHost(),
+            storage.getProxyPort(),
+            storage.getProxyType()
+        )
         fetchFcmTokenIfAvailable()
         observeConnectionManager()
 
@@ -2905,6 +2925,47 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
     fun setUse24HourFormat(use24h: Boolean) {
         storage.setUse24HourFormat(use24h)
         _uiState.update { it.copy(use24HourFormat = use24h) }
+    }
+
+    fun rotateOpaqueQrToken() {
+        val fresh = storage.rotateOpaqueQrToken()
+        AppConnectionManager.registerOpaqueQrToken(fresh)
+        _uiState.update {
+            it.copy(
+                opaqueQrToken = fresh,
+                statusMessage = "تم تجديد رمز QR الخاص بك وإلغاء الرمز السابق"
+            )
+        }
+    }
+
+    fun resolveQrLinkOrToken(rawInput: String) {
+        val clean = rawInput.trim()
+        if (clean.isBlank()) return
+        val token = if (clean.contains("t=")) {
+            clean.substringAfter("t=").substringBefore("&").trim()
+        } else {
+            clean
+        }
+        if (token.length < 10) {
+            _uiState.update { it.copy(statusMessage = "رابط أو رمز QR غير صالح") }
+            return
+        }
+        AppConnectionManager.resolveOpaqueQrToken(token)
+        _uiState.update { it.copy(statusMessage = "جارٍ التحقق من رمز QR...") }
+    }
+
+    fun saveProxyConfig(enabled: Boolean, host: String, port: Int, type: String) {
+        storage.saveProxyConfig(enabled, host, port, type)
+        _uiState.update {
+            it.copy(
+                proxyEnabled = enabled,
+                proxyHost = host.trim().ifBlank { "127.0.0.1" },
+                proxyPort = port.coerceIn(1, 65535),
+                proxyType = if (type.equals("HTTP", ignoreCase = true)) "HTTP" else "SOCKS5",
+                statusMessage = if (enabled) "تم تفعيل البروكسي ($type • $host:$port) وإعادة الاتصال" else "تم إيقاف البروكسي والعودة للاتصال المباشر"
+            )
+        }
+        AppConnectionManager.ensureConnected(appContext, forceReconnect = true)
     }
 
     fun sendChatMessage(text: String) {

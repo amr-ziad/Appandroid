@@ -441,5 +441,10 @@ data class CallUiState(
     val isIceRestarting: Boolean = false,
     val hasMoreOlderMessages: Boolean = false,
     val use24HourFormat: Boolean = false,
+    val opaqueQrToken: String = "",
+    val proxyEnabled: Boolean = false,
+    val proxyHost: String = "127.0.0.1",
+    val proxyPort: Int = 9050,
+    val proxyType: String = "SOCKS5",
     val statusMessage: String? = null
 )

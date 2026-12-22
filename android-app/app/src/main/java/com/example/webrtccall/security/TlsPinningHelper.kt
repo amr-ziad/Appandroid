@@ -5,6 +5,8 @@ import android.util.Base64
 import okhttp3.CertificatePinner
 import okhttp3.OkHttpClient
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.URL
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -49,6 +51,25 @@ object TlsPinningHelper {
         "webrtc-signaling-server-s16f.onrender.com" to renderRootCaPins
     )
 
+    // Optional SOCKS5 (e.g. Tor / Orbot 127.0.0.1:9050) or HTTP proxy to hide real IP even from the server
+    @Volatile var proxyEnabled: Boolean = false
+    @Volatile var proxyHost: String = "127.0.0.1"
+    @Volatile var proxyPort: Int = 9050
+    @Volatile var proxyType: String = "SOCKS5" // "SOCKS5" | "HTTP"
+
+    fun configureProxy(enabled: Boolean, host: String, port: Int, type: String = "SOCKS5") {
+        proxyEnabled = enabled && host.isNotBlank() && port in 1..65535
+        proxyHost = host.trim().ifBlank { "127.0.0.1" }
+        proxyPort = port.coerceIn(1, 65535)
+        proxyType = if (type.equals("HTTP", ignoreCase = true)) "HTTP" else "SOCKS5"
+    }
+
+    private fun buildActiveProxy(): Proxy? {
+        if (!proxyEnabled || proxyHost.isBlank()) return null
+        val type = if (proxyType == "HTTP") Proxy.Type.HTTP else Proxy.Type.SOCKS
+        return Proxy(type, InetSocketAddress(proxyHost, proxyPort))
+    }
+
     fun computeSpkiSha256Pin(cert: X509Certificate): String {
         val spki = cert.publicKey.encoded
         val digest = MessageDigest.getInstance("SHA-256").digest(spki)
@@ -57,7 +78,8 @@ object TlsPinningHelper {
 
     fun openSecureConnection(urlString: String, connectTimeoutMs: Int = 15_000, readTimeoutMs: Int = 30_000): HttpURLConnection {
         val url = URL(urlString)
-        val conn = url.openConnection() as HttpURLConnection
+        val activeProxy = buildActiveProxy()
+        val conn = (if (activeProxy != null) url.openConnection(activeProxy) else url.openConnection()) as HttpURLConnection
         conn.connectTimeout = connectTimeoutMs
         conn.readTimeout = readTimeoutMs
         if (conn is HttpsURLConnection) {
@@ -79,6 +101,7 @@ object TlsPinningHelper {
             .readTimeout(0, TimeUnit.MILLISECONDS) // Required for persistent WebSocket
             .writeTimeout(20, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
+        buildActiveProxy()?.let { builder.proxy(it) }
 
         runCatching {
             val host = URL(serverUrl).host

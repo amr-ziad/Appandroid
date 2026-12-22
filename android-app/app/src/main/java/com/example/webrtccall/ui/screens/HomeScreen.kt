@@ -179,6 +179,9 @@ fun HomeScreen(
     onRevokeSession: (String) -> Unit = {},
     onSetBackupSchedule: (String) -> Unit = {},
     onToggle24HourFormat: () -> Unit = {},
+    onRotateQrToken: () -> Unit = {},
+    onResolveQrLink: (String) -> Unit = {},
+    onSaveProxyConfig: (Boolean, String, Int, String) -> Unit = { _, _, _, _ -> },
     onRestoreActiveCall: () -> Unit = {},
     onToggleActiveCallMute: () -> Unit = {},
     onEndActiveCall: () -> Unit = {},
@@ -1283,6 +1286,9 @@ fun HomeScreen(
                         onRevokeSession = onRevokeSession,
                         onSetBackupSchedule = onSetBackupSchedule,
                         onToggle24HourFormat = onToggle24HourFormat,
+                        onRotateQrToken = onRotateQrToken,
+                        onResolveQrLink = onResolveQrLink,
+                        onSaveProxyConfig = onSaveProxyConfig,
                         onQuickLockApp = {
                             if (state.isAppLockEnabled) {
                                 onLockAppNow()

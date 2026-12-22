@@ -549,6 +549,9 @@ class MainActivity : ComponentActivity() {
                             onRevokeSession = { sid -> viewModel.revokeSession(sid) },
                             onSetBackupSchedule = { mode -> viewModel.setBackupSchedule(mode) },
                             onToggle24HourFormat = { viewModel.setUse24HourFormat(!state.use24HourFormat) },
+                            onRotateQrToken = { viewModel.rotateOpaqueQrToken() },
+                            onResolveQrLink = { link -> viewModel.resolveQrLinkOrToken(link) },
+                            onSaveProxyConfig = { en, h, p, t -> viewModel.saveProxyConfig(en, h, p, t) },
                             onRestoreActiveCall = {
                                 viewModel.restoreActiveCall()
                             },
@@ -894,6 +897,16 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_VIEW) {
+            val data = intent.data
+            if (data != null && data.scheme == "wasl" && data.host == "connect") {
+                val token = data.getQueryParameter("t").orEmpty()
+                if (token.isNotBlank()) {
+                    viewModel.resolveQrLinkOrToken(token)
+                }
+                return
+            }
+        }
         when (intent?.action) {
             CallNotificationManager.ACTION_ACCEPT_CALL -> {
                 val callId = intent.getStringExtra(CallNotificationManager.EXTRA_CALL_ID).orEmpty()

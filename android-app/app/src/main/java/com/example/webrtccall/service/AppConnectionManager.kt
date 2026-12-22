@@ -356,6 +356,8 @@ object AppConnectionManager {
 
     @Volatile
     var onUsernameLookupCallback: ((found: Boolean, user: OnlineUser?, username: String) -> Unit)? = null
+    @Volatile
+    var onQrTokenResolvedCallback: ((found: Boolean, userId: String?, name: String?, publicKey: String?) -> Unit)? = null
 
     interface GroupCallEventDelegate {
         fun onGroupCallPeers(roomId: String, peers: List<GroupCallPeer>)
@@ -437,6 +439,7 @@ object AppConnectionManager {
                         signalingClient?.sendHealthPing()
                         startPingMonitor()
                         syncLocalProfileToServer(ctx)
+                        signalingClient?.sendRegisterQrToken(storage.getOrCreateOpaqueQrToken())
                         val knownPhones = storage.getAllKnownPeerPhones()
                         if (knownPhones.isNotEmpty()) {
                             val hashes = knownPhones.mapNotNull { CallStorage.hashPhoneCoreSha256(it) }.distinct()
@@ -844,6 +847,13 @@ object AppConnectionManager {
 
                 override fun onActiveSessionsUpdated(sessions: List<com.example.webrtccall.model.ActiveSessionItem>) {
                     _activeSessions.value = sessions
+                }
+
+                override fun onQrTokenResolved(found: Boolean, userId: String?, name: String?, publicKey: String?) {
+                    if (found && !userId.isNullOrBlank() && !publicKey.isNullOrBlank()) {
+                        crypto.savePeerPublicKey(CallStorage.normalizePhone(userId), publicKey)
+                    }
+                    onQrTokenResolvedCallback?.invoke(found, userId, name, publicKey)
                 }
 
                 override fun onSealedMessageReceived(id: String, sealedEnvelope: String, timestamp: Long) {
@@ -1397,6 +1407,14 @@ object AppConnectionManager {
 
     fun revokeSession(sessionId: String) {
         signalingClient?.sendRevokeSession(sessionId)
+    }
+
+    fun registerOpaqueQrToken(token: String) {
+        signalingClient?.sendRegisterQrToken(token)
+    }
+
+    fun resolveOpaqueQrToken(token: String) {
+        signalingClient?.sendResolveQrToken(token)
     }
 
     fun notifyMessagesChanged() {
