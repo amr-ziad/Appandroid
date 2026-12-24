@@ -74,7 +74,7 @@ object OfflineNearbyMeshManager {
     @Volatile
     private var appContext: Context? = null
 
-    private val seenCache = WaslMeshProtocol.SeenPacketCache(4000)
+    private val seenCache = WaslMeshProtocol.SeenPacketCache(8000)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var beaconJob: Job? = null
     private var udpListenJob: Job? = null
@@ -104,9 +104,21 @@ object OfflineNearbyMeshManager {
         msgId: String,
         senderId: String,
         senderName: String,
+        senderPubKey: String?,
         kindRaw: String,
         body: String,
         durationSec: Int,
+        timestampMillis: Long
+    ) -> Unit)? = null
+
+    @Volatile
+    private var offlineGroupMessageListener: ((
+        roomId: String,
+        msgId: String,
+        senderId: String,
+        senderName: String,
+        encryptedOrPlainBody: String,
+        kindRaw: String,
         timestampMillis: Long
     ) -> Unit)? = null
 
@@ -238,6 +250,7 @@ object OfflineNearbyMeshManager {
             msgId: String,
             senderId: String,
             senderName: String,
+            senderPubKey: String?,
             kindRaw: String,
             body: String,
             durationSec: Int,
@@ -245,6 +258,63 @@ object OfflineNearbyMeshManager {
         ) -> Unit
     ) {
         offlineDirectChatListener = listener
+    }
+
+    fun setOfflineGroupMessageListener(
+        listener: (
+            roomId: String,
+            msgId: String,
+            senderId: String,
+            senderName: String,
+            encryptedOrPlainBody: String,
+            kindRaw: String,
+            timestampMillis: Long
+        ) -> Unit
+    ) {
+        offlineGroupMessageListener = listener
+    }
+
+    /**
+     * Hybrid Intranet / Offline Mesh Group Message:
+     * Broadcasts an encrypted group message over Wi-Fi / Wi-Fi Direct / BLE / Classic BT / LoRa
+     * so teams and families keep chatting in the EXACT SAME group even with 0% internet!
+     */
+    fun sendOfflineGroupMessage(
+        roomId: String,
+        msgId: String,
+        senderId: String,
+        senderName: String,
+        encryptedBody: String,
+        kindRaw: String,
+        timestampMillis: Long
+    ) {
+        if (roomId.isBlank() || encryptedBody.isBlank()) return
+        val json = JSONObject().apply {
+            put("roomId", roomId)
+            put("id", msgId)
+            put("fromId", senderId.ifBlank { myActualUserId })
+            put("fromName", senderName.ifBlank { myDisplayName })
+            put("body", encryptedBody)
+            put("kind", kindRaw)
+            put("ts", timestampMillis)
+        }.toString()
+        val outerEnc = GroupCryptoManager.encryptWithKeyBase64(activeMeshKeyB64, json)
+        val packet = WaslMeshProtocol.MeshPacket(
+            packetId = "grp_$msgId",
+            recipientHash = WaslMeshProtocol.BROADCAST_RECIPIENT,
+            ttl = _maxHops.value,
+            hops = 0,
+            createdAtMillis = timestampMillis,
+            expiresAtMillis = System.currentTimeMillis() + WaslMeshProtocol.DEFAULT_CARRY_TTL_MS,
+            encryptedPayload = "${WaslMeshProtocol.OFFLINE_GRP_PAYLOAD_PREFIX}$outerEnc"
+        )
+        seenCache.markIfNew(packet.packetId)
+        appContext?.let { WaslMeshStore.getInstance(it).savePacket(packet) }
+        refreshCarryCount()
+        scope.launch {
+            val frame = WaslMeshProtocol.encodeWireFrame(packet)
+            dispatchFrameSmart(frame, allowBle = (encryptedBody.length <= 1600), allowLora = (encryptedBody.length <= 160))
+        }
     }
 
     fun registerOfflinePeerRoute(route: OfflinePeerRoute) {
@@ -269,10 +339,14 @@ object OfflineNearbyMeshManager {
     ) {
         if (body.isBlank()) return
         val route = offlinePeerRoutes[targetPeerId]
+        val myPubKey = appContext?.let {
+            runCatching { com.example.webrtccall.security.DeviceCryptoManager(it).getDevicePublicKeyBase64() }.getOrNull()
+        }.orEmpty()
         val json = JSONObject().apply {
             put("id", msgId)
             put("fromId", senderId.ifBlank { myActualUserId.ifBlank { myNodeId } })
             put("fromName", senderName.ifBlank { myDisplayName })
+            if (myPubKey.isNotBlank()) put("pubKey", myPubKey)
             put("toId", targetPeerId)
             put("kind", kindRaw)
             put("body", body)
@@ -373,8 +447,14 @@ object OfflineNearbyMeshManager {
         start(context, displayName, myPhone)
     }
 
-    fun start(context: Context, displayName: String, myPhoneOrId: String = "") {
-        if (_isActive.value) return
+    fun start(context: Context, displayName: String, myPhoneOrId: String = "", forceRestartTransports: Boolean = false) {
+        if (_isActive.value) {
+            if (forceRestartTransports) {
+                stop()
+            } else {
+                return
+            }
+        }
         val ctx = context.applicationContext
         appContext = ctx
         myDisplayName = displayName.ifBlank {
@@ -398,6 +478,14 @@ object OfflineNearbyMeshManager {
             sharedWalkiePlayer = com.example.webrtccall.media.VoiceNoteManager(ctx)
         }
 
+        // Start real-time Bluetooth/Location hardware state watcher so toggling BT ON auto-resumes instantly!
+        WaslBleMeshTransport.startHardwareStateWatcher(ctx) {
+            if (_isActive.value) {
+                scope.launch {
+                    start(ctx, myDisplayName, myActualUserId, forceRestartTransports = true)
+                }
+            }
+        }
         // Start BLE GATT Mesh Server + Discovery + LoRa GATT listener + Wi-Fi Direct Auto-Bridge
         WaslWifiDirectTransport.start(ctx) { groupOwnerIp ->
             val p2pPeer = NearbyPeer("wfd_$groupOwnerIp", "Wi-Fi Direct", groupOwnerIp, System.currentTimeMillis())
@@ -830,7 +918,8 @@ object OfflineNearbyMeshManager {
                         if (ctx != null && _isRelayEnabled.value && !isBatteryCriticallyLow(ctx)) {
                             val missing = WaslMeshStore.getInstance(ctx).loadActivePackets()
                                 .filter { it.packetId !in remoteIds && it.packetId !in killedPacketIds }
-                                .take(60)
+                                .sortedBy { packetPriority(it) }
+                                .take(80)
                             missing.forEach { pkt ->
                                 writer.write(WaslMeshProtocol.encodeWireFrame(pkt))
                                 writer.write("\n")
@@ -971,6 +1060,7 @@ object OfflineNearbyMeshManager {
                 if (obj != null) {
                     val fromId = obj.optString("fromId")
                     val fromName = obj.optString("fromName", fromId)
+                    val fromPubKey = obj.optString("pubKey").takeIf { it.length >= 20 }
                     val toId = obj.optString("toId")
                     val msgId = obj.optString("id", packet.packetId)
                     val kindRaw = obj.optString("kind", "TEXT")
@@ -989,8 +1079,29 @@ object OfflineNearbyMeshManager {
                             registerOfflinePeerRoute(OfflinePeerRoute(fromId, fromName, ipAddress = sourceIp))
                         }
                         _directDeliveredCount.update { it + 1 }
-                        offlineDirectChatListener?.invoke(msgId, fromId, fromName, kindRaw, body, dur, ts)
+                        offlineDirectChatListener?.invoke(msgId, fromId, fromName, fromPubKey, kindRaw, body, dur, ts)
                         if (isForMeDirect) return
+                    }
+                }
+            }
+        }
+
+        // 3c. Hybrid Intranet / Offline Mesh Group Message
+        if (packet.encryptedPayload.startsWith(WaslMeshProtocol.OFFLINE_GRP_PAYLOAD_PREFIX)) {
+            val encGrp = packet.encryptedPayload.removePrefix(WaslMeshProtocol.OFFLINE_GRP_PAYLOAD_PREFIX)
+            val decJson = GroupCryptoManager.decryptWithKeyBase64(activeMeshKeyB64, encGrp)
+            if (!decJson.isNullOrBlank()) {
+                val obj = runCatching { JSONObject(decJson) }.getOrNull()
+                if (obj != null) {
+                    val roomId = obj.optString("roomId")
+                    val msgId = obj.optString("id")
+                    val fromId = obj.optString("fromId")
+                    val fromName = obj.optString("fromName", fromId)
+                    val body = obj.optString("body")
+                    val kindRaw = obj.optString("kind", "TEXT")
+                    val ts = obj.optLong("ts", packet.createdAtMillis)
+                    if (roomId.isNotBlank() && body.isNotBlank() && fromId != myActualUserId) {
+                        offlineGroupMessageListener?.invoke(roomId, msgId, fromId, fromName, body, kindRaw, ts)
                     }
                 }
             }
@@ -999,7 +1110,8 @@ object OfflineNearbyMeshManager {
         val isSpecialPacket = packet.encryptedPayload.startsWith(WaslMeshProtocol.BRIDGE_PAYLOAD_PREFIX) ||
             packet.encryptedPayload.startsWith(WaslMeshProtocol.ACK_PAYLOAD_PREFIX) ||
             packet.encryptedPayload.startsWith(WaslMeshProtocol.CALL_SIG_PAYLOAD_PREFIX) ||
-            packet.encryptedPayload.startsWith(WaslMeshProtocol.OFFLINE_DM_PAYLOAD_PREFIX)
+            packet.encryptedPayload.startsWith(WaslMeshProtocol.OFFLINE_DM_PAYLOAD_PREFIX) ||
+            packet.encryptedPayload.startsWith(WaslMeshProtocol.OFFLINE_GRP_PAYLOAD_PREFIX)
 
         if (isForMe && !isSpecialPacket) {
             val decrypted = GroupCryptoManager.decryptWithKeyBase64(activeMeshKeyB64, packet.encryptedPayload)
@@ -1073,11 +1185,20 @@ object OfflineNearbyMeshManager {
         }
     }
 
+    private fun packetPriority(pkt: WaslMeshProtocol.MeshPacket): Int = when {
+        pkt.encryptedPayload.startsWith(WaslMeshProtocol.ACK_PAYLOAD_PREFIX) -> 0
+        pkt.encryptedPayload.startsWith(WaslMeshProtocol.BRIDGE_PAYLOAD_PREFIX) -> 1
+        pkt.encryptedPayload.startsWith(WaslMeshProtocol.OFFLINE_DM_PAYLOAD_PREFIX) -> 2
+        else -> 3
+    }
+
     private fun syncCarryQueueToPeer(peer: NearbyPeer) {
         val ctx = appContext ?: return
         val store = WaslMeshStore.getInstance(ctx)
         val localIds = store.loadActivePacketIds()
-        val carried = store.loadActivePackets().filter { it.packetId !in killedPacketIds }
+        val carried = store.loadActivePackets()
+            .filter { it.packetId !in killedPacketIds }
+            .sortedBy { packetPriority(it) }
         runCatching {
             Socket(peer.ipAddress, TCP_CHAT_PORT).use { sock ->
                 sock.soTimeout = 5000
@@ -1085,8 +1206,8 @@ object OfflineNearbyMeshManager {
                 val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
                 // 1. Send Inventory Sync header so peer only returns packets we DON'T have
                 writer.write("${WaslMeshProtocol.INV_HAVE_PREFIX}${localIds.take(150).joinToString(",")}\n")
-                // 2. Push our carried packets
-                carried.take(60).forEach { pkt ->
+                // 2. Push our carried packets (DM & ACK prioritized first!)
+                carried.take(80).forEach { pkt ->
                     writer.write(WaslMeshProtocol.encodeWireFrame(pkt))
                     writer.write("\n")
                 }

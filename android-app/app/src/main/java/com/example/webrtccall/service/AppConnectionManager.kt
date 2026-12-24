@@ -501,8 +501,40 @@ object AppConnectionManager {
                 signalingClient?.sendMeshAckReceived(msgId)
             }
         }
-        OfflineNearbyMeshManager.setOfflineDirectChatListener { msgId, senderId, senderName, kindRaw, body, durationSec, ts ->
-            handleIncomingOfflineDirectChat(ctx, msgId, senderId, senderName, kindRaw, body, durationSec, ts)
+        OfflineNearbyMeshManager.setOfflineDirectChatListener { msgId, senderId, senderName, senderPubKey, kindRaw, body, durationSec, ts ->
+            handleIncomingOfflineDirectChat(ctx, msgId, senderId, senderName, senderPubKey, kindRaw, body, durationSec, ts)
+        }
+        OfflineNearbyMeshManager.setOfflineGroupMessageListener { roomId, msgId, senderId, senderName, encryptedBody, kindRaw, ts ->
+            val targetRoom = _rooms.value.firstOrNull { it.id == roomId } ?: return@setOfflineGroupMessageListener
+            val gc = getGroupCrypto(ctx)
+            val decryptedText = if (encryptedBody.startsWith(GroupCryptoManager.PREFIX)) {
+                gc.decryptForRoom(roomId, encryptedBody)
+            } else {
+                encryptedBody
+            }
+            val roomMsg = RoomMessage(
+                id = msgId,
+                roomId = roomId,
+                senderPhone = senderId,
+                senderName = senderName,
+                text = decryptedText,
+                kind = MessageKind.fromRaw(kindRaw),
+                timestampMillis = ts
+            )
+            _rooms.update { list ->
+                list.map { r ->
+                    if (r.id == roomId && r.messages.none { it.id == msgId }) {
+                        r.copy(messages = (r.messages + roomMsg).takeLast(120))
+                    } else r
+                }
+            }
+            CallStorage(ctx).saveRooms(_rooms.value)
+            CallNotificationManager.showChatMessageNotification(
+                context = ctx,
+                peerPhone = senderId,
+                peerName = "${targetRoom.name} • $senderName",
+                messageText = "📡 $decryptedText"
+            )
         }
         startNetworkHealthWatcher(ctx)
         val storage = CallStorage(ctx)
@@ -1032,6 +1064,7 @@ object AppConnectionManager {
         msgId: String,
         senderId: String,
         senderName: String,
+        senderPubKey: String?,
         kindRaw: String,
         body: String,
         durationSec: Int,
@@ -1043,6 +1076,16 @@ object AppConnectionManager {
         val normFrom = if (senderId.startsWith("bt_") || senderId.startsWith("offline_")) senderId
         else CallStorage.normalizePhone(senderId).ifBlank { senderId }
         if (storage.isPhoneBlocked(normFrom)) return
+        // Auto Public Key Handshake: cache sender's ECDH P-256 public key immediately for full E2EE!
+        if (!senderPubKey.isNullOrBlank() && !normFrom.startsWith("bt_") && !normFrom.startsWith("offline_")) {
+            getCrypto(ctx).savePeerPublicKey(normFrom, senderPubKey)
+            // Seamless Online <-> Offline Thread Merge: merge any temporary bt_/offline_ thread with same name
+            storage.buildChatThreads(emptySet(), emptyMap(), emptyMap(), emptySet())
+                .filter { (it.peerPhone.startsWith("bt_") || it.peerPhone.startsWith("offline_")) && it.peerName.equals(senderName, ignoreCase = true) }
+                .forEach { oldThread ->
+                    storage.mergeLocalOfflineThreadIntoPhone(oldThread.peerPhone, normFrom, senderName)
+                }
+        }
         val resolvedName = CallStorage.findSavedContactName(normFrom, storage.getSavedContactsMap())
             ?: senderName.ifBlank { normFrom }
         val kind = MessageKind.fromRaw(kindRaw)
@@ -1484,7 +1527,43 @@ object AppConnectionManager {
         } else {
             text
         }
-        signalingClient?.sendRoomMessage(roomId, id, wireText, kind, mediaData, fileName, topicName, pollQuestion, pollOptions, quizCorrectIndex)
+        if (signalingClient?.isConnected() == true) {
+            signalingClient?.sendRoomMessage(roomId, id, wireText, kind, mediaData, fileName, topicName, pollQuestion, pollOptions, quizCorrectIndex)
+        } else if (ctx != null && wireText.isNotBlank()) {
+            // Hybrid Intranet / Offline Mesh Group Delivery (0% Internet!)
+            val myStorage = CallStorage(ctx)
+            val myId = currentPhone.ifBlank { myStorage.getUserId() }
+            val myName = myStorage.getUserName().ifBlank { myId }
+            if (!OfflineNearbyMeshManager.isActive.value) {
+                OfflineNearbyMeshManager.start(ctx, myName, myId)
+            }
+            val localRoomMsg = RoomMessage(
+                id = id,
+                roomId = roomId,
+                senderPhone = myId,
+                senderName = myName,
+                text = text,
+                kind = MessageKind.fromRaw(kind),
+                timestampMillis = System.currentTimeMillis()
+            )
+            _rooms.update { list ->
+                list.map { r ->
+                    if (r.id == roomId && r.messages.none { it.id == id }) {
+                        r.copy(messages = (r.messages + localRoomMsg).takeLast(120))
+                    } else r
+                }
+            }
+            myStorage.saveRooms(_rooms.value)
+            OfflineNearbyMeshManager.sendOfflineGroupMessage(
+                roomId = roomId,
+                msgId = id,
+                senderId = myId,
+                senderName = myName,
+                encryptedBody = wireText,
+                kindRaw = kind,
+                timestampMillis = localRoomMsg.timestampMillis
+            )
+        }
     }
 
     fun sendGroupCallRaiseHand(roomId: String, raised: Boolean) {

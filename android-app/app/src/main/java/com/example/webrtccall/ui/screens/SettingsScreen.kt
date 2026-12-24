@@ -73,6 +73,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -188,6 +189,9 @@ fun TelegramFullSettingsScreen(
     var vaultPinSetupDraft by remember { mutableStateOf("") }
     var showProxySheet by remember { mutableStateOf(false) }
     var showNearbyMeshSheet by remember { mutableStateOf(false) }
+    var showInstructionsSheet by remember { mutableStateOf(false) }
+    var showLanMigrationSheet by remember { mutableStateOf(false) }
+    var showLanMigrationScanner by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
     var pinDraft by remember { mutableStateOf("") }
 
@@ -369,6 +373,14 @@ fun TelegramFullSettingsScreen(
             )
             HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
             TelegramSettingsRow(
+                icon = Icons.Rounded.QrCode2,
+                iconBg = Color(0xFF8B5CF6),
+                title = "نقل المحادثات لهاتف جديد (Wi-Fi + QR)",
+                subtitle = "نقل كامل ومشفّر بين هاتفين بدون إنترنت ولا سحابة",
+                onClick = { showLanMigrationSheet = true }
+            )
+            HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
+            TelegramSettingsRow(
                 icon = Icons.Rounded.Info,
                 iconBg = Color(0xFF8B5CF6),
                 title = state.localBio.ifBlank { "أضف نبذة تعريفية عنك..." },
@@ -415,6 +427,55 @@ fun TelegramFullSettingsScreen(
                     onRefreshStorageStats()
                     showStorageDialog = true
                 }
+            )
+            HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
+            val batteryCtx = androidx.compose.ui.platform.LocalContext.current
+            val isIgnoringBattery = remember {
+                runCatching {
+                    val pm = batteryCtx.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+                    android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.M ||
+                        pm?.isIgnoringBatteryOptimizations(batteryCtx.packageName) == true
+                }.getOrDefault(true)
+            }
+            TelegramSettingsRow(
+                icon = Icons.Rounded.Shield,
+                iconBg = if (isIgnoringBattery) Color(0xFF10B981) else Color(0xFFF59E0B),
+                title = "ثبات العمل في الخلفية والرادار",
+                subtitle = if (isIgnoringBattery) "مستثنى من إغلاق البطارية ✓ (يعمل بسلاسة)" else "اضغط للاستثناء حتى لا يغلق النظام الرادار والمكالمات",
+                onClick = {
+                    runCatching {
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                            val intent = android.content.Intent(
+                                android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                android.net.Uri.parse("package:${batteryCtx.packageName}")
+                            ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            batteryCtx.startActivity(intent)
+                        }
+                    }.onFailure {
+                        runCatching {
+                            batteryCtx.startActivity(
+                                android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                    }
+                }
+            )
+            HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
+            TelegramSettingsRow(
+                icon = Icons.Rounded.QrCode2,
+                iconBg = Color(0xFF8B5CF6),
+                title = "نقل المحادثات لهاتف جديد (Wi-Fi + QR)",
+                subtitle = "نقل كامل ومشفّر بين هاتفين بدون إنترنت ولا سحابة",
+                onClick = { showLanMigrationSheet = true }
+            )
+            HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
+            TelegramSettingsRow(
+                icon = Icons.Rounded.Info,
+                iconBg = Color(0xFF0EA5E9),
+                title = "تعليمات",
+                subtitle = "شرح مختصر وبسيط لكل ميزات تطبيق وَصل",
+                onClick = { showInstructionsSheet = true }
             )
             HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
             TelegramSettingsRow(
@@ -986,6 +1047,124 @@ fun TelegramFullSettingsScreen(
             localUserId = state.localUserId,
             onDismiss = { showNearbyMeshSheet = false }
         )
+    }
+
+    if (showLanMigrationSheet) {
+        val migCtx = androidx.compose.ui.platform.LocalContext.current
+        val migScope = androidx.compose.runtime.rememberCoroutineScope()
+        val migStatus by com.example.webrtccall.service.WaslLanMigrationManager.status.collectAsState()
+        val migQr by com.example.webrtccall.service.WaslLanMigrationManager.qrPayload.collectAsState()
+        androidx.compose.runtime.DisposableEffect(Unit) {
+            onDispose { com.example.webrtccall.service.WaslLanMigrationManager.stopSenderServer() }
+        }
+        WaslBottomSheet(
+            title = "نقل المحادثات لهاتف جديد",
+            subtitle = "مباشرةً عبر Wi-Fi + QR مشفّر بدون إنترنت ولا سحابة",
+            onDismiss = {
+                com.example.webrtccall.service.WaslLanMigrationManager.stopSenderServer()
+                showLanMigrationSheet = false
+            }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(migStatus, color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                if (!migQr.isNullOrBlank()) {
+                    val bmp = remember(migQr) {
+                        com.example.webrtccall.security.RealQrCodeEncoder.renderBitmap(migQr!!, sizePx = 560)
+                    }
+                    Surface(color = Color.White, shape = RoundedCornerShape(14.dp), modifier = Modifier.size(190.dp)) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = "QR نقل المحادثات",
+                            modifier = Modifier.fillMaxSize().padding(8.dp)
+                        )
+                    }
+                }
+                Button(
+                    onClick = { com.example.webrtccall.service.WaslLanMigrationManager.startSenderServer(migCtx) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                ) {
+                    Text("أنا الهاتف القديم (توليد رمز QR للنقل)", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = { showLanMigrationScanner = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("أنا الهاتف الجديد (مسح رمز QR بالكاميرا)", color = AcceptGreen, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+
+    if (showLanMigrationScanner) {
+        val migCtx = androidx.compose.ui.platform.LocalContext.current
+        val migScope = androidx.compose.runtime.rememberCoroutineScope()
+        com.example.webrtccall.ui.components.WaslQrCameraScannerSheet(
+            title = "مسح رمز نقل المحادثات",
+            subtitle = "وجّه الكاميرا نحو شاشة هاتفك القديم المتصل بنفس Wi-Fi",
+            onQrDecoded = { scanned ->
+                showLanMigrationScanner = false
+                migScope.launch {
+                    val (_, msg) = com.example.webrtccall.service.WaslLanMigrationManager.receiveAndRestore(migCtx, scanned)
+                    android.widget.Toast.makeText(migCtx, msg, android.widget.Toast.LENGTH_LONG).show()
+                }
+            },
+            onDismiss = { showLanMigrationScanner = false }
+        )
+    }
+
+    if (showInstructionsSheet) {
+        val guideItems = listOf(
+            "💬 المحادثات والمكالمات اليومية" to
+                "تواصل برسائل نصية وصوتية وصور وفيديوهات وملفات وموقع جغرافي ومكالمات صوت وفيديو عالية الجودة، وكلها محمية تلقائياً بين جهازك وجهاز الطرف الآخر دون أن يطّلع عليها أحد.",
+            "📡 التواصل بدون إنترنت (الرادار المحلي)" to
+                "افتح الرادار من الشريط العلوي واضغط «تشغيل الرادار». سيظهر لك فوراً مستخدمو «وَصل» القريبون منك بالاسم والمسافة التقريبية بالأمتار، ومع أي شخص يظهر اضغط «محادثة» لفتح محادثته فوراً بدون إنترنت.",
+            "🔗 كيف تعمل القفزات (افتراضي 64 وحتى 128 قفزة)؟" to
+                "إذا كان صديقك بعيداً أو بدون إنترنت، تنتقل رسالتك تلقائياً وبأمان عبر هواتف مستخدمي «وَصل» القريبين (حتى 64 أو 128 قفزة ولمدة 72 ساعة) دون أن يقرأها أي وسيط، وأول هاتف يتصل بالإنترنت يمرّرها للخادم تلقائياً.",
+            "📷 التعارف الفوري بدون إنترنت (رمز QR)" to
+                "من داخل الرادار اضغط أيقونة المفتاح لعرض رمز QR الخاص بك أو اضغط «مسح QR صديق بالكاميرا» لمسح رمز صديقك وبدء المحادثة والمكالمات المحلية معه فوراً دون الحاجة لأي إنترنت مسبق.",
+            "🎙️ اللاسلكي الصوتي والغرف المحلية" to
+                "داخل الرادار يمكنك الضغط مطوّلاً على زر اللاسلكي للتحدث وإفلاته للإرسال الفوري لكل من حولك، أو إنشاء غرفة محلية خاصة والانضمام لها عبر رمز QR.",
+            "🛡️ الخصوصية والخزنة السرية وخريطة القرب" to
+                "يمكنك قفل التطبيق بالبصمة أو PIN، إخفاء محادثات خاصة داخل الخزنة السرية، وفتح خريطة القرب والوسطاء مباشرةً بالبصمة والتوثيق التشفيري لجهازك دون الحاجة لكلمة مرور يدوية.",
+            "🔋 نصيحة مهمة لأفضل أداء وثبات" to
+                "فعّل خيار «ثبات العمل في الخلفية والرادار» في الإعدادات لمنع إغلاق التطبيق عند قفل الشاشة، وعلى الأجهزة القديمة مثل Galaxy J6 تأكد من تشغيل البلوتوث والموقع (GPS) معاً عند استخدام الرادار."
+        )
+        WaslBottomSheet(
+            title = "تعليمات استخدام وَصل",
+            subtitle = "دليل مختصر وبسيط لكل ميزات التطبيق",
+            onDismiss = { showInstructionsSheet = false }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                guideItems.forEach { (heading, desc) ->
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.bg,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = heading,
+                                color = colors.accent,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = desc,
+                                color = colors.textPrimary,
+                                fontSize = 12.sp,
+                                lineHeight = 18.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // --- Advanced Customization, Privacy Exceptions, Auto-Lock, Auto-Cache & Power Saving ---

@@ -54,6 +54,9 @@ data class BleNearbyDevice(
     val isLoraBridge: Boolean,
     val recipientHash: String = "",
     val isClassicBt: Boolean = false,
+    val hasWaslApp: Boolean = false,
+    val isProbingWasl: Boolean = false,
+    val estimatedMeters: Float = 0f,
     val lastSeenMillis: Long = System.currentTimeMillis()
 )
 
@@ -88,6 +91,15 @@ object WaslBleMeshTransport {
     private val _bleStatus = MutableStateFlow("غير نشط")
     val bleStatus: StateFlow<String> = _bleStatus.asStateFlow()
 
+    private val _isBluetoothEnabled = MutableStateFlow(true)
+    val isBluetoothEnabled: StateFlow<Boolean> = _isBluetoothEnabled.asStateFlow()
+
+    private val _isLocationEnabled = MutableStateFlow(true)
+    val isLocationEnabled: StateFlow<Boolean> = _isLocationEnabled.asStateFlow()
+
+    private var hardwareStateReceiver: BroadcastReceiver? = null
+    private var onAutoResumeBtCallback: (() -> Unit)? = null
+
     private var activeAdapter: BluetoothAdapter? = null
     private var activeContext: Context? = null
     private var scanCallback: ScanCallback? = null
@@ -96,6 +108,7 @@ object WaslBleMeshTransport {
     private var classicServerSocket: BluetoothServerSocket? = null
     private var classicServerJob: Job? = null
     private var classicDiscoveryReceiver: BroadcastReceiver? = null
+    private var sdpUuidReceiver: BroadcastReceiver? = null
     private val btScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var loraGatt: BluetoothGatt? = null
     private var loraRxChar: BluetoothGattCharacteristic? = null
@@ -127,6 +140,65 @@ object WaslBleMeshTransport {
         }.getOrDefault(true)
     }
 
+    /**
+     * Real-Time Hardware State Watcher:
+     * Instantly detects when Bluetooth or GPS/Location is turned ON or OFF and notifies the UI
+     * + auto-restarts BLE/RFCOMM discovery the millisecond Bluetooth turns back ON!
+     */
+    fun startHardwareStateWatcher(context: Context, onBluetoothTurnedOn: (() -> Unit)? = null) {
+        val ctx = context.applicationContext
+        if (onBluetoothTurnedOn != null) onAutoResumeBtCallback = onBluetoothTurnedOn
+        val bm = ctx.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        val btOn = bm?.adapter?.isEnabled == true
+        _isBluetoothEnabled.value = btOn
+        _isLocationEnabled.value = isLocationEnabledForLegacyScan(ctx)
+        if (!btOn) {
+            _bleStatus.value = "البلوتوث مغلق — فعّله للتواصل القريب"
+        }
+        if (hardwareStateReceiver != null) return
+        val rcv = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    BluetoothAdapter.ACTION_STATE_CHANGED -> {
+                        val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+                        when (state) {
+                            BluetoothAdapter.STATE_ON -> {
+                                _isBluetoothEnabled.value = true
+                                _bleStatus.value = "تم تشغيل البلوتوث — جارٍ التنشيط..."
+                                onAutoResumeBtCallback?.invoke()
+                            }
+                            BluetoothAdapter.STATE_OFF, BluetoothAdapter.STATE_TURNING_OFF -> {
+                                _isBluetoothEnabled.value = false
+                                _blePeers.value = emptyList()
+                                _bleStatus.value = "البلوتوث مغلق — فعّله للتواصل القريب"
+                            }
+                        }
+                    }
+                    LocationManager.PROVIDERS_CHANGED_ACTION -> {
+                        val locOn = isLocationEnabledForLegacyScan(ctx)
+                        _isLocationEnabled.value = locOn
+                        if (locOn && _isBluetoothEnabled.value) {
+                            onAutoResumeBtCallback?.invoke()
+                        }
+                    }
+                }
+            }
+        }
+        hardwareStateReceiver = rcv
+        val filter = IntentFilter().apply {
+            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+            addAction(LocationManager.PROVIDERS_CHANGED_ACTION)
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ctx.registerReceiver(rcv, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                ctx.registerReceiver(rcv, filter)
+            }
+        }
+    }
+
     @SuppressLint("MissingPermission")
     fun start(
         context: Context,
@@ -151,8 +223,10 @@ object WaslBleMeshTransport {
         activeContext = context.applicationContext
         _bleStatus.value = "يبحث عبر البلوتوث (BLE + كلاسيكي)..."
 
-        // 0a. Start Universal Classic Bluetooth RFCOMM Server (works on 100% of phones including Galaxy J6 / Android 6-15!)
-        startClassicBluetoothServerAndDiscovery(context.applicationContext, adapter)
+        // 0a. Start Universal Classic Bluetooth RFCOMM Server + load already-paired devices
+        //     (NOTE: We do NOT auto-call adapter.startDiscovery() here because 12s Classic Inquiry
+        //      starves the BLE scanner on Galaxy J6 / Exynos 7870 combo chips!)
+        startClassicBluetoothServerAndPairedPeers(context.applicationContext, adapter)
 
         // 0b. Start BLE GATT Server so nearby Wasl phones can push encrypted Mesh frames with ZERO Wi-Fi!
         runCatching {
@@ -281,7 +355,19 @@ object WaslBleMeshTransport {
                         }
                         val now = System.currentTimeMillis()
                         val cleanHash = if (peerHash == "0000000000000000") "" else peerHash
-                        val item = BleNearbyDevice(addr, label, result.rssi, isLora, cleanHash, isClassicBt = false, lastSeenMillis = now)
+                        val distM = estimateDistanceMeters(result.rssi)
+                        val item = BleNearbyDevice(
+                            address = addr,
+                            name = label,
+                            rssi = result.rssi,
+                            isLoraBridge = isLora,
+                            recipientHash = cleanHash,
+                            isClassicBt = false,
+                            hasWaslApp = isWasl,
+                            isProbingWasl = false,
+                            estimatedMeters = distM,
+                            lastSeenMillis = now
+                        )
                         _blePeers.update { list ->
                             list.filterNot { it.address == addr || (now - it.lastSeenMillis) > 45_000L } + item
                         }
@@ -387,7 +473,7 @@ object WaslBleMeshTransport {
     }
 
     @SuppressLint("MissingPermission")
-    private fun startClassicBluetoothServerAndDiscovery(ctx: Context, adapter: BluetoothAdapter) {
+    private fun startClassicBluetoothServerAndPairedPeers(ctx: Context, adapter: BluetoothAdapter) {
         // 1. Insecure RFCOMM Server Socket (works on Galaxy J6 / Bluetooth 2.1 - 5.4 without pairing PIN!)
         classicServerJob?.cancel()
         classicServerJob = btScope.launch {
@@ -415,7 +501,74 @@ object WaslBleMeshTransport {
             }
         }
 
-        // 2. Classic Bluetooth Discovery Receiver (finds Galaxy J6 & all nearby phones even without BLE Advertising!)
+        // 2. Register SDP UUID receiver so Classic BT devices (like Galaxy J6) are verified for WASL_CLASSIC_RFCOMM_UUID!
+        runCatching {
+            sdpUuidReceiver?.let { ctx.unregisterReceiver(it) }
+            val uuidRcv = object : BroadcastReceiver() {
+                override fun onReceive(c: Context?, intent: Intent?) {
+                    if (intent?.action == BluetoothDevice.ACTION_UUID) {
+                        @Suppress("DEPRECATION")
+                        val dev = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE) ?: return
+                        val addr = dev.address ?: return
+                        @Suppress("DEPRECATION")
+                        val parcelUuids = intent.getParcelableArrayExtra(BluetoothDevice.EXTRA_UUID)
+                        val hasWasl = parcelUuids?.any { (it as? ParcelUuid)?.uuid == WASL_CLASSIC_RFCOMM_UUID } == true
+                        _blePeers.update { list ->
+                            list.map { p ->
+                                if (p.address == addr) p.copy(hasWaslApp = p.hasWaslApp || hasWasl, isProbingWasl = false)
+                                else p
+                            }
+                        }
+                    }
+                }
+            }
+            sdpUuidReceiver = uuidRcv
+            val f = IntentFilter(BluetoothDevice.ACTION_UUID)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ctx.registerReceiver(uuidRcv, f, Context.RECEIVER_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                ctx.registerReceiver(uuidRcv, f)
+            }
+        }
+
+        // 3. Include paired (bonded) Android phones immediately & probe SDP for Wasl presence
+        runCatching {
+            val now = System.currentTimeMillis()
+            adapter.bondedDevices.orEmpty().forEach { dev ->
+                val addr = dev.address ?: return@forEach
+                val name = dev.name?.takeIf { it.isNotBlank() } ?: "جهاز مقترن ($addr)"
+                val cachedHasWasl = dev.uuids?.any { it.uuid == WASL_CLASSIC_RFCOMM_UUID } == true
+                if (!cachedHasWasl) {
+                    runCatching { dev.fetchUuidsWithSdp() }
+                }
+                val item = BleNearbyDevice(
+                    address = addr,
+                    name = name,
+                    rssi = -60,
+                    isLoraBridge = false,
+                    recipientHash = "",
+                    isClassicBt = true,
+                    hasWaslApp = cachedHasWasl,
+                    isProbingWasl = !cachedHasWasl,
+                    estimatedMeters = estimateDistanceMeters(-60),
+                    lastSeenMillis = now
+                )
+                _blePeers.update { list ->
+                    if (list.any { it.address == addr }) list else list + item
+                }
+            }
+        }
+    }
+
+    /**
+     * Manual 1-tap Classic Bluetooth Discovery for legacy devices (like Galaxy J6) when unpaired.
+     */
+    @SuppressLint("MissingPermission")
+    fun triggerLegacyClassicDiscovery(context: Context) {
+        val ctx = context.applicationContext
+        val adapter = activeAdapter ?: return
+        if (!hasBlePermissions(ctx)) return
         runCatching {
             classicDiscoveryReceiver?.let { ctx.unregisterReceiver(it) }
             val rcv = object : BroadcastReceiver() {
@@ -426,6 +579,10 @@ object WaslBleMeshTransport {
                         val addr = dev.address ?: return
                         val rssi = intent.getShortExtra(BluetoothDevice.EXTRA_RSSI, (-65).toShort()).toInt()
                         val name = dev.name?.takeIf { it.isNotBlank() } ?: "هاتف قريب ($addr)"
+                        val cachedHasWasl = dev.uuids?.any { it.uuid == WASL_CLASSIC_RFCOMM_UUID } == true
+                        if (!cachedHasWasl) {
+                            runCatching { dev.fetchUuidsWithSdp() }
+                        }
                         val now = System.currentTimeMillis()
                         val item = BleNearbyDevice(
                             address = addr,
@@ -434,12 +591,15 @@ object WaslBleMeshTransport {
                             isLoraBridge = false,
                             recipientHash = "",
                             isClassicBt = true,
+                            hasWaslApp = cachedHasWasl,
+                            isProbingWasl = !cachedHasWasl,
+                            estimatedMeters = estimateDistanceMeters(rssi),
                             lastSeenMillis = now
                         )
                         _blePeers.update { list ->
                             val existing = list.firstOrNull { it.address == addr }
                             if (existing != null && !existing.isClassicBt) list
-                            else list.filterNot { it.address == addr || (now - it.lastSeenMillis) > 90_000L } + item
+                            else list.filterNot { it.address == addr } + item
                         }
                         onBlePeerFound?.invoke(item)
                     }
@@ -455,28 +615,38 @@ object WaslBleMeshTransport {
             }
             if (adapter.isDiscovering) adapter.cancelDiscovery()
             adapter.startDiscovery()
-        }.onFailure {
-            Log.w(TAG, "Classic BT discovery skipped: ${it.message}")
+            _bleStatus.value = "يبحث بالبلوتوث الكلاسيكي (12 ثانية)..."
         }
     }
 
     /**
-     * Sends an encrypted Mesh frame to a specific Bluetooth device via Classic RFCOMM Socket
-     * (with cancelDiscovery + retry for Samsung Galaxy J6 & Android 6-15) with automatic BLE GATT fallback!
+     * Sends an encrypted Mesh frame to a specific Bluetooth device:
+     * - Classic BT peer -> Insecure RFCOMM Socket (with retry)
+     * - BLE peer -> High-MTU (512B) Sequential GATT Write Queue (waits for onCharacteristicWrite!)
      */
     @SuppressLint("MissingPermission")
     fun sendFrameToSpecificBtPeer(deviceAddress: String, frame: String) {
         val ctx = activeContext ?: return
         val adapter = activeAdapter ?: return
         if (!hasBlePermissions(ctx) || deviceAddress.isBlank()) return
+        val peerInfo = _blePeers.value.firstOrNull { it.address == deviceAddress }
+        if (peerInfo?.isClassicBt == true) {
+            sendFrameOverClassicRfcomm(adapter, deviceAddress, frame)
+        } else {
+            // BLE Random MAC: NEVER waste 6s on Classic RFCOMM — go straight to Sequential MTU-512 BLE GATT!
+            writeFrameViaBleGattSequential(ctx, adapter, deviceAddress, frame)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun sendFrameOverClassicRfcomm(adapter: BluetoothAdapter, deviceAddress: String, frame: String) {
         btScope.launch {
-            var rfcommOk = false
             for (attempt in 1..2) {
-                rfcommOk = runCatching {
+                val ok = runCatching {
                     val dev = adapter.getRemoteDevice(deviceAddress)
                     if (adapter.isDiscovering) {
                         adapter.cancelDiscovery()
-                        Thread.sleep(180L)
+                        Thread.sleep(150L)
                     }
                     dev.createInsecureRfcommSocketToServiceRecord(WASL_CLASSIC_RFCOMM_UUID).use { sock ->
                         sock.connect()
@@ -489,27 +659,40 @@ object WaslBleMeshTransport {
                     }
                     true
                 }.getOrDefault(false)
-                if (rfcommOk) break
-                Thread.sleep(260L)
-            }
-            if (!rfcommOk && frame.length <= 2048) {
-                writeFrameViaBleGatt(ctx, adapter, deviceAddress, frame)
+                if (ok) break
+                Thread.sleep(250L)
             }
         }
     }
 
+    /**
+     * Reliable Sequential BLE GATT Writer:
+     * 1) Requests MTU = 512 (so most encrypted messages fit in 1-2 packets instead of 25!)
+     * 2) Writes chunk N ONLY after onCharacteristicWrite confirms chunk N-1 (ZERO dropped chunks!)
+     */
     @SuppressLint("MissingPermission")
-    private fun writeFrameViaBleGatt(ctx: Context, adapter: BluetoothAdapter, deviceAddress: String, frame: String) {
+    private fun writeFrameViaBleGattSequential(ctx: Context, adapter: BluetoothAdapter, deviceAddress: String, frame: String) {
         val bytes = "$frame\n".toByteArray(Charsets.UTF_8)
         runCatching {
             val dev = adapter.getRemoteDevice(deviceAddress)
             dev.connectGatt(ctx, false, object : BluetoothGattCallback() {
+                private var negotiatedChunkSize = 20
+                private var offset = 0
+                private var rxChar: BluetoothGattCharacteristic? = null
+
                 override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
                     if (newState == BluetoothProfile.STATE_CONNECTED) {
-                        gatt.discoverServices()
+                        if (!gatt.requestMtu(512)) {
+                            gatt.discoverServices()
+                        }
                     } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                         runCatching { gatt.close() }
                     }
+                }
+
+                override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+                    negotiatedChunkSize = (mtu - 3).coerceIn(20, 500)
+                    gatt.discoverServices()
                 }
 
                 override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
@@ -518,29 +701,43 @@ object WaslBleMeshTransport {
                         runCatching { gatt.disconnect(); gatt.close() }
                         return
                     }
-                    runCatching {
-                        rx.writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-                        var offset = 0
-                        while (offset < bytes.size) {
-                            val end = minOf(offset + 20, bytes.size)
-                            @Suppress("DEPRECATION")
-                            rx.value = bytes.copyOfRange(offset, end)
-                            @Suppress("DEPRECATION")
-                            gatt.writeCharacteristic(rx)
-                            offset = end
-                            Thread.sleep(15L)
-                        }
-                        Thread.sleep(80L)
-                    }
-                    runCatching { gatt.disconnect(); gatt.close() }
+                    rxChar = rx
+                    rx.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                    writeNextChunk(gatt)
                 }
-            })
+
+                override fun onCharacteristicWrite(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
+                    if (status == BluetoothGatt.GATT_SUCCESS && offset < bytes.size) {
+                        writeNextChunk(gatt)
+                    } else {
+                        runCatching { gatt.disconnect(); gatt.close() }
+                    }
+                }
+
+                private fun writeNextChunk(gatt: BluetoothGatt) {
+                    val rx = rxChar ?: return
+                    if (offset >= bytes.size) {
+                        runCatching { gatt.disconnect(); gatt.close() }
+                        return
+                    }
+                    val end = minOf(offset + negotiatedChunkSize, bytes.size)
+                    val slice = bytes.copyOfRange(offset, end)
+                    offset = end
+                    @Suppress("DEPRECATION")
+                    rx.value = slice
+                    @Suppress("DEPRECATION")
+                    val started = gatt.writeCharacteristic(rx)
+                    if (!started) {
+                        runCatching { gatt.disconnect(); gatt.close() }
+                    }
+                }
+            }, BluetoothDevice.TRANSPORT_LE)
         }
     }
 
     /**
      * True Wi-Fi-less Bluetooth Mesh transfer: pushes encrypted Mesh frames to nearby peers over
-     * BOTH Classic Bluetooth RFCOMM (for Galaxy J6 & legacy Android) AND BLE GATT!
+     * BOTH Classic Bluetooth RFCOMM (paired/legacy) AND Sequential High-MTU BLE GATT!
      */
     @SuppressLint("MissingPermission")
     fun broadcastFrameOverBlePeers(frame: String) {
@@ -559,13 +756,9 @@ object WaslBleMeshTransport {
             blePeerTxLastMillis[peer.address] = now
 
             if (peer.isClassicBt) {
-                sendFrameToSpecificBtPeer(peer.address, frame)
-            } else {
-                // Try BLE GATT + Classic RFCOMM fallback automatically
-                if (frame.length <= 2048) {
-                    writeFrameViaBleGatt(ctx, adapter, peer.address, frame)
-                }
-                sendFrameToSpecificBtPeer(peer.address, frame)
+                sendFrameOverClassicRfcomm(adapter, peer.address, frame)
+            } else if (frame.length <= 4096) {
+                writeFrameViaBleGattSequential(ctx, adapter, peer.address, frame)
             }
         }
     }
@@ -576,7 +769,9 @@ object WaslBleMeshTransport {
         runCatching { advertiseCallback?.let { activeAdapter?.bluetoothLeAdvertiser?.stopAdvertising(it) } }
         runCatching { if (activeAdapter?.isDiscovering == true) activeAdapter?.cancelDiscovery() }
         runCatching { classicDiscoveryReceiver?.let { activeContext?.unregisterReceiver(it) } }
+        runCatching { sdpUuidReceiver?.let { activeContext?.unregisterReceiver(it) } }
         classicDiscoveryReceiver = null
+        sdpUuidReceiver = null
         classicServerJob?.cancel(); classicServerJob = null
         runCatching { classicServerSocket?.close() }; classicServerSocket = null
         runCatching { gattServer?.close() }
@@ -588,6 +783,17 @@ object WaslBleMeshTransport {
         disconnectLora()
         _blePeers.value = emptyList()
         _bleStatus.value = "غير نشط"
+    }
+
+    /**
+     * Log-Distance Path Loss Model for realistic indoor/outdoor distance estimation in meters:
+     * d = 10 ^ ((txPower - rssi) / (10 * n)), txPower = -59 dBm at 1m, n = 2.4.
+     */
+    fun estimateDistanceMeters(rssi: Int, txPowerDbm: Int = -59, pathLossExponent: Double = 2.4): Float {
+        if (rssi >= 0 || rssi < -115) return 0f
+        val exp = (txPowerDbm - rssi).toDouble() / (10.0 * pathLossExponent)
+        val meters = Math.pow(10.0, exp).toFloat()
+        return meters.coerceIn(0.5f, 60f)
     }
 
     private fun safeUtf8Prefix(text: String, maxBytes: Int): ByteArray {

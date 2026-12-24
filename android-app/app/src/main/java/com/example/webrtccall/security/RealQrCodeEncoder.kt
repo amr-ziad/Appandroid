@@ -38,7 +38,9 @@ object RealQrCodeEncoder {
         VersionSpec(5, 134, 86, 24, 2, intArrayOf(6, 30)),
         VersionSpec(6, 172, 108, 16, 4, intArrayOf(6, 34)),
         VersionSpec(7, 196, 124, 18, 4, intArrayOf(6, 22, 38)),
-        VersionSpec(8, 242, 154, 22, 4, intArrayOf(6, 24, 42))
+        VersionSpec(8, 242, 154, 22, 4, intArrayOf(6, 24, 42)),
+        VersionSpec(9, 292, 182, 22, 5, intArrayOf(6, 26, 46)),
+        VersionSpec(10, 346, 216, 26, 5, intArrayOf(6, 28, 50))
     )
 
     // Precomputed GF(256) log / antilog tables with primitive polynomial 0x11D
@@ -60,19 +62,22 @@ object RealQrCodeEncoder {
 
     fun encode(text: String): QrMatrix {
         val rawBytes = text.toByteArray(StandardCharsets.UTF_8)
-        // Byte mode header = 4-bit mode (0100) + 8-bit length + data bytes + 4-bit terminator
-        val spec = VERSION_SPECS.firstOrNull { rawBytes.size + 2 <= it.dataCodewords }
-            ?: VERSION_SPECS.last()
-        val payloadBytes = if (rawBytes.size + 2 <= spec.dataCodewords) {
+        // Byte mode header = 4-bit mode (0100) + 8-bit (V1..9) or 16-bit (V10+) length
+        val spec = VERSION_SPECS.firstOrNull { s ->
+            val headerBytes = if (s.version >= 10) 3 else 2
+            rawBytes.size + headerBytes <= s.dataCodewords
+        } ?: VERSION_SPECS.last()
+        val headerBytes = if (spec.version >= 10) 3 else 2
+        val payloadBytes = if (rawBytes.size + headerBytes <= spec.dataCodewords) {
             rawBytes
         } else {
-            rawBytes.copyOf(spec.dataCodewords - 2)
+            rawBytes.copyOf(spec.dataCodewords - headerBytes)
         }
 
         // 1. Build data bit stream (Byte mode 0100)
         val bits = ArrayList<Boolean>(spec.dataCodewords * 8)
         appendBits(bits, 0b0100, 4)
-        appendBits(bits, payloadBytes.size, 8)
+        appendBits(bits, payloadBytes.size, if (spec.version >= 10) 16 else 8)
         for (b in payloadBytes) {
             appendBits(bits, b.toInt() and 0xFF, 8)
         }

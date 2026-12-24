@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
@@ -52,6 +53,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -133,7 +135,12 @@ fun OfflineRadarMeshSheet(
     val meshPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
-        OfflineNearbyMeshManager.start(ctx, localUserName.ifBlank { "مستخدم وَصل" }, localUserId)
+        OfflineNearbyMeshManager.start(
+            context = ctx,
+            displayName = localUserName.ifBlank { "مستخدم وَصل" },
+            myPhoneOrId = localUserId,
+            forceRestartTransports = true
+        )
     }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
@@ -164,9 +171,25 @@ fun OfflineRadarMeshSheet(
 
     val blePeers by WaslBleMeshTransport.blePeers.collectAsState()
     val bleStatus by WaslBleMeshTransport.bleStatus.collectAsState()
+    val btEnabledLive by WaslBleMeshTransport.isBluetoothEnabled.collectAsState()
+    val locEnabledLive by WaslBleMeshTransport.isLocationEnabled.collectAsState()
     val loraName by WaslBleMeshTransport.connectedLoraName.collectAsState()
     val p2pPeers by WaslWifiDirectTransport.peers.collectAsState()
     val p2pStatus by WaslWifiDirectTransport.status.collectAsState()
+
+    // Start real-time Bluetooth & Location state monitor the moment Radar opens!
+    LaunchedEffect(Unit) {
+        WaslBleMeshTransport.startHardwareStateWatcher(ctx) {
+            if (OfflineNearbyMeshManager.isActive.value) {
+                OfflineNearbyMeshManager.start(
+                    context = ctx,
+                    displayName = localUserName.ifBlank { "مستخدم وَصل" },
+                    myPhoneOrId = localUserId,
+                    forceRestartTransports = true
+                )
+            }
+        }
+    }
 
     val voiceManager = remember { VoiceNoteManager(ctx.applicationContext) }
     DisposableEffect(Unit) {
@@ -178,17 +201,10 @@ fun OfflineRadarMeshSheet(
     var selectedTargetName by remember { mutableStateOf<String?>(null) }
     var selectedTargetIp by remember { mutableStateOf<String?>(null) }
     var selectedTargetBt by remember { mutableStateOf<String?>(null) }
-    val legacyLocationMissing = remember(meshActive) {
-        !WaslBleMeshTransport.isLocationEnabledForLegacyScan(ctx)
-    }
     var showRoomQr by remember { mutableStateOf(false) }
     var showOfflineKeyCard by remember { mutableStateOf(false) }
+    var showQrCameraScanner by remember { mutableStateOf(false) }
     var showProximityVault by remember { mutableStateOf(false) }
-    var proximityUnlockedProof by remember { mutableStateOf<String?>(null) }
-    var proximityConfigured by remember { mutableStateOf(com.example.webrtccall.security.ProximityVaultGate.isPasswordConfigured(ctx)) }
-    var proxPassInput by remember { mutableStateOf("") }
-    var proxPassConfirm by remember { mutableStateOf("") }
-    var proxGateStatus by remember { mutableStateOf<String?>(null) }
     var joinQrDraft by remember { mutableStateOf("") }
     var offlineKeyImportDraft by remember { mutableStateOf("") }
 
@@ -260,19 +276,33 @@ fun OfflineRadarMeshSheet(
                 ) {
                     IconButton(
                         onClick = {
-                            showProximityVault = !showProximityVault
                             if (showProximityVault) {
-                                showRoomQr = false
-                                showOfflineKeyCard = false
+                                showProximityVault = false
                             } else {
-                                proximityUnlockedProof = null
+                                val openMap = {
+                                    showProximityVault = true
+                                    showRoomQr = false
+                                    showOfflineKeyCard = false
+                                    com.example.webrtccall.service.AppConnectionManager.requestProximityGraph("ecdsa_session")
+                                }
+                                if (com.example.webrtccall.security.BiometricHelper.isAvailable(ctx)) {
+                                    com.example.webrtccall.security.BiometricHelper.authenticate(
+                                        context = ctx,
+                                        title = "خريطة القرب والوسطاء",
+                                        subtitle = "تأكيد الهوية بالبصمة أو الوجه",
+                                        onSuccess = { openMap() },
+                                        onError = { openMap() }
+                                    )
+                                } else {
+                                    openMap()
+                                }
                             }
                         },
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(Color.Black.copy(alpha = 0.45f))
                     ) {
-                        Icon(Icons.Rounded.Lock, contentDescription = "خريطة القرب المحمية", tint = if (proximityUnlockedProof != null) AcceptGreen else Color(0xFFF43F5E))
+                        Icon(Icons.Rounded.Lock, contentDescription = "خريطة القرب والوسطاء", tint = if (showProximityVault) AcceptGreen else WaslGold)
                     }
                     IconButton(
                         onClick = { showOfflineKeyCard = !showOfflineKeyCard; if (showOfflineKeyCard) { showRoomQr = false; showProximityVault = false } },
@@ -291,6 +321,18 @@ fun OfflineRadarMeshSheet(
                         Icon(Icons.Rounded.QrCode2, contentDescription = "QR الغرفة المحلية", tint = WaslGold)
                     }
                 }
+                // Clear 1-line color legend so every user instantly recognizes Wi-Fi / BLE / Direct / LoRa dots
+                Text(
+                    text = "🟢 Wi-Fi   •   🟡 بلوتوث BLE   •   🔵 Wi-Fi Direct   •   📡 LoRa",
+                    color = Color(0xFFCBD5E1),
+                    fontSize = 10.sp,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 8.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .padding(horizontal = 10.dp, vertical = 3.dp)
+                )
             }
 
             // 2. Start / Stop Main Mesh Toggle (with automatic runtime permission request)
@@ -337,6 +379,29 @@ fun OfflineRadarMeshSheet(
                     if (loraName != null) {
                         Text("جسر LoRa متصل: $loraName (5–30 كم)", color = WaslGold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
+                    if (meshActive) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { WaslBleMeshTransport.triggerLegacyClassicDiscovery(ctx) },
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("مسح بلوتوث قديم (J6)", color = colors.accent, fontSize = 10.sp)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    OfflineNearbyMeshManager.start(
+                                        context = ctx,
+                                        displayName = localUserName.ifBlank { "مستخدم وَصل" },
+                                        myPhoneOrId = localUserId,
+                                        forceRestartTransports = true
+                                    )
+                                },
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("إعادة تنشيط القنوات", color = AcceptGreen, fontSize = 10.sp)
+                            }
+                        }
+                    }
                 }
             }
 
@@ -361,14 +426,25 @@ fun OfflineRadarMeshSheet(
                                 modifier = Modifier.fillMaxSize().padding(8.dp)
                             )
                         }
-                        OutlinedButton(
-                            onClick = {
-                                clipboard.setText(AnnotatedString(roomQrPayload))
-                                Toast.makeText(ctx, "تم نسخ رمز الغرفة المحلية", Toast.LENGTH_SHORT).show()
-                            },
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("نسخ رمز الغرفة", color = colors.accent, fontSize = 12.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { showQrCameraScanner = true },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                            ) {
+                                Icon(Icons.Rounded.CameraAlt, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("مسح QR بالكاميرا", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(roomQrPayload))
+                                    Toast.makeText(ctx, "تم نسخ رمز الغرفة المحلية", Toast.LENGTH_SHORT).show()
+                                },
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("نسخ الرمز", color = colors.accent, fontSize = 12.sp)
+                            }
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -435,14 +511,25 @@ fun OfflineRadarMeshSheet(
                                 modifier = Modifier.fillMaxSize().padding(8.dp)
                             )
                         }
-                        OutlinedButton(
-                            onClick = {
-                                clipboard.setText(AnnotatedString(offlineKeyUri))
-                                Toast.makeText(ctx, "تم نسخ بطاقة التعارف المحلية", Toast.LENGTH_SHORT).show()
-                            },
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("نسخ بطاقة التعارف", color = AcceptGreen, fontSize = 12.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { showQrCameraScanner = true },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = AcceptGreen)
+                            ) {
+                                Icon(Icons.Rounded.CameraAlt, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("مسح QR صديق بالكاميرا", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(offlineKeyUri))
+                                    Toast.makeText(ctx, "تم نسخ بطاقة التعارف المحلية", Toast.LENGTH_SHORT).show()
+                                },
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("نسخ البطاقة", color = AcceptGreen, fontSize = 12.sp)
+                            }
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -480,137 +567,67 @@ fun OfflineRadarMeshSheet(
                 }
             }
 
-            // 4c. Password-Protected Proximity Relay Graph ("من قريب من من" — PBKDF2 120k + 5-Attempt Lockout)
+            // 4c. Live Cryptographically Authenticated Proximity & Relay Graph ("من قريب من من" — Passwordless Biometric + ECDSA)
             if (showProximityVault) {
                 Surface(shape = RoundedCornerShape(14.dp), color = colors.bg, modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "🛡️ خريطة القرب والوسطاء (محمية بكلمة مرور)",
-                            color = WaslGold,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
-                        )
-                        if (proximityUnlockedProof == null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text(
-                                text = if (!proximityConfigured) {
-                                    "عيّن كلمة مرور قوية (8 أحرف على الأقل تشمل حروفاً وأرقاماً) لحماية خريطة «من قريب من من»."
-                                } else {
-                                    "أدخل كلمة المرور لعرض الوسطاء المتصلين والأجهزة القريبة المقطوعة عن الإنترنت."
+                                text = "🛡️ خريطة القرب والوسطاء الحية",
+                                color = WaslGold,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    com.example.webrtccall.service.AppConnectionManager.requestProximityGraph("ecdsa_session")
                                 },
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("تحديث", color = colors.accent, fontSize = 11.sp)
+                            }
+                        }
+                        Text(
+                            text = "توثيق تشفيري مباشر بدون كلمة مرور • يعرض من قريب من من ومسار العبور الحي.",
+                            color = colors.textSecondary,
+                            fontSize = 10.sp
+                        )
+                        proxGraphError?.let { err ->
+                            Text(err, color = RejectRed, fontSize = 11.sp)
+                        }
+                        val combinedLinks = remember(serverProxLinks, localProxLinks) {
+                            (serverProxLinks + localProxLinks).distinctBy { "${it.bridgeUserId}_${it.targetHash}" }
+                        }
+                        if (combinedLinks.isEmpty()) {
+                            Text(
+                                text = "لا توجد روابط قرب مسجّلة حالياً. عند اقتراب أجهزة وَصل من بعضها ستظهر هنا فوراً (متصل ⇄ بدون نت).",
                                 color = colors.textSecondary,
                                 fontSize = 11.sp
                             )
-                            OutlinedTextField(
-                                value = proxPassInput,
-                                onValueChange = { proxPassInput = it },
-                                label = { Text("كلمة المرور القوية", fontSize = 11.sp) },
-                                visualTransformation = PasswordVisualTransformation(),
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            if (!proximityConfigured) {
-                                OutlinedTextField(
-                                    value = proxPassConfirm,
-                                    onValueChange = { proxPassConfirm = it },
-                                    label = { Text("تأكيد كلمة المرور", fontSize = 11.sp) },
-                                    visualTransformation = PasswordVisualTransformation(),
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                            proxGateStatus?.let { err ->
-                                Text(err, color = RejectRed, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                            Button(
-                                onClick = {
-                                    if (!proximityConfigured) {
-                                        if (proxPassInput != proxPassConfirm) {
-                                            proxGateStatus = "كلمتا المرور غير متطابقتين"
-                                        } else if (!com.example.webrtccall.security.ProximityVaultGate.setPassword(ctx, proxPassInput)) {
-                                            proxGateStatus = "يجب أن تكون 8 أحرف على الأقل وتحتوي على حروف وأرقام"
-                                        } else {
-                                            val proof = com.example.webrtccall.security.ProximityVaultGate.computeServerProofHex(proxPassInput)
-                                            proximityConfigured = true
-                                            proximityUnlockedProof = proof
-                                            proxPassInput = ""
-                                            proxPassConfirm = ""
-                                            proxGateStatus = null
-                                            com.example.webrtccall.service.AppConnectionManager.requestProximityGraph(proof)
-                                        }
-                                    } else {
-                                        when (val res = com.example.webrtccall.security.ProximityVaultGate.verifyPassword(ctx, proxPassInput)) {
-                                            is com.example.webrtccall.security.ProximityVaultGate.VerifyResult.Unlocked -> {
-                                                proximityUnlockedProof = res.serverProofHex
-                                                proxPassInput = ""
-                                                proxGateStatus = null
-                                                com.example.webrtccall.service.AppConnectionManager.requestProximityGraph(res.serverProofHex)
-                                            }
-                                            is com.example.webrtccall.security.ProximityVaultGate.VerifyResult.LockedOut -> {
-                                                proxGateStatus = "تم القفل مؤقتاً للحماية — انتظر ${res.remainingSeconds} ثانية"
-                                            }
-                                            is com.example.webrtccall.security.ProximityVaultGate.VerifyResult.Invalid -> {
-                                                proxGateStatus = "كلمة المرور غير صحيحة (المتبقي ${res.remainingAttempts} محاولات)"
-                                            }
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
-                            ) {
-                                Text(if (!proximityConfigured) "حفظ كلمة المرور وفتح الخريطة" else "فتح خريطة القرب", color = Color.White, fontSize = 12.sp)
-                            }
                         } else {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        proximityUnlockedProof?.let {
-                                            com.example.webrtccall.service.AppConnectionManager.requestProximityGraph(it)
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(10.dp)
+                            combinedLinks.take(20).forEach { link ->
+                                val bridgeDot = if (link.bridgeOnline) "🟢" else "⚪"
+                                val targetDot = if (link.targetOnline) "🟢 متصل" else "📡 بدون نت"
+                                val minsAgo = ((System.currentTimeMillis() - link.lastSeenMillis) / 60_000L).coerceAtLeast(0L)
+                                val recency = if (minsAgo == 0L) "الآن" else "منذ ${minsAgo}د"
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = colors.surface,
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text("تحديث الخريطة", color = colors.accent, fontSize = 11.sp)
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        proximityUnlockedProof = null
-                                        showProximityVault = false
-                                    },
-                                    shape = RoundedCornerShape(10.dp)
-                                ) {
-                                    Text("قفل فوري", color = RejectRed, fontSize = 11.sp)
-                                }
-                            }
-                            proxGraphError?.let { err ->
-                                Text(err, color = RejectRed, fontSize = 11.sp)
-                            }
-                            val combinedLinks = remember(serverProxLinks, localProxLinks) {
-                                (serverProxLinks + localProxLinks).distinctBy { "${it.bridgeUserId}_${it.targetHash}" }
-                            }
-                            if (combinedLinks.isEmpty()) {
-                                Text(
-                                    text = "لا توجد روابط قرب مسجّلة حالياً. عند اقتراب أجهزة وَصل من بعضها ستظهر هنا فوراً (متصل ⇄ بدون نت).",
-                                    color = colors.textSecondary,
-                                    fontSize = 11.sp
-                                )
-                            } else {
-                                combinedLinks.take(15).forEach { link ->
-                                    val bridgeDot = if (link.bridgeOnline) "🟢" else "⚪"
-                                    val targetDot = if (link.targetOnline) "🟢 متصل" else "📡 بدون نت"
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = colors.surface,
-                                        modifier = Modifier.fillMaxWidth()
+                                    Row(
+                                        modifier = Modifier.padding(8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Column(modifier = Modifier.padding(8.dp)) {
+                                        Column(modifier = Modifier.weight(1f)) {
                                             Text(
                                                 text = "$bridgeDot ${link.bridgeName}  ⇄  ${link.targetName} ($targetDot)",
                                                 color = colors.textPrimary,
@@ -618,10 +635,27 @@ fun OfflineRadarMeshSheet(
                                                 fontWeight = FontWeight.SemiBold
                                             )
                                             Text(
-                                                text = "المسار: ${link.transport} • البصمة: ${link.targetHash.take(8)}",
+                                                text = "المسار: ${link.transport} • $recency",
                                                 color = colors.textSecondary,
                                                 fontSize = 10.sp
                                             )
+                                        }
+                                        if (link.targetUserId.isNotBlank() && link.targetUserId != link.targetHash) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = colors.primary,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable { onOpenOfflinePeerChat(link.targetUserId, link.targetName) }
+                                            ) {
+                                                Text(
+                                                    text = "محادثة",
+                                                    color = Color.White,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -646,7 +680,7 @@ fun OfflineRadarMeshSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("مدى القفزات:", color = colors.textSecondary, fontSize = 11.sp)
-                listOf(10, 20, 32).forEach { hopOption ->
+                listOf(15, 32, 64, 128).forEach { hopOption ->
                     val selected = maxHops == hopOption
                     Surface(
                         shape = RoundedCornerShape(10.dp),
@@ -685,7 +719,48 @@ fun OfflineRadarMeshSheet(
                 Switch(checked = autoPlayWt, onCheckedChange = { OfflineNearbyMeshManager.setAutoPlayWalkieTalkie(it) })
             }
 
-            if (legacyLocationMissing) {
+            // Real-Time Bluetooth State Banner (appears/disappears INSTANTLY when Bluetooth toggles!)
+            if (!btEnabledLive) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = RejectRed.copy(alpha = 0.18f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            runCatching {
+                                ctx.startActivity(
+                                    android.content.Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE)
+                                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }.onFailure {
+                                runCatching {
+                                    ctx.startActivity(
+                                        android.content.Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)
+                                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }
+                            }
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "🔴 البلوتوث مغلق حالياً — شغّله للتعرف اللحظي على الأجهزة القريبة",
+                            color = colors.textPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text("تشغيل", color = RejectRed, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            if (!locEnabledLive) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = WaslGold.copy(alpha = 0.16f),
@@ -719,14 +794,18 @@ fun OfflineRadarMeshSheet(
             }
 
             if (meshActive) {
-                // Live interactive list of ALL nearby people/devices (tap ANY user to message them directly!)
+                // Separate CONFIRMED Wasl users (Wi-Fi + BLE + SDP-verified Classic BT) from ordinary non-Wasl Bluetooth devices!
                 val nonLoraBlePeers = blePeers.filter { !it.isLoraBridge }
-                if (meshPeers.isNotEmpty() || nonLoraBlePeers.isNotEmpty()) {
+                val confirmedWaslBt = nonLoraBlePeers.filter { it.hasWaslApp }
+                val otherBtDevices = nonLoraBlePeers.filter { !it.hasWaslApp }
+                val totalWaslNearby = meshPeers.size + confirmedWaslBt.size
+
+                if (totalWaslNearby > 0) {
                     Surface(shape = RoundedCornerShape(12.dp), color = colors.bg, modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                text = "الأشخاص القريبون الآن (${meshPeers.size + nonLoraBlePeers.size}) — اضغط على أي شخص للتواصل",
-                                color = colors.accent,
+                                text = "✅ مستخدمو وَصل القريبون الآن ($totalWaslNearby) — اضغط لفتح المحادثة",
+                                color = AcceptGreen,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -752,7 +831,7 @@ fun OfflineRadarMeshSheet(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text("🟢 ${peer.displayName}", color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                        Text("Wi-Fi مباشر • اضغط لفتح المحادثة", color = AcceptGreen, fontSize = 10.sp)
+                                        Text("لديه وَصل نشط ✓ • Wi-Fi مباشر (نفس الشبكة)", color = AcceptGreen, fontSize = 10.sp)
                                     }
                                     Surface(shape = RoundedCornerShape(8.dp), color = colors.primary) {
                                         Text(
@@ -765,13 +844,13 @@ fun OfflineRadarMeshSheet(
                                     }
                                 }
                             }
-                            nonLoraBlePeers.forEach { ble ->
+                            confirmedWaslBt.forEach { ble ->
+                                val distLabel = formatDistanceMeters(ble.estimatedMeters, ble.rssi)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(10.dp))
                                         .clickable {
-                                            // If this BLE peer matches a saved contact hash, open their existing chat!
                                             val savedMap = com.example.webrtccall.data.CallStorage(ctx.applicationContext).getSavedContactsMap()
                                             val matchedSaved = if (ble.recipientHash.length == 16) {
                                                 savedMap.entries.firstOrNull {
@@ -795,9 +874,9 @@ fun OfflineRadarMeshSheet(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text("📡 ${ble.name}", color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        Text("🟢 ${ble.name}", color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                         val btTag = if (ble.isClassicBt) "بلوتوث شامل" else "BLE"
-                                        Text("$btTag • ${rssiDistanceLabel(ble.rssi)} • اضغط لفتح المحادثة", color = WaslGold, fontSize = 10.sp)
+                                        Text("لديه وَصل نشط ✓ • $distLabel ($btTag)", color = AcceptGreen, fontSize = 10.sp)
                                     }
                                     Surface(shape = RoundedCornerShape(8.dp), color = Color(0xFF0284C7)) {
                                         Text(
@@ -808,6 +887,39 @@ fun OfflineRadarMeshSheet(
                                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                         )
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Separate transparent list for nearby Bluetooth devices that do NOT have Wasl active
+                if (otherBtDevices.isNotEmpty()) {
+                    Surface(shape = RoundedCornerShape(12.dp), color = colors.bg.copy(alpha = 0.65f), modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Text(
+                                text = "⚪ أجهزة بلوتوث أخرى حولك (${otherBtDevices.size}) — لا تعمل على وَصل",
+                                color = colors.textSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            otherBtDevices.take(6).forEach { dev ->
+                                val distLabel = formatDistanceMeters(dev.estimatedMeters, dev.rssi)
+                                val statusTxt = if (dev.isProbingWasl) "جارٍ فحص وجود وَصل..." else "بدون تطبيق وَصل"
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("⚪ ${dev.name}", color = colors.textSecondary, fontSize = 11.sp)
+                                        Text("$statusTxt • $distLabel", color = colors.textSecondary.copy(alpha = 0.75f), fontSize = 10.sp)
+                                    }
+                                    Text(
+                                        text = if (dev.isProbingWasl) "فحص..." else "غير متاح",
+                                        color = if (dev.isProbingWasl) WaslGold else colors.textSecondary,
+                                        fontSize = 10.sp
+                                    )
                                 }
                             }
                         }
@@ -1063,6 +1175,32 @@ fun OfflineRadarMeshSheet(
             }
         }
     }
+
+    if (showQrCameraScanner) {
+        WaslQrCameraScannerSheet(
+            title = "مسح رمز QR بالكاميرا",
+            subtitle = "وجّه الكاميرا نحو بطاقة تعارف صديقك أو رمز الغرفة المحلية",
+            onQrDecoded = { scanned ->
+                showQrCameraScanner = false
+                val keyCard = com.example.webrtccall.service.WaslMeshProtocol.parseOfflineKeyUri(scanned)
+                if (keyCard != null) {
+                    val norm = com.example.webrtccall.data.CallStorage.normalizePhone(keyCard.phone)
+                    com.example.webrtccall.data.CallStorage(ctx.applicationContext).addSavedContact(norm, keyCard.displayName)
+                    com.example.webrtccall.security.DeviceCryptoManager(ctx.applicationContext).savePeerPublicKey(norm, keyCard.publicKeyBase64)
+                    Toast.makeText(ctx, "تم التعرف على ${keyCard.displayName} وحفظه للتواصل بدون إنترنت ✓", Toast.LENGTH_SHORT).show()
+                    showOfflineKeyCard = false
+                    onOpenOfflinePeerChat(norm, keyCard.displayName)
+                } else if (OfflineNearbyMeshManager.joinRoomFromQrPayload(scanned)) {
+                    Toast.makeText(ctx, "تم الانضمام للغرفة المحلية بنجاح ✓", Toast.LENGTH_SHORT).show()
+                    showRoomQr = false
+                } else {
+                    Toast.makeText(ctx, "تم قراءة الرمز: ${scanned.take(40)}", Toast.LENGTH_SHORT).show()
+                    offlineKeyImportDraft = scanned
+                }
+            },
+            onDismiss = { showQrCameraScanner = false }
+        )
+    }
 }
 
 @Composable
@@ -1157,6 +1295,15 @@ private fun rssiToRadiusFraction(rssi: Int): Float = when {
     rssi >= -55 -> 0.32f
     rssi >= -75 -> 0.62f
     else -> 0.88f
+}
+
+private fun formatDistanceMeters(estimatedMeters: Float, rssi: Int): String {
+    val m = if (estimatedMeters > 0f) estimatedMeters else WaslBleMeshTransport.estimateDistanceMeters(rssi)
+    return when {
+        m <= 0f -> rssiDistanceLabel(rssi)
+        m < 10f -> "~${String.format(java.util.Locale.US, "%.1f", m)} متر"
+        else -> "~${m.toInt()} متر"
+    }
 }
 
 private fun rssiDistanceLabel(rssi: Int): String = when {

@@ -39,50 +39,60 @@ object EncryptedChunkedMediaClient {
         onProgress: (Int) -> Unit = {}
     ): EncryptedMediaDescriptor? {
         if (plainBytes.isEmpty() || plainBytes.size > MAX_CHUNKED_BYTES) return null
-        return runCatching {
-            val rng = SecureRandom()
-            val keyBytes = ByteArray(32).also { rng.nextBytes(it) }
-            val ivBytes = ByteArray(12).also { rng.nextBytes(it) }
-
+        val rng = SecureRandom()
+        val keyBytes = ByteArray(32).also { rng.nextBytes(it) }
+        val ivBytes = ByteArray(12).also { rng.nextBytes(it) }
+        val cipherBytes = runCatching {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, ivBytes))
-            val cipherBytes = cipher.doFinal(plainBytes)
+            cipher.doFinal(plainBytes)
+        }.getOrNull() ?: return null
 
-            val endpoint = "${serverBaseUrl.trimEnd('/')}/api/media/upload"
-            val conn = TlsPinningHelper.openSecureConnection(endpoint, readTimeoutMs = 60_000)
-            conn.requestMethod = "POST"
-            conn.doOutput = true
-            conn.setChunkedStreamingMode(CHUNK_SIZE)
-            conn.setRequestProperty("Content-Type", "application/octet-stream")
-
-            conn.outputStream.use { out ->
-                var offset = 0
-                while (offset < cipherBytes.size) {
-                    val len = minOf(CHUNK_SIZE, cipherBytes.size - offset)
-                    out.write(cipherBytes, offset, len)
-                    offset += len
-                    val pct = ((offset * 100L) / cipherBytes.size).toInt().coerceIn(1, 99)
-                    onProgress(pct)
-                }
-                out.flush()
+        // Resilient 3-attempt automatic retry with backoff for weak/unstable mobile networks
+        val backoffMs = longArrayOf(0L, 1200L, 2800L)
+        for (attempt in backoffMs.indices) {
+            if (backoffMs[attempt] > 0L) {
+                runCatching { Thread.sleep(backoffMs[attempt]) }
             }
+            val result = runCatching {
+                val endpoint = "${serverBaseUrl.trimEnd('/')}/api/media/upload"
+                val conn = TlsPinningHelper.openSecureConnection(endpoint, readTimeoutMs = 60_000)
+                conn.requestMethod = "POST"
+                conn.doOutput = true
+                conn.setChunkedStreamingMode(CHUNK_SIZE)
+                conn.setRequestProperty("Content-Type", "application/octet-stream")
 
-            if (conn.responseCode !in 200..299) return null
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            val json = JSONObject(body)
-            val mediaId = json.optString("mediaId")
-            if (mediaId.isBlank()) return null
-            onProgress(100)
+                conn.outputStream.use { out ->
+                    var offset = 0
+                    while (offset < cipherBytes.size) {
+                        val len = minOf(CHUNK_SIZE, cipherBytes.size - offset)
+                        out.write(cipherBytes, offset, len)
+                        offset += len
+                        val pct = ((offset * 100L) / cipherBytes.size).toInt().coerceIn(1, 99)
+                        onProgress(pct)
+                    }
+                    out.flush()
+                }
 
-            EncryptedMediaDescriptor(
-                mediaId = mediaId,
-                keyBase64 = Base64.encodeToString(keyBytes, Base64.NO_WRAP),
-                ivBase64 = Base64.encodeToString(ivBytes, Base64.NO_WRAP),
-                sizeBytes = plainBytes.size.toLong()
-            )
-        }.onFailure {
-            Log.e(TAG, "Chunked encrypted media upload failed", it)
-        }.getOrNull()
+                if (conn.responseCode !in 200..299) return@runCatching null
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val json = JSONObject(body)
+                val mediaId = json.optString("mediaId")
+                if (mediaId.isBlank()) return@runCatching null
+                onProgress(100)
+
+                EncryptedMediaDescriptor(
+                    mediaId = mediaId,
+                    keyBase64 = Base64.encodeToString(keyBytes, Base64.NO_WRAP),
+                    ivBase64 = Base64.encodeToString(ivBytes, Base64.NO_WRAP),
+                    sizeBytes = plainBytes.size.toLong()
+                )
+            }.onFailure {
+                Log.w(TAG, "Chunked media upload attempt ${attempt + 1} failed: ${it.message}")
+            }.getOrNull()
+            if (result != null) return result
+        }
+        return null
     }
 
     fun downloadAndDecrypt(

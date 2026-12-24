@@ -205,6 +205,20 @@ class WaslLocalDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
         writableDatabase.delete("direct_messages", "id = ?", arrayOf(messageId))
     }
 
+    /**
+     * Seamless Online <-> Offline Thread Merge:
+     * Moves messages from a temporary local Radar peer thread (bt_... / offline_...)
+     * into the user's real phone thread so both offline and online history appear as ONE chat!
+     */
+    fun mergePeerThread(oldPeerPhone: String, newPeerPhone: String, newPeerName: String? = null) {
+        if (oldPeerPhone.isBlank() || newPeerPhone.isBlank() || oldPeerPhone == newPeerPhone) return
+        val cv = ContentValues().apply {
+            put("peer_phone", newPeerPhone)
+            if (!newPeerName.isNullOrBlank()) put("peer_name", crypto.encryptLocalString(newPeerName))
+        }
+        writableDatabase.update("direct_messages", cv, "peer_phone = ?", arrayOf(oldPeerPhone))
+    }
+
     fun clearMessagesForPeer(peerPhone: String) {
         val norm = CallStorage.normalizePhone(peerPhone)
         writableDatabase.delete("direct_messages", "peer_phone = ?", arrayOf(norm))

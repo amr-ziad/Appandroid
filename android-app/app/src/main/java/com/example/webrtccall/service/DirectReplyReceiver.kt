@@ -17,15 +17,26 @@ import java.util.UUID
  */
 class DirectReplyReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != CallNotificationManager.ACTION_DIRECT_REPLY) return
-        val remoteInput = RemoteInput.getResultsFromIntent(intent) ?: return
-        val replyText = remoteInput.getCharSequence(CallNotificationManager.KEY_TEXT_REPLY)?.toString()?.trim()
-        if (replyText.isNullOrBlank()) return
-
         val peerPhone = intent.getStringExtra(CallNotificationManager.EXTRA_CALLER_ID).orEmpty()
         val peerName = intent.getStringExtra(CallNotificationManager.EXTRA_CALLER_NAME).orEmpty().ifBlank { peerPhone }
         val notifId = intent.getIntExtra(CallNotificationManager.EXTRA_NOTIFICATION_ID, 2000)
         if (peerPhone.isBlank()) return
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+        if (intent.action == CallNotificationManager.ACTION_MARK_READ) {
+            CallStorage(context).markThreadRead(peerPhone)
+            if (!peerPhone.startsWith("bt_") && !peerPhone.startsWith("offline_")) {
+                AppConnectionManager.sendMessageRead(peerPhone)
+            }
+            AppConnectionManager.notifyMessagesChanged()
+            manager.cancel(notifId)
+            return
+        }
+
+        if (intent.action != CallNotificationManager.ACTION_DIRECT_REPLY) return
+        val remoteInput = RemoteInput.getResultsFromIntent(intent) ?: return
+        val replyText = remoteInput.getCharSequence(CallNotificationManager.KEY_TEXT_REPLY)?.toString()?.trim()
+        if (replyText.isNullOrBlank()) return
 
         val storage = CallStorage(context)
         val msgId = UUID.randomUUID().toString()
@@ -41,6 +52,7 @@ class DirectReplyReceiver : BroadcastReceiver() {
                 timestampMillis = now
             )
         )
+        storage.markThreadRead(peerPhone)
         AppConnectionManager.ensureConnected(context)
         AppConnectionManager.sendEncryptedDirectMessage(
             context = context,
@@ -58,7 +70,6 @@ class DirectReplyReceiver : BroadcastReceiver() {
             .setContentText("تم إرسال ردك: $replyText")
             .setAutoCancel(true)
             .build()
-        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.notify(notifId, repliedNotification)
     }
 }

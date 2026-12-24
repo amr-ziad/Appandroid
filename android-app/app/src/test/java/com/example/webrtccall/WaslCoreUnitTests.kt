@@ -294,8 +294,8 @@ class WaslCoreUnitTests {
 
     @Test
     fun extendedHopMeshAndPhonePrefixHashWorkCorrectly() {
-        assertEquals(20, com.example.webrtccall.service.WaslMeshProtocol.DEFAULT_TTL)
-        assertEquals(32, com.example.webrtccall.service.WaslMeshProtocol.MAX_TTL)
+        assertEquals(64, com.example.webrtccall.service.WaslMeshProtocol.DEFAULT_TTL)
+        assertEquals(128, com.example.webrtccall.service.WaslMeshProtocol.MAX_TTL)
 
         // Phone prefix resilience: +970 / 00970 / 05x must hash identically for Direct P2P Delivery
         val h1 = com.example.webrtccall.service.WaslMeshProtocol.computeRecipientHash("+970599123456")
@@ -304,12 +304,12 @@ class WaslCoreUnitTests {
         assertEquals(h1, h2)
         assertEquals(h2, h3)
 
-        // 32-hop wire frame round-trip must preserve full TTL
+        // 128-hop wire frame round-trip must preserve full TTL
         val now = 1_750_000_000_000L
         val highHopPkt = com.example.webrtccall.service.WaslMeshProtocol.MeshPacket(
-            packetId = "dm_32hop_test01",
+            packetId = "dm_128hop_test01",
             recipientHash = h1,
-            ttl = 32,
+            ttl = 128,
             hops = 0,
             createdAtMillis = now,
             expiresAtMillis = now + 60_000L,
@@ -318,7 +318,7 @@ class WaslCoreUnitTests {
         val decoded = com.example.webrtccall.service.WaslMeshProtocol.decodeWireFrame(
             com.example.webrtccall.service.WaslMeshProtocol.encodeWireFrame(highHopPkt)
         )
-        assertEquals(32, decoded?.ttl)
+        assertEquals(128, decoded?.ttl)
         assertEquals(h1, decoded?.recipientHash)
     }
 
@@ -390,5 +390,74 @@ class WaslCoreUnitTests {
         val k2 = com.example.webrtccall.security.ProximityVaultGate.derivePbkdf2("Wasl#2026", salt)
         assertEquals(32, k1.size)
         assertTrue(k1.contentEquals(k2))
+    }
+
+    @Test
+    fun pureKotlinQrEncoderAndDecoderRoundTripFullOfflineKeyCard() {
+        val fullKeyUri = com.example.webrtccall.service.WaslMeshProtocol.buildOfflineKeyUri(
+            phone = "+970599123456",
+            displayName = "أحمد وصل",
+            publicKeyBase64 = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEabcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ01234567"
+        )
+        // 1. Matrix-level encode -> decode round-trip (Version 9/10, >150 bytes!)
+        val matrix = com.example.webrtccall.security.RealQrCodeEncoder.encode(fullKeyUri)
+        val decodedFromMatrix = com.example.webrtccall.security.RealQrCodeDecoder.decodeMatrix(matrix)
+        assertEquals(fullKeyUri, decodedFromMatrix)
+
+        // 2. Simulated Camera NV21 grayscale frame -> Finder pattern detection -> decode round-trip!
+        val scale = 4
+        val quiet = 4
+        val dim = (matrix.size + quiet * 2) * scale
+        val luma = ByteArray(dim * dim) { 240.toByte() }
+        for (r in 0 until matrix.size) {
+            for (c in 0 until matrix.size) {
+                if (matrix.get(r, c)) {
+                    val sy = (r + quiet) * scale
+                    val sx = (c + quiet) * scale
+                    for (dy in 0 until scale) {
+                        for (dx in 0 until scale) {
+                            luma[(sy + dy) * dim + (sx + dx)] = 15.toByte()
+                        }
+                    }
+                }
+            }
+        }
+        val decodedFromCamera = com.example.webrtccall.security.RealQrCodeDecoder.decodeGrayscale(luma, dim, dim)
+        assertEquals(fullKeyUri, decodedFromCamera)
+    }
+
+    @Test
+    fun richChatChecklistsAlbumsVideoNotesAndLanMigrationWork() {
+        // 1. Interactive Checklist encode/parse/toggle
+        val cl = com.example.webrtccall.ui.components.WaslRichChatCodec.encodeChecklist(
+            "مهام الفريق",
+            listOf(false to "تجهيز الشبكة", true to "اختبار الأمان")
+        )
+        val parsedCl = com.example.webrtccall.ui.components.WaslRichChatCodec.parseChecklist(cl)!!
+        assertEquals("مهام الفريق", parsedCl.title)
+        assertEquals(2, parsedCl.items.size)
+        assertFalse(parsedCl.items[0].first)
+        val toggled = com.example.webrtccall.ui.components.WaslRichChatCodec.toggleChecklistItem(cl, 0)!!
+        assertTrue(com.example.webrtccall.ui.components.WaslRichChatCodec.parseChecklist(toggled)!!.items[0].first)
+
+        // 2. Multi-Photo Media Album encode/parse
+        val alb = com.example.webrtccall.ui.components.WaslRichChatCodec.encodeAlbum("رحلة اليوم", listOf("ref1", "ref2", "ref3"))
+        val parsedAlb = com.example.webrtccall.ui.components.WaslRichChatCodec.parseAlbum(alb)!!
+        assertEquals("رحلة اليوم", parsedAlb.caption)
+        assertEquals(listOf("ref1", "ref2", "ref3"), parsedAlb.mediaRefs)
+
+        // 3. Circular Video Note encode/parse
+        val vn = com.example.webrtccall.ui.components.WaslRichChatCodec.encodeVideoNote(15, "content://vid/1")
+        val parsedVn = com.example.webrtccall.ui.components.WaslRichChatCodec.parseVideoNote(vn)!!
+        assertEquals(15, parsedVn.durationSec)
+        assertEquals("content://vid/1", parsedVn.mediaRef)
+
+        // 4. Zero-Cloud LAN Migration QR parsing
+        val mig = com.example.webrtccall.service.WaslLanMigrationManager.parseMigrationQr(
+            "wasl-migrate://lan?ip=192.168.1.44&port=48735&k=AbCdEfGhIjKlMnOpQrStUvWx"
+        )!!
+        assertEquals("192.168.1.44", mig.ip)
+        assertEquals(48735, mig.port)
+        assertEquals("AbCdEfGhIjKlMnOpQrStUvWx", mig.passphrase)
     }
 }

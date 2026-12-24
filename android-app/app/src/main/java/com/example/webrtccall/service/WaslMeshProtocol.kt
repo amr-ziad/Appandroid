@@ -13,15 +13,16 @@ import java.util.LinkedHashMap
  */
 object WaslMeshProtocol {
 
-    const val DEFAULT_TTL = 20
-    const val MAX_TTL = 32
-    const val DEFAULT_CARRY_TTL_MS = 48L * 3_600_000L
+    const val DEFAULT_TTL = 64
+    const val MAX_TTL = 128
+    const val DEFAULT_CARRY_TTL_MS = 72L * 3_600_000L
     const val BROADCAST_RECIPIENT = "BROADCAST"
     const val LORA_FRAME_PREFIX = "WM1|"
     const val BRIDGE_PAYLOAD_PREFIX = "BRIDGE|"
     const val ACK_PAYLOAD_PREFIX = "ACK|"
     const val CALL_SIG_PAYLOAD_PREFIX = "CALL_SIG|"
     const val OFFLINE_DM_PAYLOAD_PREFIX = "OFFLINE_DM|"
+    const val OFFLINE_GRP_PAYLOAD_PREFIX = "OFFLINE_GRP|"
     const val INV_HAVE_PREFIX = "INV_HAVE|"
 
     data class MeshPacket(

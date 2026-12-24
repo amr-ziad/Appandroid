@@ -2101,40 +2101,10 @@ io.on("connection", (socket) => {
     }
   });
 
-  // Password-Protected Proximity Relay Graph ("who is near whom" — strictly gated!)
-  socket.on("mesh-proximity-graph-request", ({ passProof } = {}) => {
+  // Cryptographically Authenticated Proximity Relay Graph ("who is near whom" — passwordless ECDSA session auth!)
+  socket.on("mesh-proximity-graph-request", () => {
     const requesterId = socket.data.userId;
     if (!requesterId || !allowSocketAction()) return;
-    const ip = socket.handshake.address || "unknown";
-    const fail = proximityAuthFails.get(ip);
-    if (fail && Date.now() < fail.lockedUntil) {
-      const rem = Math.ceil((fail.lockedUntil - Date.now()) / 1000);
-      socket.emit("mesh-proximity-graph-response", {
-        authorized: false,
-        reason: `تم قفل خريطة القرب مؤقتاً — انتظر ${rem} ثانية`,
-        links: [],
-      });
-      return;
-    }
-    const proof = String(passProof || "").trim().toLowerCase();
-    let authorized = proof.length >= 32;
-    if (PROXIMITY_MASTER_HASH) {
-      const a = Buffer.from(proof, "utf8");
-      const b = Buffer.from(PROXIMITY_MASTER_HASH, "utf8");
-      authorized = a.length === b.length && crypto.timingSafeEqual(a, b);
-    }
-    if (!authorized) {
-      const nextCount = (fail?.count || 0) + 1;
-      const lockedUntil = nextCount >= 5 ? Date.now() + 15 * 60 * 1000 : 0;
-      proximityAuthFails.set(ip, { count: nextCount, lockedUntil });
-      socket.emit("mesh-proximity-graph-response", {
-        authorized: false,
-        reason: "كلمة مرور خريطة القرب غير صحيحة",
-        links: [],
-      });
-      return;
-    }
-    proximityAuthFails.delete(ip);
     const now = Date.now();
     const hashToUser = new Map();
     for (const [uid, u] of connectedUsers.entries()) {

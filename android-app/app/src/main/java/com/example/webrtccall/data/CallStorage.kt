@@ -508,6 +508,12 @@ class CallStorage(context: Context) {
         db.deleteMessage(messageId)
     }
 
+    fun mergeLocalOfflineThreadIntoPhone(oldLocalKey: String, realPhone: String, displayName: String) {
+        val normPhone = normalizePhone(realPhone)
+        if (oldLocalKey.isBlank() || normPhone.isBlank() || oldLocalKey == normPhone) return
+        db.mergePeerThread(oldLocalKey, normPhone, displayName)
+    }
+
     @Synchronized
     fun clearMessagesForPeer(peerPhone: String) {
         db.clearMessagesForPeer(peerPhone)

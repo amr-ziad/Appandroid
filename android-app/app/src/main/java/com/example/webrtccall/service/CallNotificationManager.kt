@@ -325,6 +325,24 @@ object CallNotificationManager {
             replyPendingIntent
         ).addRemoteInput(remoteInput).setAllowGeneratedReplies(true).build()
 
+        val markReadIntent = Intent(context, DirectReplyReceiver::class.java).apply {
+            action = ACTION_MARK_READ
+            putExtra(EXTRA_CALLER_ID, peerPhone)
+            putExtra(EXTRA_CALLER_NAME, peerName)
+            putExtra(EXTRA_NOTIFICATION_ID, notifId)
+        }
+        val markReadPendingIntent = PendingIntent.getBroadcast(
+            context,
+            notifId + 20000,
+            markReadIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val markReadAction = NotificationCompat.Action.Builder(
+            R.drawable.ic_call_notification,
+            "تمت القراءة",
+            markReadPendingIntent
+        ).build()
+
         val hidePreview = com.example.webrtccall.data.CallStorage(context).isHideNotificationPreview()
         val displayTitle = if (hidePreview) "وَصل" else peerName.ifBlank { peerPhone }
         val displayBody = if (hidePreview) "لديك رسالة جديدة" else messageText
@@ -341,6 +359,7 @@ object CallNotificationManager {
             .setContentIntent(pendingIntent)
         if (!hidePreview) {
             builder.addAction(replyAction)
+            builder.addAction(markReadAction)
         }
         val notification = builder.build()
 
@@ -359,6 +378,7 @@ object CallNotificationManager {
     const val ACTION_CALL_BACK = "com.example.webrtccall.ACTION_CALL_BACK"
     const val ACTION_OPEN_CHAT = "com.example.webrtccall.ACTION_OPEN_CHAT"
     const val ACTION_DIRECT_REPLY = "com.example.webrtccall.ACTION_DIRECT_REPLY"
+    const val ACTION_MARK_READ = "com.example.webrtccall.ACTION_MARK_READ"
 
     const val KEY_TEXT_REPLY = "key_text_reply"
     const val EXTRA_NOTIFICATION_ID = "extra_notification_id"

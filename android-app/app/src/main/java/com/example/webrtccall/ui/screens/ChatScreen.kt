@@ -264,9 +264,43 @@ fun ChatScreen(
     var showSharedMediaSheet by remember { mutableStateOf(false) }
     var showSafetyNumberSheet by remember { mutableStateOf(false) }
     var showMultiForwardSheet by remember { mutableStateOf(false) }
+    var showChecklistDialog by remember { mutableStateOf(false) }
+    var searchFilter by remember { mutableStateOf("ALL") } // ALL | IMAGE | VOICE | FILE | LINK | CHECKLIST | TODAY
     var editingImageUri by remember { mutableStateOf<Uri?>(null) }
     val editImageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) editingImageUri = uri
+    }
+    val albumScope = rememberCoroutineScope()
+    val albumPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        if (uris.isNotEmpty()) {
+            albumScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val refs = uris.take(6).mapIndexedNotNull { idx, uri ->
+                    val bmp = com.example.webrtccall.media.ImageMediaHelper.decodeUriBitmap(ctx, uri, maxDim = 960)
+                    val b64 = bmp?.let { com.example.webrtccall.media.ImageMediaHelper.compressBitmapWithQuality(it, maxDim = 820, quality = 72) }
+                    if (!b64.isNullOrBlank()) {
+                        com.example.webrtccall.data.EncryptedMediaStore.saveBase64AsEncryptedFile(
+                            ctx,
+                            "alb_${System.currentTimeMillis()}_$idx",
+                            b64
+                        )
+                    } else null
+                }
+                if (refs.isNotEmpty()) {
+                    val encoded = com.example.webrtccall.ui.components.WaslRichChatCodec.encodeAlbum("", refs)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        onSendMessage(encoded, null, null)
+                        Toast.makeText(ctx, "تم إرسال ألبوم (${refs.size} صور)", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+    }
+    val videoNoteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            val encoded = com.example.webrtccall.ui.components.WaslRichChatCodec.encodeVideoNote(12, uri.toString())
+            onSendMessage(encoded, null, null)
+            Toast.makeText(ctx, "تم إرسال رسالة فيديو دائرية", Toast.LENGTH_SHORT).show()
+        }
     }
     var showContactCardDialog by remember { mutableStateOf(false) }
     var showScheduleDialog by remember { mutableStateOf(false) }
@@ -283,10 +317,22 @@ fun ChatScreen(
 
     val listState = rememberLazyListState()
 
-    val displayedMessages = remember(messages, inChatQuery) {
-        val q = inChatQuery.trim()
-        if (q.isEmpty()) messages
-        else messages.filter { it.kind == MessageKind.TEXT && it.text.contains(q, ignoreCase = true) }
+    val displayedMessages = remember(messages, inChatQuery, showSearchBar, searchFilter) {
+        val q = if (showSearchBar) inChatQuery.trim() else ""
+        val dayStart = System.currentTimeMillis() - 86_400_000L
+        messages.filter { msg ->
+            val matchesQuery = q.isEmpty() || (msg.kind == MessageKind.TEXT && msg.text.contains(q, ignoreCase = true))
+            val matchesFilter = if (!showSearchBar || searchFilter == "ALL") true else when (searchFilter) {
+                "IMAGE" -> msg.kind == MessageKind.IMAGE || msg.text.startsWith(com.example.webrtccall.ui.components.WaslRichChatCodec.ALBUM_PREFIX)
+                "VOICE" -> msg.kind == MessageKind.VOICE
+                "FILE" -> msg.kind == MessageKind.FILE || msg.kind == MessageKind.VIDEO
+                "LINK" -> msg.kind == MessageKind.TEXT && (msg.text.contains("http://") || msg.text.contains("https://"))
+                "CHECKLIST" -> msg.text.startsWith(com.example.webrtccall.ui.components.WaslRichChatCodec.CHECKLIST_PREFIX)
+                "TODAY" -> msg.timestampMillis >= dayStart
+                else -> true
+            }
+            matchesQuery && matchesFilter
+        }
     }
     val paginatedMessages = remember(displayedMessages, visibleLimit) {
         if (displayedMessages.size <= visibleLimit) displayedMessages
@@ -505,6 +551,43 @@ fun ChatScreen(
             }
         }
 
+        // Super Search Filter Bar
+        if (showSearchBar) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.surface)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(
+                    "ALL" to "الكل",
+                    "IMAGE" to "صور",
+                    "VOICE" to "صوت",
+                    "FILE" to "ملفات",
+                    "LINK" to "روابط",
+                    "CHECKLIST" to "مهام",
+                    "TODAY" to "اليوم"
+                ).forEach { (key, label) ->
+                    val active = searchFilter == key
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (active) colors.primary else colors.bg,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { searchFilter = key }
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (active) Color.White else colors.textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
         // Pinned Message Banner
         if (pinnedMsg != null) {
             Surface(color = colors.surface.copy(alpha = 0.94f), modifier = Modifier.fillMaxWidth()) {
@@ -716,7 +799,8 @@ fun ChatScreen(
                         },
                         onOpenImageFullScreen = { bmp -> fullScreenBitmap = bmp },
                         onTogglePlayVoice = { onTogglePlayVoice(msg.id, msg.text) },
-                        onCycleVoiceSpeed = onCycleVoiceSpeed
+                        onCycleVoiceSpeed = onCycleVoiceSpeed,
+                        onEditMessageInline = onEditMessage
                     )
                 }
             }
@@ -1219,6 +1303,70 @@ fun ChatScreen(
                 }
                 AttachGridItem(Icons.Rounded.Person, "جهة اتصال", Color(0xFF0EA5E9)) {
                     showAttachDialog = false; showContactCardDialog = true
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                AttachGridItem(Icons.Rounded.Image, "ألبوم صور", Color(0xFF10B981)) {
+                    showAttachDialog = false; albumPickerLauncher.launch("image/*")
+                }
+                AttachGridItem(Icons.Rounded.Videocam, "فيديو دائري", Color(0xFFEC4899)) {
+                    showAttachDialog = false; videoNoteLauncher.launch("video/*")
+                }
+                AttachGridItem(Icons.Rounded.DoneAll, "قائمة مهام", Color(0xFF6366F1)) {
+                    showAttachDialog = false; showChecklistDialog = true
+                }
+            }
+        }
+    }
+
+    if (showChecklistDialog) {
+        var checklistTitle by remember { mutableStateOf("") }
+        var checklistLines by remember { mutableStateOf("") }
+        WaslBottomSheet(
+            title = "إنشاء قائمة مهام تفاعلية",
+            subtitle = "اكتب كل مهمة في سطر منفصل ليتمكن الطرفان من تعليمها",
+            onDismiss = { showChecklistDialog = false }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = checklistTitle,
+                    onValueChange = { checklistTitle = it },
+                    label = { Text("عنوان القائمة (مثلاً: مهام اليوم)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = checklistLines,
+                    onValueChange = { checklistLines = it },
+                    label = { Text("البنود (كل بند في سطر)") },
+                    minLines = 3,
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    enabled = checklistLines.isNotBlank(),
+                    onClick = {
+                        val items = checklistLines.lines()
+                            .map { it.trim() }
+                            .filter { it.isNotBlank() }
+                            .map { false to it }
+                        if (items.isNotEmpty()) {
+                            val encoded = com.example.webrtccall.ui.components.WaslRichChatCodec.encodeChecklist(
+                                checklistTitle.ifBlank { "قائمة مهام" },
+                                items
+                            )
+                            onSendMessage(encoded, null, null)
+                            showChecklistDialog = false
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                ) {
+                    Text("إرسال القائمة", color = Color.White, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -1763,6 +1911,7 @@ private fun WaslMessageBubble(
     onOpenImageFullScreen: (Bitmap) -> Unit,
     onTogglePlayVoice: () -> Unit,
     onCycleVoiceSpeed: () -> Unit,
+    onEditMessageInline: (String, String) -> Unit = { _, _ -> },
     linkPreviewsEnabled: Boolean = true,
     isPeerVerified: Boolean = false
 ) {
@@ -1833,36 +1982,61 @@ private fun WaslMessageBubble(
                     when (message.kind) {
                         MessageKind.TEXT -> {
                             val cleanText = message.text.removePrefix("[SILENT]").trim()
-                            val isSpoiler = cleanText.startsWith("||") && cleanText.endsWith("||") && cleanText.length > 4
-                            var spoilerRevealed by remember(message.id) { mutableStateOf(false) }
-                            if (isSpoiler && !spoilerRevealed) {
-                                Surface(
-                                    color = colors.textSecondary.copy(alpha = 0.35f),
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { spoilerRevealed = true }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(Icons.Rounded.VisibilityOff, null, tint = colors.textPrimary, modifier = Modifier.size(14.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("نص مخفي (اضغط للإظهار)", color = colors.textPrimary, fontSize = 12.sp)
-                                    }
+                            val checklist = remember(cleanText) { com.example.webrtccall.ui.components.WaslRichChatCodec.parseChecklist(cleanText) }
+                            val album = remember(cleanText) { com.example.webrtccall.ui.components.WaslRichChatCodec.parseAlbum(cleanText) }
+                            val vidNote = remember(cleanText) { com.example.webrtccall.ui.components.WaslRichChatCodec.parseVideoNote(cleanText) }
+                            when {
+                                checklist != null -> {
+                                    com.example.webrtccall.ui.components.WaslChecklistBubble(
+                                        data = checklist,
+                                        textColor = colors.textPrimary,
+                                        onToggleItem = { idx ->
+                                            val updated = com.example.webrtccall.ui.components.WaslRichChatCodec.toggleChecklistItem(cleanText, idx)
+                                            if (updated != null) onEditMessageInline(message.id, updated)
+                                        }
+                                    )
                                 }
-                            } else {
-                                val displayStr = if (isSpoiler) cleanText.removePrefix("||").removeSuffix("||") else cleanText
-                                val styled = remember(displayStr) { formatRichText(displayStr) }
-                                Text(text = styled, color = colors.textPrimary, fontSize = (15f * fontScale).sp)
-                                LinkPreviewCard(
-                                    text = displayStr,
-                                    enabled = linkPreviewsEnabled,
-                                    isFromMe = message.isFromMe,
-                                    allowAutoFetch = message.isFromMe || isPeerVerified,
-                                    onOpenUrl = { url ->
-                                        runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-                                    }
-                                )
+                                album != null -> {
+                                    com.example.webrtccall.ui.components.WaslMediaAlbumBubble(
+                                        data = album,
+                                        textColor = colors.textPrimary,
+                                        onOpenPhoto = { ref ->
+                                            val bytes = com.example.webrtccall.data.EncryptedMediaStore.readDecryptedBytes(ctx, ref)
+                                            val bmp = bytes?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
+                                            if (bmp != null) onOpenImageFullScreen(bmp)
+                                        }
+                                    )
+                                }
+                                vidNote != null -> {
+                                    com.example.webrtccall.ui.components.WaslVideoNoteBubble(
+                                        data = vidNote,
+                                        onPlay = { ref ->
+                                            runCatching {
+                                                ctx.startActivity(
+                                                    Intent(Intent.ACTION_VIEW, Uri.parse(ref))
+                                                        .setDataAndType(Uri.parse(ref), "video/*")
+                                                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                )
+                                            }
+                                        }
+                                    )
+                                }
+                                else -> {
+                                    com.example.webrtccall.ui.components.WaslRichFormattedText(
+                                        text = cleanText,
+                                        color = colors.textPrimary,
+                                        fontSizeSp = 15f * fontScale
+                                    )
+                                    LinkPreviewCard(
+                                        text = cleanText,
+                                        enabled = linkPreviewsEnabled,
+                                        isFromMe = message.isFromMe,
+                                        allowAutoFetch = message.isFromMe || isPeerVerified,
+                                        onOpenUrl = { url ->
+                                            runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                                        }
+                                    )
+                                }
                             }
                         }
                         MessageKind.LOCATION -> {
