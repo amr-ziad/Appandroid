@@ -501,32 +501,39 @@ class CallStorage(context: Context) {
     @Synchronized
     fun editDirectMessage(messageId: String, newText: String) {
         db.editMessage(messageId, newText)
+        peerMessageCache.clear()
     }
 
     @Synchronized
     fun deleteDirectMessage(messageId: String) {
         db.deleteMessage(messageId)
+        peerMessageCache.clear()
     }
 
     fun mergeLocalOfflineThreadIntoPhone(oldLocalKey: String, realPhone: String, displayName: String) {
         val normPhone = normalizePhone(realPhone)
         if (oldLocalKey.isBlank() || normPhone.isBlank() || oldLocalKey == normPhone) return
         db.mergePeerThread(oldLocalKey, normPhone, displayName)
+        peerMessageCache.remove(normalizePhone(oldLocalKey))
+        peerMessageCache.remove(normPhone)
     }
 
     @Synchronized
     fun clearMessagesForPeer(peerPhone: String) {
         db.clearMessagesForPeer(peerPhone)
+        peerMessageCache.remove(normalizePhone(peerPhone))
     }
 
     @Synchronized
     fun reactDirectMessage(messageId: String, emoji: String?) {
         db.reactMessage(messageId, emoji.orEmpty())
+        peerMessageCache.clear()
     }
 
     @Synchronized
     fun toggleStarDirectMessage(messageId: String) {
         db.toggleStarMessage(messageId)
+        peerMessageCache.clear()
     }
 
     @Synchronized
@@ -544,26 +551,59 @@ class CallStorage(context: Context) {
         else prefs.edit().putString(key, messageId).apply()
     }
 
+    fun getCachedMessagesForPeer(peerPhone: String): List<DirectMessage> {
+        val norm = normalizePhone(peerPhone)
+        return peerMessageCache[norm].orEmpty()
+    }
+
     @Synchronized
-    fun addDirectMessage(msg: DirectMessage): List<DirectMessage> {
+    fun insertDirectMessageFast(msg: DirectMessage) {
         db.upsertMessage(msg)
         if (!msg.isFromMe) {
             incrementUnread(msg.peerPhone)
         }
-        return db.loadMessagesForPeer(msg.peerPhone)
+        val norm = normalizePhone(msg.peerPhone)
+        val existing = peerMessageCache[norm]
+        if (existing != null) {
+            val updated = (existing.filterNot { it.id == msg.id } + msg).takeLast(80)
+            peerMessageCache[norm] = updated
+        }
     }
 
     @Synchronized
-    fun loadMessagesForPeer(peerPhone: String): List<DirectMessage> = db.loadMessagesForPeer(peerPhone)
+    fun addDirectMessage(msg: DirectMessage): List<DirectMessage> {
+        insertDirectMessageFast(msg)
+        val norm = normalizePhone(msg.peerPhone)
+        return peerMessageCache[norm] ?: db.loadMessagesForPeer(msg.peerPhone).also {
+            peerMessageCache[norm] = it.takeLast(80)
+        }
+    }
+
+    @Synchronized
+    fun loadMessagesForPeer(peerPhone: String): List<DirectMessage> {
+        val norm = normalizePhone(peerPhone)
+        return db.loadMessagesForPeer(peerPhone).also {
+            peerMessageCache[norm] = it.takeLast(80)
+        }
+    }
 
     @Synchronized
     fun markMessageDelivered(messageId: String) {
         db.markMessageDelivered(messageId)
+        peerMessageCache.forEach { (k, list) ->
+            if (list.any { it.id == messageId }) {
+                peerMessageCache[k] = list.map { if (it.id == messageId) it.copy(isDelivered = true) else it }
+            }
+        }
     }
 
     @Synchronized
     fun markOutgoingReadByPeer(peerPhone: String) {
         db.markPeerMessagesRead(peerPhone)
+        val norm = normalizePhone(peerPhone)
+        peerMessageCache[norm]?.let { list ->
+            peerMessageCache[norm] = list.map { if (it.isFromMe) it.copy(isDelivered = true, isRead = true) else it }
+        }
     }
 
     @Synchronized
@@ -784,14 +824,20 @@ class CallStorage(context: Context) {
         onlinePhones: Set<String>,
         onlineNames: Map<String, String>,
         avatarMap: Map<String, String?>,
-        typingPeers: Set<String>
+        typingPeers: Set<String>,
+        lastSeenMap: Map<String, Long> = emptyMap()
     ): List<ChatThread> {
         val unreadMap = loadUnreadMap()
-        val grouped = loadAllMessages().groupBy { normalizePhone(it.peerPhone) }
-        return grouped.mapNotNull { (phone, msgs) ->
-            val last = msgs.maxByOrNull { it.timestampMillis } ?: return@mapNotNull null
+        val archivedSet = getArchivedPhones()
+        val mutedSet = getMutedPhones()
+        val pinnedSet = getPinnedChats()
+        val vaultSet = getHiddenVaultPhones()
+        val latestPerPeer = db.loadLatestMessagePerPeer()
+        return latestPerPeer.mapNotNull { last ->
+            val phone = normalizePhone(last.peerPhone)
+            if (phone.isBlank()) return@mapNotNull null
             val displayName = onlineNames[phone]
-                ?: msgs.lastOrNull { it.peerName.isNotBlank() && it.peerName != phone }?.peerName
+                ?: last.peerName.takeIf { it.isNotBlank() && it != phone }
                 ?: phone
             val lastPreview = when (last.kind) {
                 MessageKind.VOICE -> "🎤 رسالة صوتية (${last.durationSec} ث)"
@@ -800,13 +846,29 @@ class CallStorage(context: Context) {
                 MessageKind.FILE -> "📎 ملف"
                 MessageKind.LOCATION -> "📍 موقع جغرافي"
                 MessageKind.CONTACT -> "👤 جهة اتصال"
-                MessageKind.TEXT -> last.text
+                MessageKind.TEXT -> when {
+                    last.text.startsWith("[WASL_CHECKLIST_V1]|") -> "☑️ قائمة مهام تفاعلية"
+                    last.text.startsWith("[WASL_ALBUM_V1]|") -> "🖼️ ألبوم صور"
+                    last.text.startsWith("[WASL_VIDNOTE_V1]|") -> "🎥 رسالة فيديو دائرية"
+                    last.text.startsWith("[WASL_CALL_CARD]|") -> {
+                        val p = last.text.split("|")
+                        val isVid = p.getOrNull(1).equals("video", ignoreCase = true)
+                        val dir = p.getOrNull(2).orEmpty()
+                        when {
+                            dir == "MISSED" && isVid -> "📹 مكالمة فيديو فائتة"
+                            dir == "MISSED" -> "📞 مكالمة صوتية فائتة"
+                            isVid -> "📹 مكالمة فيديو"
+                            else -> "📞 مكالمة صوتية"
+                        }
+                    }
+                    else -> last.text
+                }
             }
-            val archivedSet = getArchivedPhones()
-            val mutedSet = getMutedPhones()
-            val pinnedSet = getPinnedChats()
-            val vaultSet = getHiddenVaultPhones()
             val draft = getChatDraft(phone)
+            val resolvedLastSeen = lastSeenMap[phone]
+                ?: lastSeenMap.entries.firstOrNull { phonesMatch(it.key, phone) }?.value
+                ?: 0L
+            val isPeerOnline = phone in onlinePhones || onlinePhones.any { phonesMatch(it, phone) }
             ChatThread(
                 peerPhone = phone,
                 peerName = displayName,
@@ -814,7 +876,8 @@ class CallStorage(context: Context) {
                 lastMessage = if (draft.isNotBlank()) "مسودة: $draft" else lastPreview,
                 lastTimestampMillis = last.timestampMillis,
                 unreadCount = unreadMap[phone] ?: 0,
-                isOnline = phone in onlinePhones,
+                isOnline = isPeerOnline,
+                lastSeenMillis = resolvedLastSeen,
                 isTyping = phone in typingPeers,
                 isArchived = phone in archivedSet,
                 isMuted = phone in mutedSet,
@@ -1029,6 +1092,22 @@ class CallStorage(context: Context) {
         com.example.webrtccall.ui.TimeFormatHelper.use24Hour = use24h
     }
 
+    fun getAppLanguage(): com.example.webrtccall.ui.AppLanguage =
+        com.example.webrtccall.ui.AppLanguage.fromCode(prefs.getString(KEY_APP_LANGUAGE, "system"))
+
+    fun setAppLanguage(lang: com.example.webrtccall.ui.AppLanguage) {
+        prefs.edit().putString(KEY_APP_LANGUAGE, lang.code).apply()
+        com.example.webrtccall.ui.WaslLocale.currentPreference = lang
+    }
+
+    fun getAccentPalette(): com.example.webrtccall.ui.theme.WaslAccentPalette =
+        com.example.webrtccall.ui.theme.WaslAccentPalette.fromId(prefs.getString(KEY_ACCENT_PALETTE, "emerald"))
+
+    fun setAccentPalette(palette: com.example.webrtccall.ui.theme.WaslAccentPalette) {
+        prefs.edit().putString(KEY_ACCENT_PALETTE, palette.id).apply()
+        com.example.webrtccall.ui.theme.WaslAccentPalette.current = palette
+    }
+
     /** Opaque anonymous QR token (contains ZERO phone number & ZERO name). */
     fun getOrCreateOpaqueQrToken(): String {
         val existing = prefs.getString(KEY_OPAQUE_QR_TOKEN, null)
@@ -1058,7 +1137,11 @@ class CallStorage(context: Context) {
     }
 
     fun loadMessagesPage(peerPhone: String, limit: Int = 50, beforeTimestampMillis: Long = Long.MAX_VALUE): List<DirectMessage> {
-        return db.loadMessagesPage(peerPhone, limit, beforeTimestampMillis)
+        val page = db.loadMessagesPage(peerPhone, limit, beforeTimestampMillis)
+        if (beforeTimestampMillis == Long.MAX_VALUE) {
+            peerMessageCache[normalizePhone(peerPhone)] = page.takeLast(80)
+        }
+        return page
     }
 
     fun countMessagesForPeer(peerPhone: String): Int = db.countMessagesForPeer(peerPhone)
@@ -1082,6 +1165,7 @@ class CallStorage(context: Context) {
     }
 
     companion object {
+        private val peerMessageCache = java.util.concurrent.ConcurrentHashMap<String, List<DirectMessage>>()
         @Volatile
         private var cachedMessages: List<DirectMessage>? = null
         @Volatile
@@ -1140,6 +1224,8 @@ class CallStorage(context: Context) {
         private const val KEY_BACKUP_SCHEDULE = "backup_schedule_mode"
         private const val KEY_LAST_BACKUP_TS = "last_backup_timestamp"
         private const val KEY_USE_24H_FORMAT = "use_24h_time_format"
+        private const val KEY_APP_LANGUAGE = "app_language_pref"
+        private const val KEY_ACCENT_PALETTE = "accent_palette_pref"
         private const val KEY_OPAQUE_QR_TOKEN = "opaque_qr_token_v1"
         private const val KEY_PROXY_ENABLED = "proxy_enabled"
         private const val KEY_PROXY_HOST = "proxy_host"

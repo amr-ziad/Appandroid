@@ -130,7 +130,7 @@ fun VideoCallScreen(
                         modifier = Modifier
                             .size(if (state.isInPipMode) 56.dp else 110.dp)
                             .clip(CircleShape)
-                            .background(Brush.linearGradient(listOf(AccentCyan, AccentIndigo))),
+                            .background(com.example.webrtccall.ui.theme.TgBlue),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -177,16 +177,21 @@ fun VideoCallScreen(
                         Spacer(Modifier.height(4.dp))
                         Text(
                             text = when (state.phase) {
-                                CallPhase.CONNECTED -> "${formatDuration(state.elapsedSeconds)} • ${state.connectionQualityLabel}"
-                                CallPhase.INCOMING_RINGING -> "مكالمة فيديو واردة..."
-                                CallPhase.OUTGOING_RINGING -> "جارٍ الرنين..."
-                                CallPhase.CONNECTING -> "جارٍ تأمين الاتصال..."
-                                else -> "جارٍ الاتصال..."
+                                CallPhase.CONNECTED -> if (state.isIceRestarting) com.example.webrtccall.ui.tr("جاري إعادة الاتصال...", "Reconnecting...") else "${formatDuration(state.elapsedSeconds)} • ${state.connectionQualityLabel}"
+                                CallPhase.INCOMING_RINGING -> com.example.webrtccall.ui.tr("مكالمة فيديو واردة...", "Incoming Video Call...")
+                                CallPhase.OUTGOING_CALLING -> state.connectionQualityLabel.ifBlank { com.example.webrtccall.ui.tr("جاري الاتصال...", "Calling...") }
+                                CallPhase.OUTGOING_RINGING -> com.example.webrtccall.ui.tr("يرن... 🔔", "Ringing... 🔔")
+                                CallPhase.CONNECTING -> com.example.webrtccall.ui.tr("جاري تأمين الاتصال...", "Securing call...")
+                                else -> com.example.webrtccall.ui.tr("جاري الاتصال...", "Calling...")
                             },
-                            color = if (isIncomingRinging) AcceptGreen else AccentCyan,
+                            color = when {
+                                state.isIceRestarting -> Color(0xFFFDE68A)
+                                isIncomingRinging || state.phase == CallPhase.OUTGOING_RINGING -> AcceptGreen
+                                else -> AccentCyan
+                            },
                             fontSize = 13.sp,
                             fontFamily = FontFamily.Monospace,
-                            fontWeight = if (isIncomingRinging) FontWeight.Bold else FontWeight.Normal
+                            fontWeight = if (isIncomingRinging || state.phase == CallPhase.OUTGOING_RINGING) FontWeight.Bold else FontWeight.Normal
                         )
                         state.securityCode?.let { code ->
                             Spacer(Modifier.height(3.dp))

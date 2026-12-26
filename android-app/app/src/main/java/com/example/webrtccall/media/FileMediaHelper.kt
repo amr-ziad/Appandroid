@@ -27,7 +27,7 @@ data class DocumentMeta(
  */
 object FileMediaHelper {
 
-    private const val MAX_FILE_BYTES = 6_000_000 // 6 MB max for Socket.IO 8MB relay
+    private const val MAX_FILE_BYTES = 25_000_000 // 25 MB max with Resumable Chunked Upload
 
     fun formatSize(bytes: Long): String = when {
         bytes >= 1024 * 1024 -> String.format(Locale.US, "%.1f MB", bytes / (1024f * 1024f))

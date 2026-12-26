@@ -249,18 +249,14 @@ fun RoomScreen(
                         Icon(Icons.Rounded.Videocam, contentDescription = "مكالمة جماعية فيديو", tint = colors.accent)
                     }
                 }
-                if (isAdmin) {
-                    IconButton(onClick = { showAddMembersDialog = true }) {
-                        Icon(Icons.Rounded.GroupAdd, contentDescription = "إضافة أعضاء", tint = AcceptGreen)
-                    }
-                }
                 Box {
                     IconButton(onClick = { showOverflowMenu = true }) {
                         Icon(Icons.Rounded.MoreVert, contentDescription = "خيارات المجموعة", tint = colors.textPrimary)
                     }
                     DropdownMenu(
                         expanded = showOverflowMenu,
-                        onDismissRequest = { showOverflowMenu = false }
+                        onDismissRequest = { showOverflowMenu = false },
+                        modifier = Modifier.background(colors.surface)
                     ) {
                         DropdownMenuItem(
                             text = { Text("بحث داخل المجموعة") },

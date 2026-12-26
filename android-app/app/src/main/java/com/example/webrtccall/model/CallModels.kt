@@ -15,6 +15,7 @@ enum class CallType(val raw: String) {
 
 enum class CallPhase {
     IDLE,
+    OUTGOING_CALLING,
     OUTGOING_RINGING,
     INCOMING_RINGING,
     CONNECTING,
@@ -35,18 +36,22 @@ enum class AudioOutputRoute {
     BLUETOOTH
 }
 
-enum class NetworkQuality(val labelAr: String) {
-    EXCELLENT("ممتاز"),
-    GOOD("جيد"),
-    FAIR("متوسط"),
-    POOR("ضعيف")
+enum class NetworkQuality(private val ar: String, private val en: String) {
+    EXCELLENT("ممتاز", "Excellent"),
+    GOOD("جيد", "Good"),
+    FAIR("متوسط", "Fair"),
+    POOR("ضعيف", "Poor");
+
+    val labelAr: String get() = com.example.webrtccall.ui.WaslLocale.t(ar, en)
 }
 
-enum class InternetStatus(val labelAr: String) {
-    NO_INTERNET("لا يوجد اتصال بالإنترنت"),
-    CONNECTING("جارٍ الاتصال والمزامنة..."),
-    WEAK("اتصال إنترنت ضعيف"),
-    GOOD("متصل")
+enum class InternetStatus(private val ar: String, private val en: String) {
+    NO_INTERNET("بلا إنترنت", "Offline"),
+    CONNECTING("جاري الاتصال...", "Connecting..."),
+    WEAK("اتصال ضعيف", "Weak"),
+    GOOD("متصل", "Online");
+
+    val labelAr: String get() = com.example.webrtccall.ui.WaslLocale.t(ar, en)
 }
 
 enum class AppTab {
@@ -56,28 +61,34 @@ enum class AppTab {
     SETTINGS
 }
 
-enum class ChatWallpaper(val labelAr: String) {
-    DEFAULT("افتراضي"),
-    EMERALD("زمردي"),
-    MIDNIGHT("ليلي عميق"),
-    OCEAN("سماوي")
+enum class ChatWallpaper(private val ar: String, private val en: String) {
+    DEFAULT("افتراضي", "Default"),
+    EMERALD("زمردي", "Emerald"),
+    MIDNIGHT("ليلي عميق", "Midnight"),
+    OCEAN("سماوي", "Ocean");
+
+    val labelAr: String get() = com.example.webrtccall.ui.WaslLocale.t(ar, en)
 }
 
-enum class ChatFolder(val labelAr: String) {
-    ALL("الكل"),
-    PERSONAL("شخصي"),
-    GROUPS("مجموعات وقنوات"),
-    UNREAD("غير مقروء"),
-    ARCHIVED("الأرشيف")
+enum class ChatFolder(private val ar: String, private val en: String) {
+    ALL("الكل", "All"),
+    PERSONAL("شخصي", "Personal"),
+    GROUPS("مجموعات وقنوات", "Groups"),
+    UNREAD("غير مقروء", "Unread"),
+    ARCHIVED("الأرشيف", "Archived");
+
+    val labelAr: String get() = com.example.webrtccall.ui.WaslLocale.t(ar, en)
 }
 
-enum class SearchCategory(val labelAr: String) {
-    ALL("الكل"),
-    CHATS("محادثات"),
-    MEDIA("وسائط"),
-    FILES("ملفات"),
-    VOICE("صوتيات"),
-    STARRED("بنجوم")
+enum class SearchCategory(private val ar: String, private val en: String) {
+    ALL("الكل", "All"),
+    CHATS("محادثات", "Chats"),
+    MEDIA("وسائط", "Media"),
+    FILES("ملفات", "Files"),
+    VOICE("صوتيات", "Voice"),
+    STARRED("بنجوم", "Starred");
+
+    val labelAr: String get() = com.example.webrtccall.ui.WaslLocale.t(ar, en)
 }
 
 data class CustomChatFolder(
@@ -105,10 +116,12 @@ data class StoryItem(
     val expiresAtMillis: Long = System.currentTimeMillis() + 86_400_000L
 )
 
-enum class PrivacyVisibility(val raw: String, val labelAr: String) {
-    EVERYONE("everyone", "الجميع"),
-    CONTACTS("contacts", "جهات اتصالي"),
-    NOBODY("nobody", "لا أحد");
+enum class PrivacyVisibility(val raw: String, private val ar: String, private val en: String) {
+    EVERYONE("everyone", "الجميع", "Everyone"),
+    CONTACTS("contacts", "جهات اتصالي", "My Contacts"),
+    NOBODY("nobody", "لا أحد", "Nobody");
+
+    val labelAr: String get() = com.example.webrtccall.ui.WaslLocale.t(ar, en)
 
     companion object {
         fun fromRaw(raw: String?): PrivacyVisibility =
@@ -253,6 +266,7 @@ data class ChatThread(
     val lastTimestampMillis: Long,
     val unreadCount: Int = 0,
     val isOnline: Boolean = false,
+    val lastSeenMillis: Long = 0L,
     val isTyping: Boolean = false,
     val isArchived: Boolean = false,
     val isMuted: Boolean = false,
@@ -441,6 +455,8 @@ data class CallUiState(
     val isIceRestarting: Boolean = false,
     val hasMoreOlderMessages: Boolean = false,
     val use24HourFormat: Boolean = false,
+    val appLanguage: com.example.webrtccall.ui.AppLanguage = com.example.webrtccall.ui.AppLanguage.SYSTEM,
+    val accentPalette: com.example.webrtccall.ui.theme.WaslAccentPalette = com.example.webrtccall.ui.theme.WaslAccentPalette.EMERALD,
     val opaqueQrToken: String = "",
     val proxyEnabled: Boolean = false,
     val proxyHost: String = "127.0.0.1",

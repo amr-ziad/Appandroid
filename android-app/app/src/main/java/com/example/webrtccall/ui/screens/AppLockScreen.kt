@@ -133,12 +133,7 @@ fun AppLockScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(Color(0xFF0F2D3A), Color(0xFF091722), MidnightBg),
-                    radius = 1200f
-                )
-            )
+            .background(MidnightBg)
     ) {
         Column(
             modifier = Modifier
@@ -169,24 +164,24 @@ fun AppLockScreen(
                 Box(contentAlignment = Alignment.Center) {
                     Box(
                         modifier = Modifier
-                            .size(92.dp)
+                            .size(84.dp)
                             .scale(haloScale)
                             .clip(CircleShape)
-                            .background(AccentCyan.copy(alpha = 0.14f))
+                            .background(TgBlue.copy(alpha = 0.10f))
                     )
                     Box(
                         modifier = Modifier
-                            .size(74.dp)
+                            .size(68.dp)
                             .clip(CircleShape)
-                            .background(Brush.linearGradient(listOf(AccentCyan, TgBlue, AccentIndigo)))
-                            .border(2.dp, Color.White.copy(alpha = 0.25f), CircleShape),
+                            .background(TgBlue)
+                            .border(1.5.dp, Color.White.copy(alpha = 0.16f), CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Lock,
-                            contentDescription = null,
+                            contentDescription = com.example.webrtccall.ui.tr("قفل التطبيق", "App Lock"),
                             tint = Color.White,
-                            modifier = Modifier.size(34.dp)
+                            modifier = Modifier.size(30.dp)
                         )
                     }
                 }
@@ -194,14 +189,14 @@ fun AppLockScreen(
                 Spacer(Modifier.height(18.dp))
 
                 Text(
-                    text = "أدخل رمز المرور",
+                    text = com.example.webrtccall.ui.tr("أدخل رمز المرور", "Enter Passcode"),
                     color = TextPrimary,
                     fontSize = 23.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "أدخل رمز المرور للمتابعة",
+                    text = com.example.webrtccall.ui.tr("أدخل رمز المرور للمتابعة", "Enter your PIN to continue"),
                     color = TextSecondary,
                     fontSize = 12.sp
                 )

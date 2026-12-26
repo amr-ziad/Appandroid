@@ -29,7 +29,7 @@ class DirectReplyReceiver : BroadcastReceiver() {
                 AppConnectionManager.sendMessageRead(peerPhone)
             }
             AppConnectionManager.notifyMessagesChanged()
-            manager.cancel(notifId)
+            CallNotificationManager.clearChatNotification(context, peerPhone)
             return
         }
 
@@ -63,6 +63,7 @@ class DirectReplyReceiver : BroadcastReceiver() {
             kind = MessageKind.TEXT
         )
         AppConnectionManager.notifyMessagesChanged()
+        CallNotificationManager.clearChatNotification(context, peerPhone)
 
         val repliedNotification = NotificationCompat.Builder(context, CallNotificationManager.MESSAGES_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_call_notification)

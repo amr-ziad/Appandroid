@@ -29,6 +29,7 @@ class SignalingClient(
         fun onContactJoined(user: OnlineUser) {}
         fun onUsernameLookupResult(found: Boolean, user: OnlineUser?, username: String) {}
         fun onIncomingCall(info: IncomingCallInfo)
+        fun onCallRinging(callId: String, calleeId: String) {}
         fun onCallAccepted(callId: String, calleeId: String)
         fun onCallRejected(callId: String, reason: String)
         fun onCallBusy(callId: String)
@@ -328,6 +329,14 @@ class SignalingClient(
                             callerName = obj.optString("callerName"),
                             callType = CallType.fromRaw(obj.optString("callType"))
                         )
+                    )
+                }
+
+                on("call-ringing") { args ->
+                    val obj = args.firstOrNull() as? JSONObject ?: return@on
+                    listener.onCallRinging(
+                        callId = obj.optString("callId"),
+                        calleeId = obj.optString("calleeId")
                     )
                 }
 
@@ -731,6 +740,14 @@ class SignalingClient(
 
     fun sendAcceptCall(callId: String, callerId: String, calleeId: String) {
         socket?.emit("accept-call", JSONObject().apply {
+            put("callId", callId)
+            put("callerId", callerId)
+            put("calleeId", calleeId)
+        })
+    }
+
+    fun sendCallRinging(callId: String, callerId: String, calleeId: String) {
+        socket?.emit("call-ringing", JSONObject().apply {
             put("callId", callId)
             put("callerId", callerId)
             put("calleeId", calleeId)

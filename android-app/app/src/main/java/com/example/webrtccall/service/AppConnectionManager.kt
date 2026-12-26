@@ -53,6 +53,7 @@ object AppConnectionManager {
 
     interface CallEventDelegate {
         fun onIncomingCall(info: IncomingCallInfo)
+        fun onCallRinging(callId: String, calleeId: String) {}
         fun onCallAccepted(callId: String, calleeId: String)
         fun onCallRejected(callId: String, reason: String)
         fun onCallBusy(callId: String)
@@ -245,7 +246,10 @@ object AppConnectionManager {
         if (storage.isPhoneBlocked(normFrom)) return
         val resolvedName = CallStorage.findSavedContactName(normFrom, storage.getSavedContactsMap())
             ?: unsealed.fromName.ifBlank { normFrom }
-        val storedBody = when (unsealed.kind) {
+        val resolvedPointer = com.example.webrtccall.media.EncryptedChunkedMediaClient.resolveIncomingMediaPointer(
+            ctx, unsealed.id, unsealed.kind, unsealed.body
+        )
+        val storedBody = resolvedPointer ?: when (unsealed.kind) {
             MessageKind.IMAGE, MessageKind.VOICE ->
                 EncryptedMediaStore.saveBase64AsEncryptedFile(ctx, unsealed.id, unsealed.body)
             MessageKind.FILE, MessageKind.VIDEO ->
@@ -707,6 +711,8 @@ object AppConnectionManager {
 
                 override fun onIncomingCall(info: IncomingCallInfo) {
                     if (storage.isPhoneBlocked(info.callerId)) return
+                    // Confirm to caller that this device actually received the call and is now ringing
+                    signalingClient?.sendCallRinging(info.callId, info.callerId, currentPhone)
                     CallNotificationManager.showIncomingCallNotification(
                         context = ctx,
                         callId = info.callId,
@@ -715,6 +721,10 @@ object AppConnectionManager {
                         callType = info.callType
                     )
                     callDelegate?.onIncomingCall(info)
+                }
+
+                override fun onCallRinging(callId: String, calleeId: String) {
+                    callDelegate?.onCallRinging(callId, calleeId)
                 }
 
                 override fun onCallAccepted(callId: String, calleeId: String) {
@@ -777,7 +787,10 @@ object AppConnectionManager {
                     val msgKind = MessageKind.fromRaw(kind)
                     val decryptedText = crypto.decryptFromPeer(normFrom, text, senderPublicKey)
                     val decryptedReply = replyToPreview?.let { crypto.decryptFromPeer(normFrom, it, senderPublicKey) }
-                    val storedBody = when (msgKind) {
+                    val resolvedPointer = com.example.webrtccall.media.EncryptedChunkedMediaClient.resolveIncomingMediaPointer(
+                        ctx, id, msgKind, decryptedText
+                    )
+                    val storedBody = resolvedPointer ?: when (msgKind) {
                         MessageKind.IMAGE, MessageKind.VOICE ->
                             EncryptedMediaStore.saveBase64AsEncryptedFile(ctx, id, decryptedText)
                         MessageKind.FILE, MessageKind.VIDEO ->
@@ -1897,6 +1910,21 @@ object AppConnectionManager {
     private fun fetchAuthTokenIfEnabled(serverUrl: String, userId: String, userName: String): String? {
         return runCatching {
             val base = serverUrl.trimEnd('/')
+            val crypto = appContext?.let { getCrypto(it) }
+            val myPubKey = crypto?.getDevicePublicKeyBase64()
+            val nonce = runCatching {
+                val chConn = com.example.webrtccall.security.TlsPinningHelper.openSecureConnection("$base/api/auth/challenge", 5000, 5000).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                }
+                chConn.outputStream.use { it.write(JSONObject().put("userId", userId).toString().toByteArray()) }
+                val chText = chConn.inputStream.bufferedReader().use { it.readText() }
+                chConn.disconnect()
+                JSONObject(chText).optString("nonce").takeIf { it.isNotBlank() }
+            }.getOrNull()
+            val signature = if (!nonce.isNullOrBlank()) crypto?.signAuthChallenge(nonce) else null
+
             val conn = com.example.webrtccall.security.TlsPinningHelper.openSecureConnection("$base/api/auth/token", 5000, 5000).apply {
                 requestMethod = "POST"
                 doOutput = true
@@ -1905,6 +1933,8 @@ object AppConnectionManager {
             val body = JSONObject().apply {
                 put("userId", userId)
                 put("name", userName)
+                if (!myPubKey.isNullOrBlank()) put("publicKey", myPubKey)
+                if (!signature.isNullOrBlank()) put("challengeSignature", signature)
             }.toString()
             conn.outputStream.use { it.write(body.toByteArray()) }
             val text = conn.inputStream.bufferedReader().use { it.readText() }

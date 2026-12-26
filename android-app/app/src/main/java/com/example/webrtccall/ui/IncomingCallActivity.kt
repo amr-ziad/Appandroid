@@ -144,12 +144,7 @@ private fun IncomingCallScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(Color(0xFF0F3544), MidnightBg, Color(0xFF040910)),
-                    radius = 1200f
-                )
-            )
+            .background(MidnightBg)
             .padding(horizontal = 28.dp, vertical = 52.dp)
     ) {
         Column(
@@ -169,12 +164,15 @@ private fun IncomingCallScreen(
                     ) {
                         Icon(Icons.Rounded.Lock, null, tint = WaslGold, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("مكالمة وَصل", color = TextPrimary.copy(alpha = 0.9f), fontSize = 11.sp)
+                        Text(com.example.webrtccall.ui.tr("مكالمة وَصل", "Wasl Call"), color = TextPrimary.copy(alpha = 0.9f), fontSize = 11.sp)
                     }
                 }
                 Spacer(Modifier.height(16.dp))
                 Text(
-                    text = if (callType == CallType.VIDEO) "مكالمة فيديو واردة..." else "مكالمة صوتية واردة...",
+                    text = if (callType == CallType.VIDEO)
+                        com.example.webrtccall.ui.tr("مكالمة فيديو واردة...", "Incoming Video Call...")
+                    else
+                        com.example.webrtccall.ui.tr("مكالمة صوتية واردة...", "Incoming Voice Call..."),
                     color = AcceptGreen,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold
@@ -200,7 +198,7 @@ private fun IncomingCallScreen(
                     modifier = Modifier
                         .size(124.dp)
                         .clip(CircleShape)
-                        .background(Brush.linearGradient(listOf(AccentCyan, AccentIndigo))),
+                        .background(com.example.webrtccall.ui.theme.TgBlue),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -232,7 +230,7 @@ private fun IncomingCallScreen(
                         )
                     }
                     Spacer(Modifier.height(10.dp))
-                    Text("رفض", color = RejectRed, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text(com.example.webrtccall.ui.tr("رفض", "Decline"), color = RejectRed, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 }
 
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -260,7 +258,7 @@ private fun IncomingCallScreen(
                         }
                     }
                     Spacer(Modifier.height(10.dp))
-                    Text("رد", color = AcceptGreen, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text(com.example.webrtccall.ui.tr("رد", "Answer"), color = AcceptGreen, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }

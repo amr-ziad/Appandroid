@@ -10,7 +10,14 @@ const { Server } = require("socket.io");
 
 const app = express();
 app.set("trust proxy", 1);
-app.use(cors());
+app.use((_req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  next();
+});
+const allowedCorsOrigin = process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(",").map((s) => s.trim()) : "*";
+app.use(cors({ origin: allowedCorsOrigin }));
 app.use(express.json({ limit: "2mb" }));
 
 // Security headers + Server-Timing + Gzip compression for JSON responses
@@ -27,6 +34,12 @@ app.use((req, res, next) => {
     res.setHeader("Server-Timing", `app;dur=${durationMs.toFixed(2)}`);
     const raw = JSON.stringify(body);
     const acceptEnc = String(req.headers["accept-encoding"] || "");
+    if (acceptEnc.includes("br") && raw.length > 512 && typeof zlib.brotliCompressSync === "function") {
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Content-Encoding", "br");
+      res.setHeader("Vary", "Accept-Encoding");
+      return res.send(zlib.brotliCompressSync(raw));
+    }
     if (acceptEnc.includes("gzip") && raw.length > 512) {
       res.setHeader("Content-Type", "application/json; charset=utf-8");
       res.setHeader("Content-Encoding", "gzip");
@@ -596,11 +609,47 @@ app.get("/health", (_req, res) => {
   });
 });
 
+const pendingHttpAuthChallenges = new Map(); // userId -> { nonce, expiresAt }
+const mediaRateBuckets = new Map(); // ip -> { count, resetAt }
+
+function mediaRateLimiter(req, res, next) {
+  const ip = req.ip || req.socket?.remoteAddress || "unknown";
+  const now = Date.now();
+  let bucket = mediaRateBuckets.get(ip);
+  if (!bucket || now > bucket.resetAt) {
+    bucket = { count: 0, resetAt: now + 60_000 };
+    mediaRateBuckets.set(ip, bucket);
+  }
+  bucket.count++;
+  if (bucket.count > 60) {
+    return res.status(429).json({ ok: false, error: "Too many media requests — slow down" });
+  }
+  next();
+}
+
+app.post("/api/auth/challenge", (req, res) => {
+  const { userId } = req.body || {};
+  if (!userId) return res.status(400).json({ error: "userId is required" });
+  const nonce = crypto.randomBytes(24).toString("base64");
+  pendingHttpAuthChallenges.set(String(userId), { nonce, expiresAt: Date.now() + 60_000 });
+  res.json({ ok: true, nonce });
+});
+
 app.post("/api/auth/token", (req, res) => {
-  const { userId, name } = req.body || {};
+  const { userId, name, publicKey, challengeSignature } = req.body || {};
   if (!userId) return res.status(400).json({ error: "userId is required" });
   if (!JWT_SECRET) {
     return res.json({ token: null, authRequired: false });
+  }
+  const existingPubKey = publicKeys.get(String(userId));
+  if (existingPubKey) {
+    const ch = pendingHttpAuthChallenges.get(String(userId));
+    if (!ch || Date.now() > ch.expiresAt || !challengeSignature || !verifyEcdsaChallenge(existingPubKey, ch.nonce, challengeSignature)) {
+      return res.status(401).json({ ok: false, error: "Valid ECDSA challengeSignature is required" });
+    }
+    pendingHttpAuthChallenges.delete(String(userId));
+  } else if (publicKey) {
+    publicKeys.set(String(userId), String(publicKey));
   }
   const token = signJwt({ userId, name: name || userId });
   res.json({ token, authRequired: true });
@@ -662,6 +711,12 @@ app.get("/ice-servers", requireJwtRest, (req, res) => {
 // Allows rejecting an incoming call from an Android notification even in terminated state
 app.post("/api/calls/reject", requireJwtRest, (req, res) => {
   const { callId, callerId, calleeId, reason } = req.body || {};
+  if (req.jwtPayload?.userId) {
+    const authed = String(req.jwtPayload.userId);
+    if (authed !== String(callerId || "") && authed !== String(calleeId || "")) {
+      return res.status(403).json({ ok: false, error: "Forbidden: not a call participant" });
+    }
+  }
   if (callId) {
     const call = activeCalls.get(callId);
     // Verify caller/callee match the active call to prevent unauthorized call termination
@@ -708,9 +763,93 @@ setInterval(() => {
   for (const [id, entry] of encryptedMediaBlobs.entries()) {
     if (now > entry.expiresAt) encryptedMediaBlobs.delete(id);
   }
+  for (const [uid, sess] of resumableMediaUploads.entries()) {
+    if (now > sess.expiresAt) resumableMediaUploads.delete(uid);
+  }
 }, 15 * 60_000).unref();
 
-app.post("/api/media/upload", (req, res) => {
+const resumableMediaUploads = new Map(); // uploadId -> { chunks: Buffer[], offset: number, totalBytes: number, expiresAt: number }
+
+app.post("/api/media/resumable/init", mediaRateLimiter, requireJwtRest, express.json(), (req, res) => {
+  const totalBytes = Number(req.body?.totalBytes || 0);
+  if (totalBytes <= 0 || totalBytes > MAX_MEDIA_BYTES) {
+    return res.status(400).json({ ok: false, error: "Invalid totalBytes (max 25MB)" });
+  }
+  const uploadId = `up_${Date.now()}_${crypto.randomBytes(6).toString("hex")}`;
+  // Cap total in-RAM resumable upload buffers to 100MB to protect server memory
+  let resumableMem = 0;
+  for (const [k, s] of resumableMediaUploads.entries()) {
+    resumableMem += s.offset;
+    if (resumableMem > 100 * 1024 * 1024) resumableMediaUploads.delete(k);
+  }
+  resumableMediaUploads.set(uploadId, {
+    chunks: [],
+    offset: 0,
+    totalBytes,
+    expiresAt: Date.now() + 2 * 60 * 60 * 1000,
+  });
+  res.json({ ok: true, uploadId, offset: 0 });
+});
+
+app.get("/api/media/resumable/:uploadId/status", mediaRateLimiter, requireJwtRest, (req, res) => {
+  const sess = resumableMediaUploads.get(req.params.uploadId);
+  if (!sess || Date.now() > sess.expiresAt) {
+    return res.status(404).json({ ok: false, exists: false, offset: 0 });
+  }
+  res.json({ ok: true, exists: true, offset: sess.offset, totalBytes: sess.totalBytes });
+});
+
+app.patch("/api/media/resumable/:uploadId", mediaRateLimiter, requireJwtRest, (req, res) => {
+  const sess = resumableMediaUploads.get(req.params.uploadId);
+  if (!sess || Date.now() > sess.expiresAt) {
+    return res.status(404).json({ ok: false, error: "Upload session expired" });
+  }
+  const clientOffset = Number(req.headers["x-upload-offset"] || 0);
+  if (clientOffset !== sess.offset) {
+    return res.status(409).json({ ok: false, error: "Offset mismatch", offset: sess.offset });
+  }
+  const partChunks = [];
+  let partLen = 0;
+  let aborted = false;
+  req.on("data", (chunk) => {
+    partLen += chunk.length;
+    if (sess.offset + partLen > MAX_MEDIA_BYTES) {
+      aborted = true;
+      res.status(413).json({ ok: false, error: "File too large (max 25MB)" });
+      req.destroy();
+      return;
+    }
+    partChunks.push(chunk);
+  });
+  req.on("end", () => {
+    if (aborted) return;
+    const partBuf = Buffer.concat(partChunks);
+    if (partBuf.length > 0) {
+      sess.chunks.push(partBuf);
+      sess.offset += partBuf.length;
+      sess.expiresAt = Date.now() + 2 * 60 * 60 * 1000;
+    }
+    res.json({ ok: true, uploadId: req.params.uploadId, offset: sess.offset });
+  });
+});
+
+app.post("/api/media/resumable/:uploadId/complete", mediaRateLimiter, requireJwtRest, (req, res) => {
+  const sess = resumableMediaUploads.get(req.params.uploadId);
+  if (!sess) return res.status(404).json({ ok: false, error: "Upload session not found" });
+  const buffer = Buffer.concat(sess.chunks);
+  resumableMediaUploads.delete(req.params.uploadId);
+  if (buffer.length === 0) return res.status(400).json({ ok: false, error: "Empty upload" });
+  const mediaId = `m_${Date.now()}_${crypto.randomBytes(6).toString("hex")}`;
+  let memTotal = buffer.length;
+  for (const [k, v] of encryptedMediaBlobs.entries()) {
+    memTotal += v.buffer.length;
+    if (memTotal > 120 * 1024 * 1024) encryptedMediaBlobs.delete(k);
+  }
+  encryptedMediaBlobs.set(mediaId, { buffer, expiresAt: Date.now() + 24 * 60 * 60 * 1000 });
+  res.json({ ok: true, mediaId, sizeBytes: buffer.length });
+});
+
+app.post("/api/media/upload", mediaRateLimiter, requireJwtRest, (req, res) => {
   const chunks = [];
   let total = 0;
   let aborted = false;
@@ -740,7 +879,7 @@ app.post("/api/media/upload", (req, res) => {
   });
 });
 
-app.get("/api/media/:mediaId", (req, res) => {
+app.get("/api/media/:mediaId", mediaRateLimiter, requireJwtRest, (req, res) => {
   const entry = encryptedMediaBlobs.get(req.params.mediaId);
   if (!entry || Date.now() > entry.expiresAt) {
     encryptedMediaBlobs.delete(req.params.mediaId);
@@ -924,17 +1063,21 @@ io.on("connection", (socket) => {
 
     const existingOnline = connectedUsers.get(userId);
     const existingPubKey = publicKeys.get(userId);
-    const keyMismatch = Boolean(existingPubKey && publicKey && existingPubKey !== String(publicKey));
+    const keyMismatch = Boolean(existingPubKey && (!publicKey || existingPubKey !== String(publicKey)));
 
-    // Layer 1: Cryptographic ECDSA Challenge Verification on same-device reconnect
-    if (!keyMismatch && existingPubKey && challengeSignature) {
+    // Layer 1: MANDATORY Cryptographic ECDSA Challenge Verification for any registered account
+    if (!keyMismatch && existingPubKey) {
       const ch = pendingAuthChallenges.get(socket.id);
-      if (!ch || Date.now() > ch.expiresAt || !verifyEcdsaChallenge(existingPubKey, ch.nonce, challengeSignature)) {
-        console.warn(`[Security] Invalid ECDSA challenge signature for ${userId}`);
+      if (!challengeSignature || !ch || Date.now() > ch.expiresAt || !verifyEcdsaChallenge(existingPubKey, ch.nonce, challengeSignature)) {
+        const curFails = (failEntry?.count || 0) + 1;
+        const lockSec = curFails >= 5 ? Math.min(300, curFails * 30) : 0;
+        authFailedAttempts.set(lockKey, { count: curFails, lockedUntil: lockSec > 0 ? Date.now() + lockSec * 1000 : 0 });
+        console.warn(`[Security] Rejected unauthenticated/invalid ECDSA register for ${userId}`);
         socket.emit("auth-error", { reason: "فشل التحقق التشفيري من توقيع الجهاز" });
         return;
       }
       pendingAuthChallenges.delete(socket.id);
+      authFailedAttempts.delete(lockKey);
     }
 
     // Layer 2: Anti-Impersonation Guard on Device Key Mismatch (works even when owner is OFFLINE!)
@@ -1777,6 +1920,16 @@ io.on("connection", (socket) => {
         socket.emit("call-unavailable", { callId: id, calleeId, reason: "User is offline" });
         activeCalls.delete(id);
       }
+    }
+  });
+
+  socket.on("call-ringing", ({ callId, callerId, calleeId }) => {
+    const caller = connectedUsers.get(callerId);
+    if (caller) {
+      io.to(caller.socketId).emit("call-ringing", {
+        callId: callId || "",
+        calleeId: calleeId || socket.data.userId || "",
+      });
     }
   });
 

@@ -59,6 +59,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
@@ -127,6 +128,8 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             backupSchedule = storage.getBackupSchedule(),
             lastBackupTimestamp = storage.getLastBackupTimestamp(),
             use24HourFormat = storage.isUse24HourFormat().also { TimeFormatHelper.use24Hour = it },
+            appLanguage = storage.getAppLanguage().also { WaslLocale.currentPreference = it },
+            accentPalette = storage.getAccentPalette().also { com.example.webrtccall.ui.theme.WaslAccentPalette.current = it },
             opaqueQrToken = storage.getOrCreateOpaqueQrToken(),
             proxyEnabled = storage.isProxyEnabled(),
             proxyHost = storage.getProxyHost(),
@@ -255,8 +258,22 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             startRingingTimeout(isOutgoing = false, info = info)
         }
 
+        override fun onCallRinging(callId: String, calleeId: String) {
+            val state = _uiState.value
+            if (state.phase == CallPhase.OUTGOING_CALLING && (state.callId == null || state.callId == callId)) {
+                _uiState.update {
+                    it.copy(
+                        phase = CallPhase.OUTGOING_RINGING,
+                        connectionQualityLabel = "يرن..."
+                    )
+                }
+                tonePlayer.startRingback(viewModelScope)
+            }
+        }
+
         override fun onCallAccepted(callId: String, calleeId: String) {
             tonePlayer.stop()
+            tonePlayer.playConnectedCue()
             ringTimeoutJob?.cancel()
             _uiState.update { it.copy(phase = CallPhase.CONNECTING) }
             val state = _uiState.value
@@ -272,17 +289,24 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
 
         override fun onCallRejected(callId: String, reason: String) {
             recordCallHistory(CallDirection.REJECTED)
+            tonePlayer.playEndCallCue()
             cleanupCall("تم رفض المكالمة")
         }
 
         override fun onCallBusy(callId: String) {
             recordCallHistory(CallDirection.MISSED)
+            tonePlayer.playBusyTone(viewModelScope)
             cleanupCall("المستخدم مشغول في مكالمة أخرى")
         }
 
         override fun onCallUnavailable(callId: String, reason: String) {
             recordCallHistory(CallDirection.MISSED)
-            cleanupCall("المستخدم غير متاح حاليًا")
+            tonePlayer.playEndCallCue()
+            val friendlyReason = when {
+                reason.contains("offline", ignoreCase = true) -> "المستخدم غير متصل بالإنترنت حالياً"
+                else -> "المستخدم غير متاح حالياً"
+            }
+            cleanupCall(friendlyReason)
         }
 
         override fun onCallEnded(callId: String) {
@@ -606,7 +630,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 AppConnectionManager.messagesVersion
             ) { connected, users, typing, _ ->
                 QuadState(connected, users, typing)
-            }.collect { (connected, users, typing) ->
+            }.collectLatest { (connected, users, typing) ->
                 if (connected) {
                     val pending = pendingAcceptCall
                     if (pending != null) {
@@ -618,27 +642,42 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 }
-                val onlinePhones = users.filter { it.isOnline }.map { CallStorage.normalizePhone(it.userId) }.toSet()
-                val onlineNames = users.associate { CallStorage.normalizePhone(it.userId) to it.name }
-                val avatarMap = users.associate { CallStorage.normalizePhone(it.userId) to it.avatarBase64 }
-                val threads = storage.buildChatThreads(onlinePhones, onlineNames, avatarMap, typing)
                 val openPeer = _uiState.value.openChatPeerPhone
-                val activeMessages = if (openPeer != null) {
-                    storage.loadMessagesForPeer(openPeer)
-                } else {
-                    emptyList()
-                }
-                val myPhone = storage.getUserId()
-                val unjoined = storage.getSavedContactsMap()
-                    .entries
-                    .filter { (p, _) ->
-                        !CallStorage.phonesMatch(p, myPhone) &&
-                            users.none { u -> CallStorage.phonesMatch(u.userId, p) }
+                val snapshot = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    val onlinePhones = users.filter { it.isOnline }.map { CallStorage.normalizePhone(it.userId) }.toSet()
+                    val onlineNames = users.associate { CallStorage.normalizePhone(it.userId) to it.name }
+                    val avatarMap = users.associate { CallStorage.normalizePhone(it.userId) to it.avatarBase64 }
+                    val lastSeenMap = users.associate { CallStorage.normalizePhone(it.userId) to it.lastSeenMillis }
+                    val threads = storage.buildChatThreads(onlinePhones, onlineNames, avatarMap, typing, lastSeenMap)
+                    val activeMessages = if (openPeer != null) {
+                        storage.loadMessagesPage(openPeer, limit = 80)
+                    } else {
+                        emptyList()
                     }
-                    .map { (p, n) -> OnlineUser(userId = p, name = n.ifBlank { p }, isOnline = false) }
-                    .sortedBy { it.name }
+                    val myPhone = storage.getUserId()
+                    val unjoined = storage.getSavedContactsMap()
+                        .entries
+                        .filter { (p, _) ->
+                            !CallStorage.phonesMatch(p, myPhone) &&
+                                users.none { u -> CallStorage.phonesMatch(u.userId, p) }
+                        }
+                        .map { (p, n) -> OnlineUser(userId = p, name = n.ifBlank { p }, isOnline = false) }
+                        .sortedBy { it.name }
+                    val starred = storage.loadStarredMessages()
+                    Triple(threads, activeMessages, Pair(unjoined, starred))
+                }
+                val (threads, activeMessages, unjoinedAndStarred) = snapshot
+                val (unjoined, starred) = unjoinedAndStarred
 
                 _uiState.update {
+                    val mergedActive = if (it.openChatPeerPhone == openPeer && openPeer != null) {
+                        // Preserve any optimistic outgoing messages not yet flushed to SQLite
+                        val dbIds = activeMessages.mapTo(HashSet()) { m -> m.id }
+                        val pendingOptimistic = it.activeThreadMessages.filter { m -> m.isFromMe && m.id !in dbIds && (System.currentTimeMillis() - m.timestampMillis) < 10_000L }
+                        (activeMessages + pendingOptimistic).sortedBy { m -> m.timestampMillis }
+                    } else {
+                        it.activeThreadMessages
+                    }
                     it.copy(
                         isSocketConnected = connected,
                         isBackgroundServiceRunning = CallBackgroundService.isRunning,
@@ -647,8 +686,8 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                         isSyncingContacts = false,
                         typingPeers = typing,
                         chatThreads = threads,
-                        activeThreadMessages = activeMessages,
-                        starredMessages = storage.loadStarredMessages(),
+                        activeThreadMessages = mergedActive,
+                        starredMessages = starred,
                         statusMessage = if (connected && it.statusMessage == "غير متصل بالسيرفر") null else it.statusMessage
                     )
                 }
@@ -1119,7 +1158,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
 
     fun minimizeActiveCall() {
         val ph = _uiState.value.phase
-        if (ph == CallPhase.CONNECTED || ph == CallPhase.CONNECTING || ph == CallPhase.OUTGOING_RINGING) {
+        if (ph == CallPhase.CONNECTED || ph == CallPhase.CONNECTING || ph == CallPhase.OUTGOING_CALLING || ph == CallPhase.OUTGOING_RINGING) {
             _uiState.update { it.copy(isCallMinimized = true) }
         }
     }
@@ -1514,45 +1553,69 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         val norm = matchedOnline?.let { CallStorage.normalizePhone(it.userId) } ?: rawNorm
         val resolvedName = peerName.trim().takeIf { it.isNotBlank() && it != peerPhone }
             ?: matchedOnline?.name
-            ?: CallStorage.findSavedContactName(norm, storage.getSavedContactsMap())
             ?: norm
         val isLocalRadarPeer = norm.startsWith("bt_") || norm.startsWith("offline_")
         AppConnectionManager.activeChatPeerPhone = norm
-        if (!isLocalRadarPeer && !CallStorage.phonesMatch(norm, _uiState.value.localUserId)) {
-            storage.addSavedContact(norm, resolvedName)
-            AppConnectionManager.sendSyncContacts(listOf(norm))
-        }
-        storage.markThreadRead(norm)
-        AppConnectionManager.notifyMessagesChanged()
-        if (!isLocalRadarPeer) {
-            AppConnectionManager.sendMessageRead(norm)
-        }
-        val totalCount = storage.countMessagesForPeer(norm)
-        val msgs = storage.loadMessagesPage(norm, limit = 50)
-        val initialSafety = if (isLocalRadarPeer) null else crypto.computeSafetyNumber(norm)
 
+        // Instant 0ms UI transition with warm L1 cache (zero main-thread DB/crypto blocking)
+        val cachedMsgs = storage.getCachedMessagesForPeer(norm)
         _uiState.update {
             it.copy(
                 openChatPeerPhone = norm,
                 openChatPeerName = resolvedName,
-                activeThreadMessages = msgs,
-                hasMoreOlderMessages = totalCount > msgs.size,
-                pinnedMessageId = storage.getPinnedMessageId(norm),
-                activeChatSafetyNumber = initialSafety,
-                isActiveChatE2ee = initialSafety != null
+                activeThreadMessages = cachedMsgs,
+                hasMoreOlderMessages = false,
+                pinnedMessageId = null,
+                activeChatSafetyNumber = null,
+                isActiveChatE2ee = false
             )
         }
-        if (!isLocalRadarPeer) {
-            AppConnectionManager.fetchAndCachePeerPublicKey(appContext, norm) {
-                val updatedSafety = crypto.computeSafetyNumber(norm)
-                if (updatedSafety != null && _uiState.value.openChatPeerPhone == norm) {
-                    _uiState.update {
-                        it.copy(activeChatSafetyNumber = updatedSafety, isActiveChatE2ee = true)
+
+        // Hydrate full page, read receipts, notifications & safety number asynchronously on IO
+        viewModelScope.launch(Dispatchers.IO) {
+            val savedName = if (resolvedName == norm) {
+                CallStorage.findSavedContactName(norm, storage.getSavedContactsMap()) ?: resolvedName
+            } else resolvedName
+            if (!isLocalRadarPeer && !CallStorage.phonesMatch(norm, _uiState.value.localUserId)) {
+                storage.addSavedContact(norm, savedName)
+                AppConnectionManager.sendSyncContacts(listOf(norm))
+            }
+            storage.markThreadRead(norm)
+            CallNotificationManager.clearChatNotification(appContext, norm)
+            CallNotificationManager.clearMissedCallNotification(appContext, norm)
+            if (!isLocalRadarPeer) {
+                AppConnectionManager.sendMessageRead(norm)
+            }
+            val totalCount = storage.countMessagesForPeer(norm)
+            val msgs = storage.loadMessagesPage(norm, limit = 60)
+            val pinnedId = storage.getPinnedMessageId(norm)
+            val initialSafety = if (isLocalRadarPeer) null else crypto.computeSafetyNumber(norm)
+
+            _uiState.update { st ->
+                if (st.openChatPeerPhone == norm) {
+                    st.copy(
+                        openChatPeerName = savedName,
+                        activeThreadMessages = msgs,
+                        hasMoreOlderMessages = totalCount > msgs.size,
+                        pinnedMessageId = pinnedId,
+                        activeChatSafetyNumber = initialSafety,
+                        isActiveChatE2ee = initialSafety != null
+                    )
+                } else st
+            }
+            AppConnectionManager.notifyMessagesChanged()
+
+            if (!isLocalRadarPeer) {
+                AppConnectionManager.fetchAndCachePeerPublicKey(appContext, norm) {
+                    val updatedSafety = crypto.computeSafetyNumber(norm)
+                    if (updatedSafety != null && _uiState.value.openChatPeerPhone == norm) {
+                        _uiState.update {
+                            it.copy(activeChatSafetyNumber = updatedSafety, isActiveChatE2ee = true)
+                        }
                     }
                 }
             }
         }
-        AppConnectionManager.notifyMessagesChanged()
     }
 
     fun openSavedMessages() {
@@ -1614,28 +1677,33 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             isDelivered = isSelfChat,
             isRead = isSelfChat
         )
-        storage.addDirectMessage(message)
-        storage.setChatDraft(peerPhone, "")
+        // Instant 0ms optimistic UI update so the sent bubble appears immediately without lag
         _uiState.update { st ->
             if (st.openChatPeerPhone == peerPhone) {
                 st.copy(activeThreadMessages = (st.activeThreadMessages + message).distinctBy { it.id })
             } else st
         }
-        if (!isSelfChat) {
-            AppConnectionManager.sendTyping(peerPhone, false)
-            AppConnectionManager.sendEncryptedDirectMessage(
-                context = appContext,
-                id = msgId,
-                toUserId = peerPhone,
-                plainText = clean,
-                timestamp = now,
-                kind = MessageKind.TEXT,
-                replyToId = replyToId,
-                replyToPreview = replyToPreview,
-                expiresAt = expiresAt
-            )
+
+        // Persist to SQLite + encrypt + transmit asynchronously on Dispatchers.IO
+        viewModelScope.launch(Dispatchers.IO) {
+            storage.insertDirectMessageFast(message)
+            storage.setChatDraft(peerPhone, "")
+            if (!isSelfChat) {
+                AppConnectionManager.sendTyping(peerPhone, false)
+                AppConnectionManager.sendEncryptedDirectMessage(
+                    context = appContext,
+                    id = msgId,
+                    toUserId = peerPhone,
+                    plainText = clean,
+                    timestamp = now,
+                    kind = MessageKind.TEXT,
+                    replyToId = replyToId,
+                    replyToPreview = replyToPreview,
+                    expiresAt = expiresAt
+                )
+            }
+            AppConnectionManager.notifyMessagesChanged()
         }
-        AppConnectionManager.notifyMessagesChanged()
     }
 
     fun stageImageForConfirm(uri: Uri) {
@@ -1745,6 +1813,21 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun cancelAttachmentUpload(messageId: String) {
+        com.example.webrtccall.media.EncryptedChunkedMediaClient.cancelUpload(messageId)
+        _uiState.update {
+            it.copy(
+                uploadingMessageIds = it.uploadingMessageIds - messageId,
+                uploadProgressMap = it.uploadProgressMap - messageId,
+                activeThreadMessages = it.activeThreadMessages.filterNot { m -> m.id == messageId }
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            storage.deleteDirectMessage(messageId)
+            AppConnectionManager.notifyMessagesChanged()
+        }
+    }
+
     fun sendImageMessage(uri: Uri) {
         val peerPhone = _uiState.value.openChatPeerPhone ?: return
         val peerName = _uiState.value.openChatPeerName.ifBlank { peerPhone }
@@ -1756,14 +1839,15 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 uploadingMessageIds = it.uploadingMessageIds + msgId,
-                uploadProgressMap = it.uploadProgressMap + (msgId to 20)
+                uploadProgressMap = it.uploadProgressMap + (msgId to 5)
             )
         }
 
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val base64 = ImageMediaHelper.compressUriToBase64(appContext, uri) ?: return@launch
-                _uiState.update { it.copy(uploadProgressMap = it.uploadProgressMap + (msgId to 65)) }
+                if (com.example.webrtccall.media.EncryptedChunkedMediaClient.isCancelled(msgId)) return@launch
+                _uiState.update { it.copy(uploadProgressMap = it.uploadProgressMap + (msgId to 18)) }
                 val storedRef = EncryptedMediaStore.saveBase64AsEncryptedFile(appContext, msgId, base64)
                 val msg = DirectMessage(
                     id = msgId,
@@ -1777,14 +1861,38 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                     isDelivered = isSelfChat,
                     isRead = isSelfChat
                 )
-                storage.addDirectMessage(msg)
+                storage.insertDirectMessageFast(msg)
+                _uiState.update { st ->
+                    if (st.openChatPeerPhone == peerPhone) {
+                        st.copy(activeThreadMessages = (st.activeThreadMessages + msg).distinctBy { it.id })
+                    } else st
+                }
                 AppConnectionManager.notifyMessagesChanged()
                 if (!isSelfChat) {
+                    com.example.webrtccall.media.EncryptedChunkedMediaClient.initDiskPersistence(appContext)
+                    val rawBytes = runCatching { android.util.Base64.decode(base64, android.util.Base64.NO_WRAP) }.getOrNull()
+                    val uploadedDesc = if (rawBytes != null && rawBytes.size > 48 * 1024 && !peerPhone.startsWith("bt_") && !peerPhone.startsWith("offline_")) {
+                        com.example.webrtccall.media.EncryptedChunkedMediaClient.encryptAndUpload(
+                            serverBaseUrl = com.example.webrtccall.BuildConfig.SIGNALING_URL,
+                            plainBytes = rawBytes,
+                            messageId = msgId,
+                            onProgress = { pct ->
+                                _uiState.update { it.copy(uploadProgressMap = it.uploadProgressMap + (msgId to pct)) }
+                            },
+                            onPausedOffline = { pct ->
+                                _uiState.update { it.copy(uploadProgressMap = it.uploadProgressMap + (msgId to pct)) }
+                            }
+                        )
+                    } else null
+                    if (com.example.webrtccall.media.EncryptedChunkedMediaClient.isCancelled(msgId)) return@launch
+                    val wirePayload = if (uploadedDesc != null) {
+                        com.example.webrtccall.media.EncryptedChunkedMediaClient.encodePointer(uploadedDesc, "image.jpg", "image/jpeg")
+                    } else base64
                     AppConnectionManager.sendEncryptedDirectMessage(
                         context = appContext,
                         id = msgId,
                         toUserId = peerPhone,
-                        plainText = base64,
+                        plainText = wirePayload,
                         timestamp = now,
                         kind = MessageKind.IMAGE,
                         expiresAt = expiresAt
@@ -1856,7 +1964,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val pair = FileMediaHelper.readUriAsWirePayload(appContext, uri)
                 if (pair == null) {
-                    _uiState.update { it.copy(statusMessage = "الفيديو أكبر من الحد المسموح (1.4 MB) للرفع السريع") }
+                    _uiState.update { it.copy(statusMessage = WaslLocale.t("الفيديو أكبر من الحد المسموح (25 MB)", "Video exceeds 25 MB limit")) }
                     return@launch
                 }
                 val (wireJson, _) = pair
@@ -1866,7 +1974,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 val isSelfChat = CallStorage.phonesMatch(peerPhone, _uiState.value.localUserId)
                 val localRef = FileMediaHelper.persistIncomingWirePayload(appContext, msgId, wireJson)
 
-                storage.addDirectMessage(
+                storage.insertDirectMessageFast(
                     DirectMessage(
                         id = msgId,
                         peerPhone = peerPhone,
@@ -1882,18 +1990,42 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 AppConnectionManager.notifyMessagesChanged()
                 if (!isSelfChat) {
+                    com.example.webrtccall.media.EncryptedChunkedMediaClient.initDiskPersistence(appContext)
+                    val wireBytes = wireJson.toByteArray(Charsets.UTF_8)
+                    val uploadedDesc = if (wireBytes.size > 48 * 1024 && !peerPhone.startsWith("bt_") && !peerPhone.startsWith("offline_")) {
+                        com.example.webrtccall.media.EncryptedChunkedMediaClient.encryptAndUpload(
+                            serverBaseUrl = com.example.webrtccall.BuildConfig.SIGNALING_URL,
+                            plainBytes = wireBytes,
+                            messageId = msgId,
+                            onProgress = { pct ->
+                                _uiState.update { it.copy(uploadProgressMap = it.uploadProgressMap + (msgId to pct)) }
+                            },
+                            onPausedOffline = { pct ->
+                                _uiState.update { it.copy(uploadProgressMap = it.uploadProgressMap + (msgId to pct)) }
+                            }
+                        )
+                    } else null
+                    if (com.example.webrtccall.media.EncryptedChunkedMediaClient.isCancelled(msgId)) return@launch
+                    val finalPayload = if (uploadedDesc != null) {
+                        com.example.webrtccall.media.EncryptedChunkedMediaClient.encodePointer(uploadedDesc, "video.mp4", "video/mp4")
+                    } else wireJson
                     AppConnectionManager.sendEncryptedDirectMessage(
                         context = appContext,
                         id = msgId,
                         toUserId = peerPhone,
-                        plainText = wireJson,
+                        plainText = finalPayload,
                         timestamp = now,
                         kind = MessageKind.VIDEO,
                         expiresAt = expiresAt
                     )
                 }
             } finally {
-                _uiState.update { it.copy(uploadingMessageIds = it.uploadingMessageIds - msgId) }
+                _uiState.update {
+                    it.copy(
+                        uploadingMessageIds = it.uploadingMessageIds - msgId,
+                        uploadProgressMap = it.uploadProgressMap - msgId
+                    )
+                }
             }
         }
     }
@@ -1907,7 +2039,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val pair = FileMediaHelper.readUriAsWirePayload(appContext, uri)
                 if (pair == null) {
-                    _uiState.update { it.copy(statusMessage = "تعذّر إرسال الملف (الحد الأقصى 1.4 MB)") }
+                    _uiState.update { it.copy(statusMessage = WaslLocale.t("تعذّر إرسال الملف (الحد الأقصى 25 MB)", "File exceeds 25 MB limit")) }
                     return@launch
                 }
                 val (wireJson, _) = pair
@@ -1917,7 +2049,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 val isSelfChat = CallStorage.phonesMatch(peerPhone, _uiState.value.localUserId)
                 val localRef = FileMediaHelper.persistIncomingWirePayload(appContext, msgId, wireJson)
 
-                storage.addDirectMessage(
+                storage.insertDirectMessageFast(
                     DirectMessage(
                         id = msgId,
                         peerPhone = peerPhone,
@@ -1933,18 +2065,42 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 AppConnectionManager.notifyMessagesChanged()
                 if (!isSelfChat) {
+                    com.example.webrtccall.media.EncryptedChunkedMediaClient.initDiskPersistence(appContext)
+                    val wireBytes = wireJson.toByteArray(Charsets.UTF_8)
+                    val uploadedDesc = if (wireBytes.size > 48 * 1024 && !peerPhone.startsWith("bt_") && !peerPhone.startsWith("offline_")) {
+                        com.example.webrtccall.media.EncryptedChunkedMediaClient.encryptAndUpload(
+                            serverBaseUrl = com.example.webrtccall.BuildConfig.SIGNALING_URL,
+                            plainBytes = wireBytes,
+                            messageId = msgId,
+                            onProgress = { pct ->
+                                _uiState.update { it.copy(uploadProgressMap = it.uploadProgressMap + (msgId to pct)) }
+                            },
+                            onPausedOffline = { pct ->
+                                _uiState.update { it.copy(uploadProgressMap = it.uploadProgressMap + (msgId to pct)) }
+                            }
+                        )
+                    } else null
+                    if (com.example.webrtccall.media.EncryptedChunkedMediaClient.isCancelled(msgId)) return@launch
+                    val finalPayload = if (uploadedDesc != null) {
+                        com.example.webrtccall.media.EncryptedChunkedMediaClient.encodePointer(uploadedDesc, "file", "application/octet-stream")
+                    } else wireJson
                     AppConnectionManager.sendEncryptedDirectMessage(
                         context = appContext,
                         id = msgId,
                         toUserId = peerPhone,
-                        plainText = wireJson,
+                        plainText = finalPayload,
                         timestamp = now,
                         kind = MessageKind.FILE,
                         expiresAt = expiresAt
                     )
                 }
             } finally {
-                _uiState.update { it.copy(uploadingMessageIds = it.uploadingMessageIds - msgId) }
+                _uiState.update {
+                    it.copy(
+                        uploadingMessageIds = it.uploadingMessageIds - msgId,
+                        uploadProgressMap = it.uploadProgressMap - msgId
+                    )
+                }
             }
         }
     }
@@ -2105,13 +2261,24 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.playingVoiceMsgId == messageId) {
             voiceProgressJob?.cancel()
             voiceNoteManager.stopPlayback()
+            proximityManager.setEnabled(false)
             _uiState.update { it.copy(playingVoiceMsgId = null, voicePlaybackProgress = 0f) }
         } else {
             val speed = _uiState.value.voicePlaybackSpeed
             _uiState.update { it.copy(playingVoiceMsgId = messageId, voicePlaybackProgress = 0f) }
+            proximityManager.setEnabled(true)
             voiceNoteManager.playStoredAudio(storedRef, speed = speed) {
                 voiceProgressJob?.cancel()
-                _uiState.update { it.copy(playingVoiceMsgId = null, voicePlaybackProgress = 0f) }
+                val msgs = _uiState.value.activeThreadMessages
+                val curIdx = msgs.indexOfFirst { it.id == messageId }
+                val nextVoice = if (curIdx >= 0) msgs.getOrNull(curIdx + 1)?.takeIf { it.kind == MessageKind.VOICE } else null
+                if (nextVoice != null) {
+                    // Auto-play next consecutive voice note seamlessly
+                    togglePlayVoiceNote(nextVoice.id, nextVoice.text)
+                } else {
+                    proximityManager.setEnabled(false)
+                    _uiState.update { it.copy(playingVoiceMsgId = null, voicePlaybackProgress = 0f) }
+                }
             }
             voiceProgressJob?.cancel()
             voiceProgressJob = viewModelScope.launch {
@@ -2181,12 +2348,20 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun syncDeviceContacts() {
-        _uiState.update { it.copy(isSyncingContacts = true, statusMessage = "جارٍ قراءة دفتر الهاتف ومزامنة المنضمين إلى وَصل...") }
+        _uiState.update {
+            it.copy(
+                isSyncingContacts = true,
+                statusMessage = WaslLocale.t(
+                    "جارٍ مزامنة كامل دفتر الهاتف مع وَصل...",
+                    "Syncing full phonebook with Wasl..."
+                )
+            )
+        }
         viewModelScope.launch(Dispatchers.IO) {
             val myPhone = storage.getUserId()
             val phoneMap = runCatching {
                 val map = linkedMapOf<String, String>()
-                val seenCores = hashSetOf<String>()
+                val coreToPhone = hashMapOf<String, String>()
                 val cursor = appContext.contentResolver.query(
                     ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
                     arrayOf(
@@ -2200,12 +2375,18 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 cursor?.use { c ->
                     val nameIdx = c.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
                     val numIdx = c.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
-                    while (c.moveToNext() && map.size < 400) {
+                    while (c.moveToNext()) {
                         val name = c.getString(nameIdx).orEmpty().trim()
                         val phone = CallStorage.normalizePhone(c.getString(numIdx).orEmpty())
                         val core = CallStorage.phoneCoreKey(phone)
-                        if (core.length >= 7 && !CallStorage.phonesMatch(phone, myPhone) && seenCores.add(core)) {
-                            map[phone] = name.ifBlank { phone }
+                        if (core.length >= 7 && !CallStorage.phonesMatch(phone, myPhone)) {
+                            val existingPhone = coreToPhone[core]
+                            if (existingPhone == null) {
+                                coreToPhone[core] = phone
+                                map[phone] = name.ifBlank { phone }
+                            } else if (name.isNotBlank() && (map[existingPhone].isNullOrBlank() || map[existingPhone] == existingPhone)) {
+                                map[existingPhone] = name
+                            }
                         }
                     }
                 }
@@ -2214,18 +2395,29 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
 
             if (phoneMap.isNotEmpty()) {
                 storage.mergeSavedContacts(phoneMap)
-                AppConnectionManager.sendSyncContacts(storage.getAllKnownPeerPhones())
+                // Batch contact discovery in 250-contact chunks so even 3,000+ contacts sync smoothly
+                val allPhones = storage.getAllKnownPeerPhones()
+                allPhones.chunked(250).forEach { batch ->
+                    AppConnectionManager.sendSyncContacts(batch)
+                    if (allPhones.size > 250) delay(120L)
+                }
             }
             AppConnectionManager.notifyMessagesChanged()
-            delay(600L)
+            delay(450L)
             _uiState.update {
                 it.copy(
                     syncedPhonebookCount = phoneMap.size,
                     isSyncingContacts = false,
                     statusMessage = if (phoneMap.isNotEmpty()) {
-                        "تمت مزامنة ${phoneMap.size} جهة اتصال — يظهر المنضمون وغير المنضمين أدناه"
+                        WaslLocale.t(
+                            "تمت مزامنة ${phoneMap.size} جهة اتصال بالكامل ✓",
+                            "Synced all ${phoneMap.size} contacts ✓"
+                        )
                     } else {
-                        "لم يتم العثور على أرقام في دفتر الهاتف أو لم يُمنح الإذن"
+                        WaslLocale.t(
+                            "لم يتم العثور على أرقام في دفتر الهاتف أو لم يُمنح الإذن",
+                            "No phonebook contacts found or permission not granted"
+                        )
                     }
                 )
             }
@@ -2580,6 +2772,19 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         val rawNorm = CallStorage.normalizePhone(target.userId)
         val matchedOnline = state.onlineUsers.firstOrNull { CallStorage.phonesMatch(it.userId, rawNorm) }
         val targetPhone = matchedOnline?.let { CallStorage.normalizePhone(it.userId) } ?: rawNorm
+        val isLocalRadarPeer = targetPhone.startsWith("bt_") || targetPhone.startsWith("offline_")
+        if (!isLocalRadarPeer) {
+            if (state.internetStatus == com.example.webrtccall.model.InternetStatus.NO_INTERNET) {
+                tonePlayer.playEndCallCue()
+                _uiState.update { it.copy(statusMessage = "لا يوجد اتصال بالإنترنت — تحقق من الشبكة") }
+                return
+            }
+            if (!state.isSocketConnected) {
+                tonePlayer.playEndCallCue()
+                _uiState.update { it.copy(statusMessage = "جاري الاتصال بالخادم — حاول بعد لحظة") }
+                return
+            }
+        }
         val targetDisplayName = target.name.takeIf { it.isNotBlank() && it != target.userId }
             ?: matchedOnline?.name
             ?: targetPhone
@@ -2596,7 +2801,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
 
         _uiState.update {
             it.copy(
-                phase = CallPhase.OUTGOING_RINGING,
+                phase = CallPhase.OUTGOING_CALLING,
                 callId = callId,
                 remoteUserId = targetPhone,
                 remoteUserName = targetDisplayName,
@@ -2612,7 +2817,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
                 elapsedSeconds = 0L,
                 rttMs = null,
                 networkQuality = NetworkQuality.EXCELLENT,
-                connectionQualityLabel = "جارٍ الرنين...",
+                connectionQualityLabel = "جاري الاتصال...",
                 securityCode = null,
                 chatMessages = emptyList(),
                 unreadChatCount = 0,
@@ -2621,7 +2826,7 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        tonePlayer.startRingback(viewModelScope)
+        // Ringback starts ONLY when remote device confirms ringing via call-ringing
         startRingingTimeout(isOutgoing = true, info = null)
 
         AppConnectionManager.sendCallRequest(
@@ -2938,6 +3143,16 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(use24HourFormat = use24h) }
     }
 
+    fun setAppLanguage(lang: AppLanguage) {
+        storage.setAppLanguage(lang)
+        _uiState.update { it.copy(appLanguage = lang) }
+    }
+
+    fun setAccentPalette(palette: com.example.webrtccall.ui.theme.WaslAccentPalette) {
+        storage.setAccentPalette(palette)
+        _uiState.update { it.copy(accentPalette = palette) }
+    }
+
     fun rotateOpaqueQrToken() {
         val fresh = storage.rotateOpaqueQrToken()
         AppConnectionManager.registerOpaqueQrToken(fresh)
@@ -3117,13 +3332,22 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
     private fun startRingingTimeout(isOutgoing: Boolean, info: IncomingCallInfo?) {
         ringTimeoutJob?.cancel()
         ringTimeoutJob = viewModelScope.launch {
-            delay(RING_TIMEOUT_MS)
+            if (isOutgoing) {
+                delay(14_000L)
+                if (_uiState.value.phase == CallPhase.OUTGOING_CALLING) {
+                    _uiState.update { it.copy(connectionQualityLabel = "تعذّر الوصول للجهاز...") }
+                }
+                delay((RING_TIMEOUT_MS - 14_000L).coerceAtLeast(10_000L))
+            } else {
+                delay(RING_TIMEOUT_MS)
+            }
             val state = _uiState.value
-            if (state.phase == CallPhase.OUTGOING_RINGING || state.phase == CallPhase.INCOMING_RINGING) {
+            if (state.phase == CallPhase.OUTGOING_CALLING || state.phase == CallPhase.OUTGOING_RINGING || state.phase == CallPhase.INCOMING_RINGING) {
                 if (isOutgoing && state.callId != null && state.remoteUserId != null) {
                     AppConnectionManager.sendEndCall(state.callId, state.remoteUserId)
                     recordCallHistory(CallDirection.MISSED)
-                    cleanupCall("لا يوجد رد")
+                    tonePlayer.playEndCallCue()
+                    cleanupCall(if (state.phase == CallPhase.OUTGOING_CALLING) "المستخدم غير متصل حالياً" else "لم يتم الرد")
                 } else if (!isOutgoing && info != null) {
                     CallNotificationManager.showMissedCallNotification(
                         context = appContext,
@@ -3185,6 +3409,22 @@ class CallViewModel(application: Application) : AndroidViewModel(application) {
         )
         val updated = storage.addCallHistory(item)
         _uiState.update { it.copy(callHistory = updated) }
+        // Insert an in-chat call summary card so call records appear neatly inside the conversation
+        val cardPayload = "[WASL_CALL_CARD]|${state.callType.raw}|${direction.name}|${state.elapsedSeconds}"
+        storage.addDirectMessage(
+            DirectMessage(
+                id = "call_${item.id}",
+                peerPhone = remoteId,
+                peerName = item.remoteUserName,
+                text = cardPayload,
+                isFromMe = direction == CallDirection.OUTGOING || isCallerSide,
+                kind = MessageKind.TEXT,
+                timestampMillis = item.timestampMillis,
+                isDelivered = true,
+                isRead = true
+            )
+        )
+        AppConnectionManager.notifyMessagesChanged()
     }
 
     private fun notifyRemoteMediaState() {

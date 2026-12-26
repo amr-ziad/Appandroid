@@ -62,15 +62,27 @@ class WaslCoreUnitTests {
 
     @Test
     fun smartLastSeen_formatsMomentsMinutesHoursDaysAndReciprocalPrivacy() {
-        val now = 1_700_000_000_000L
-        assertEquals("آخر ظهور قريبًا", CallStorage.formatSmartLastSeen(-1L, now))
-        assertEquals("آخر ظهور منذ لحظات", CallStorage.formatSmartLastSeen(now - 20_000L, now))
-        assertEquals("آخر ظهور منذ دقيقة", CallStorage.formatSmartLastSeen(now - 65_000L, now))
-        assertEquals("آخر ظهور منذ 5 دقائق", CallStorage.formatSmartLastSeen(now - 5 * 60_000L, now))
-        val twoHoursAgo = CallStorage.formatSmartLastSeen(now - 2 * 3_600_000L, now)
-        assertTrue(twoHoursAgo.startsWith("آخر ظهور اليوم الساعة ") || twoHoursAgo.startsWith("آخر ظهور أمس الساعة "))
-        val threeDaysAgo = CallStorage.formatSmartLastSeen(now - 3 * 86_400_000L, now)
-        assertTrue(threeDaysAgo.startsWith("آخر ظهور ") && threeDaysAgo.contains("الساعة"))
+        val prevLang = com.example.webrtccall.ui.WaslLocale.currentPreference
+        try {
+            com.example.webrtccall.ui.WaslLocale.currentPreference = com.example.webrtccall.ui.AppLanguage.ARABIC
+            val now = 1_700_000_000_000L
+            assertEquals("آخر ظهور قريبًا", CallStorage.formatSmartLastSeen(-1L, now))
+            assertEquals("آخر ظهور منذ لحظات", CallStorage.formatSmartLastSeen(now - 20_000L, now))
+            assertEquals("آخر ظهور منذ دقيقة", CallStorage.formatSmartLastSeen(now - 65_000L, now))
+            assertEquals("آخر ظهور منذ 5 دقائق", CallStorage.formatSmartLastSeen(now - 5 * 60_000L, now))
+            val twoHoursAgo = CallStorage.formatSmartLastSeen(now - 2 * 3_600_000L, now)
+            assertTrue(twoHoursAgo.startsWith("آخر ظهور اليوم الساعة ") || twoHoursAgo.startsWith("آخر ظهور أمس الساعة "))
+            val threeDaysAgo = CallStorage.formatSmartLastSeen(now - 3 * 86_400_000L, now)
+            assertTrue(threeDaysAgo.startsWith("آخر ظهور ") && threeDaysAgo.contains("الساعة"))
+
+            // Also verify English locale formatting
+            com.example.webrtccall.ui.WaslLocale.currentPreference = com.example.webrtccall.ui.AppLanguage.ENGLISH
+            assertEquals("Last seen recently", CallStorage.formatSmartLastSeen(-1L, now))
+            assertEquals("Last seen just now", CallStorage.formatSmartLastSeen(now - 20_000L, now))
+            assertEquals("Last seen 5m ago", CallStorage.formatSmartLastSeen(now - 5 * 60_000L, now))
+        } finally {
+            com.example.webrtccall.ui.WaslLocale.currentPreference = prevLang
+        }
     }
 
     @Test
@@ -204,26 +216,40 @@ class WaslCoreUnitTests {
 
     @Test
     fun timeFormatHelperSupports12hAnd24hRealistically() {
-        val cal = java.util.Calendar.getInstance().apply {
-            set(2026, java.util.Calendar.DECEMBER, 21, 13, 25, 0)
-            set(java.util.Calendar.MILLISECOND, 0)
-        }
-        val tsAfternoon = cal.timeInMillis
-        assertEquals("1:25 م", com.example.webrtccall.ui.TimeFormatHelper.formatClockTime(tsAfternoon, is24Hour = false))
-        assertEquals("13:25", com.example.webrtccall.ui.TimeFormatHelper.formatClockTime(tsAfternoon, is24Hour = true))
+        val prevLang = com.example.webrtccall.ui.WaslLocale.currentPreference
+        try {
+            com.example.webrtccall.ui.WaslLocale.currentPreference = com.example.webrtccall.ui.AppLanguage.ARABIC
+            val cal = java.util.Calendar.getInstance().apply {
+                set(2026, java.util.Calendar.DECEMBER, 21, 13, 25, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }
+            val tsAfternoon = cal.timeInMillis
+            assertEquals("1:25 م", com.example.webrtccall.ui.TimeFormatHelper.formatClockTime(tsAfternoon, is24Hour = false))
+            assertEquals("13:25", com.example.webrtccall.ui.TimeFormatHelper.formatClockTime(tsAfternoon, is24Hour = true))
 
-        val calMorning = java.util.Calendar.getInstance().apply {
-            set(2026, java.util.Calendar.DECEMBER, 21, 0, 5, 0)
-            set(java.util.Calendar.MILLISECOND, 0)
-        }
-        assertEquals("12:05 ص", com.example.webrtccall.ui.TimeFormatHelper.formatClockTime(calMorning.timeInMillis, is24Hour = false))
+            val calMorning = java.util.Calendar.getInstance().apply {
+                set(2026, java.util.Calendar.DECEMBER, 21, 0, 5, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }
+            assertEquals("12:05 ص", com.example.webrtccall.ui.TimeFormatHelper.formatClockTime(calMorning.timeInMillis, is24Hour = false))
 
-        // Smart Last Seen: same day 3 hours ago shows "اليوم الساعة ..." in 12h
-        val now = tsAfternoon + 3 * 3_600_000L
-        assertEquals(
-            "آخر ظهور اليوم الساعة 1:25 م",
-            com.example.webrtccall.ui.TimeFormatHelper.formatSmartLastSeen(tsAfternoon, now, is24Hour = false)
-        )
+            val now = tsAfternoon + 3 * 3_600_000L
+            assertEquals(
+                "آخر ظهور اليوم الساعة 1:25 م",
+                com.example.webrtccall.ui.TimeFormatHelper.formatSmartLastSeen(tsAfternoon, now, is24Hour = false)
+            )
+
+            // English 12h AM/PM verification
+            com.example.webrtccall.ui.WaslLocale.currentPreference = com.example.webrtccall.ui.AppLanguage.ENGLISH
+            assertEquals("1:25 PM", com.example.webrtccall.ui.TimeFormatHelper.formatClockTime(tsAfternoon, is24Hour = false))
+            assertEquals("12:05 AM", com.example.webrtccall.ui.TimeFormatHelper.formatClockTime(calMorning.timeInMillis, is24Hour = false))
+            assertEquals(
+                "Last seen today at 1:25 PM",
+                com.example.webrtccall.ui.TimeFormatHelper.formatSmartLastSeen(tsAfternoon, now, is24Hour = false)
+            )
+        } finally {
+            com.example.webrtccall.ui.WaslLocale.currentPreference = prevLang
+        }
     }
 
     @Test
@@ -241,6 +267,18 @@ class WaslCoreUnitTests {
         assertTrue(qr.get(qr.size - 4, 3))
         // Verify dark module at (size - 8, 8)
         assertTrue(qr.get(qr.size - 8, 8))
+    }
+
+    @Test
+    fun performanceBenchmark_hotPathsStayUnderBudget() {
+        val startNs = System.nanoTime()
+        val now = 1_700_000_000_000L
+        repeat(1000) { i ->
+            CallStorage.normalizePhone("+970 599-123-${456 + (i % 100)}")
+            com.example.webrtccall.ui.TimeFormatHelper.formatSmartLastSeen(now - (i * 1000L), now)
+        }
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+        assertTrue("Expected 1000 hot-path formatting/normalization ops < 500ms, was ${elapsedMs}ms", elapsedMs < 500L)
     }
 
     @Test

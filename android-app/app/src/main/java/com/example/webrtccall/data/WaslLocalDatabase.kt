@@ -46,6 +46,7 @@ class WaslLocalDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_dm_peer_ts ON direct_messages(peer_phone, timestamp_ms)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_dm_ts ON direct_messages(timestamp_ms)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_dm_starred ON direct_messages(is_starred, timestamp_ms)")
         createOutboxTable(db)
     }
 
@@ -108,6 +109,34 @@ class WaslLocalDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, n
         ).use { c ->
             while (c.moveToNext()) {
                 out.add(readRow(c))
+            }
+        }
+        return out
+    }
+
+    /**
+     * Loads ONLY the single latest message per peer using the (peer_phone, timestamp_ms) index.
+     * Avoids decrypting thousands of older messages when refreshing the Home chat list.
+     */
+    fun loadLatestMessagePerPeer(now: Long = System.currentTimeMillis()): List<DirectMessage> {
+        writableDatabase.delete("direct_messages", "expires_at IS NOT NULL AND expires_at <= ?", arrayOf(now.toString()))
+        val out = mutableListOf<DirectMessage>()
+        val sql = """
+            SELECT d.* FROM direct_messages d
+            INNER JOIN (
+                SELECT peer_phone, MAX(timestamp_ms) AS max_ts
+                FROM direct_messages
+                GROUP BY peer_phone
+            ) latest ON d.peer_phone = latest.peer_phone AND d.timestamp_ms = latest.max_ts
+            ORDER BY d.timestamp_ms DESC
+        """.trimIndent()
+        val seenPeers = HashSet<String>()
+        readableDatabase.rawQuery(sql, null).use { c ->
+            while (c.moveToNext()) {
+                val msg = readRow(c)
+                if (seenPeers.add(CallStorage.normalizePhone(msg.peerPhone))) {
+                    out.add(msg)
+                }
             }
         }
         return out

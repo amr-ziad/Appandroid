@@ -162,7 +162,11 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val state by viewModel.uiState.collectAsState()
-            WebRtcCallTheme(darkTheme = state.isDarkTheme) {
+            WebRtcCallTheme(
+                darkTheme = state.isDarkTheme,
+                appLanguage = state.appLanguage,
+                accentPalette = state.accentPalette
+            ) {
                 val inActiveCall = state.phase != CallPhase.IDLE && state.phase != CallPhase.ENDED
 
                 DisposableEffect(inActiveCall) {
@@ -421,6 +425,7 @@ class MainActivity : ComponentActivity() {
                             onForwardMultipleMessages = { ids, tPhone, tName -> viewModel.forwardMultipleMessages(ids, tPhone, tName) },
                             onDeleteMultipleMessages = { ids -> viewModel.deleteMultipleMessages(ids) },
                             onSendEditedImage = { b64, caption -> viewModel.sendEditedImageMessage(b64, caption) },
+                            onCancelUpload = { msgId -> viewModel.cancelAttachmentUpload(msgId) },
                             onPickImage = {
                                 imagePickerLauncher.launch("image/*")
                             },
@@ -549,6 +554,8 @@ class MainActivity : ComponentActivity() {
                             onRevokeSession = { sid -> viewModel.revokeSession(sid) },
                             onSetBackupSchedule = { mode -> viewModel.setBackupSchedule(mode) },
                             onToggle24HourFormat = { viewModel.setUse24HourFormat(!state.use24HourFormat) },
+                            onSetAppLanguage = { lang -> viewModel.setAppLanguage(lang) },
+                            onSetAccentPalette = { p -> viewModel.setAccentPalette(p) },
                             onRotateQrToken = { viewModel.rotateOpaqueQrToken() },
                             onResolveQrLink = { link -> viewModel.resolveQrLinkOrToken(link) },
                             onSaveProxyConfig = { en, h, p, t -> viewModel.saveProxyConfig(en, h, p, t) },

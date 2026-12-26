@@ -40,6 +40,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Reply
+import androidx.compose.material.icons.automirrored.filled.RotateRight
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronLeft
@@ -372,8 +375,8 @@ fun SwipeToReplyContainer(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    Icons.Default.Reply,
-                    contentDescription = "رد سريع",
+                    Icons.AutoMirrored.Filled.Reply,
+                    contentDescription = com.example.webrtccall.ui.tr("رد سريع", "Quick Reply"),
                     tint = Color.White.copy(alpha = progress),
                     modifier = Modifier.size(18.dp)
                 )
@@ -526,6 +529,8 @@ fun PinchToZoomImageViewerDialog(
     var currentIndex by remember { mutableIntStateOf(initialIndex.coerceIn(0, bitmaps.lastIndex)) }
     var scale by remember(currentIndex) { mutableFloatStateOf(1f) }
     var offset by remember(currentIndex) { mutableStateOf(Offset.Zero) }
+    var dismissDragY by remember(currentIndex) { mutableFloatStateOf(0f) }
+    val backdropAlpha = (1f - (kotlin.math.abs(dismissDragY) / 520f)).coerceIn(0.25f, 1f)
     val currentBmp = bitmaps[currentIndex]
 
     Dialog(
@@ -535,7 +540,7 @@ fun PinchToZoomImageViewerDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black)
+                .background(Color.Black.copy(alpha = backdropAlpha))
         ) {
             Image(
                 bitmap = currentBmp.asImageBitmap(),
@@ -547,19 +552,24 @@ fun PinchToZoomImageViewerDialog(
                         scaleX = scale
                         scaleY = scale
                         translationX = offset.x
-                        translationY = offset.y
+                        translationY = offset.y + dismissDragY
                     }
                     .pointerInput(currentIndex) {
                         detectTransformGestures { _, pan, zoom, _ ->
                             val newScale = (scale * zoom).coerceIn(1f, 5f)
                             scale = newScale
-                            offset = if (newScale > 1f) {
-                                Offset(
+                            if (newScale > 1.05f) {
+                                dismissDragY = 0f
+                                offset = Offset(
                                     (offset.x + pan.x).coerceIn(-600f * newScale, 600f * newScale),
                                     (offset.y + pan.y).coerceIn(-600f * newScale, 600f * newScale)
                                 )
                             } else {
-                                Offset.Zero
+                                offset = Offset.Zero
+                                dismissDragY += pan.y
+                                if (kotlin.math.abs(dismissDragY) > 190f) {
+                                    onDismiss()
+                                }
                             }
                         }
                     }
@@ -722,7 +732,7 @@ fun QuickImageEditorSheet(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.RotateRight, null, tint = Color(0xFF38BDF8), modifier = Modifier.size(16.dp))
+                        Icon(Icons.AutoMirrored.Filled.RotateRight, null, tint = Color(0xFF38BDF8), modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("تدوير", color = Color.White, fontSize = 12.sp)
                     }
@@ -800,7 +810,7 @@ fun QuickImageEditorSheet(
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0088CC))
             ) {
-                Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(if (isProcessing) "جاري المعالجة..." else "إرسال الصورة", fontWeight = FontWeight.Bold)
             }

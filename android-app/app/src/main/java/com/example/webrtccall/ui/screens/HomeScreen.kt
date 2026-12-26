@@ -181,6 +181,8 @@ fun HomeScreen(
     onRevokeSession: (String) -> Unit = {},
     onSetBackupSchedule: (String) -> Unit = {},
     onToggle24HourFormat: () -> Unit = {},
+    onSetAppLanguage: (com.example.webrtccall.ui.AppLanguage) -> Unit = {},
+    onSetAccentPalette: (com.example.webrtccall.ui.theme.WaslAccentPalette) -> Unit = {},
     onRotateQrToken: () -> Unit = {},
     onResolveQrLink: (String) -> Unit = {},
     onSaveProxyConfig: (Boolean, String, Int, String) -> Unit = { _, _, _, _ -> },
@@ -367,10 +369,10 @@ fun HomeScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     text = when (state.activeTab) {
-                                        AppTab.CHATS -> "وَصل • المحادثات"
-                                        AppTab.CALLS -> "وَصل • المكالمات"
-                                        AppTab.CONTACTS -> "وَصل • المتصلون"
-                                        AppTab.SETTINGS -> "وَصل • الإعدادات"
+                                        AppTab.CHATS -> com.example.webrtccall.ui.tr("وَصل • المحادثات", "Wasl • Chats")
+                                        AppTab.CALLS -> com.example.webrtccall.ui.tr("وَصل • المكالمات", "Wasl • Calls")
+                                        AppTab.CONTACTS -> com.example.webrtccall.ui.tr("وَصل • المتصلون", "Wasl • Contacts")
+                                        AppTab.SETTINGS -> com.example.webrtccall.ui.tr("وَصل • الإعدادات", "Wasl • Settings")
                                     },
                                     color = colors.textPrimary,
                                     fontSize = 20.sp,
@@ -393,13 +395,16 @@ fun HomeScreen(
                                 }
                                 val statusSubtitle = when (state.internetStatus) {
                                     InternetStatus.GOOD -> if (state.serverPingMs != null) {
-                                        "متصل • ${state.serverPingMs}ms"
+                                        com.example.webrtccall.ui.tr("متصل • ${state.serverPingMs}ms", "Online • ${state.serverPingMs}ms")
                                     } else {
-                                        "متصل"
+                                        com.example.webrtccall.ui.tr("متصل", "Online")
                                     }
-                                    InternetStatus.WEAK -> "اتصال ضعيف (${state.serverPingMs ?: "..."}ms)"
-                                    InternetStatus.CONNECTING -> "جارٍ الاتصال..."
-                                    InternetStatus.NO_INTERNET -> "لا يوجد اتصال بالإنترنت"
+                                    InternetStatus.WEAK -> com.example.webrtccall.ui.tr(
+                                        "اتصال ضعيف • ${state.serverPingMs ?: "..."}ms",
+                                        "Weak • ${state.serverPingMs ?: "..."}ms"
+                                    )
+                                    InternetStatus.CONNECTING -> com.example.webrtccall.ui.tr("جاري الاتصال...", "Connecting...")
+                                    InternetStatus.NO_INTERNET -> com.example.webrtccall.ui.tr("بلا إنترنت", "Offline")
                                 }
                                 Box(
                                     modifier = Modifier
@@ -727,7 +732,7 @@ fun HomeScreen(
                                 }
                             }
                         },
-                        label = { Text("المحادثات", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                        label = { Text(com.example.webrtccall.ui.tr("المحادثات", "Chats"), fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
                         colors = tgNavItemColors()
                     )
                     NavigationBarItem(
@@ -747,21 +752,21 @@ fun HomeScreen(
                                 }
                             }
                         },
-                        label = { Text("المكالمات", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                        label = { Text(com.example.webrtccall.ui.tr("المكالمات", "Calls"), fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
                         colors = tgNavItemColors()
                     )
                     NavigationBarItem(
                         selected = state.activeTab == AppTab.CONTACTS,
                         onClick = { onSelectTab(AppTab.CONTACTS) },
                         icon = { Icon(Icons.Rounded.People, contentDescription = null) },
-                        label = { Text("المتصلون", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                        label = { Text(com.example.webrtccall.ui.tr("المتصلون", "Contacts"), fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
                         colors = tgNavItemColors()
                     )
                     NavigationBarItem(
                         selected = state.activeTab == AppTab.SETTINGS,
                         onClick = { onSelectTab(AppTab.SETTINGS) },
                         icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
-                        label = { Text("الإعدادات", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                        label = { Text(com.example.webrtccall.ui.tr("الإعدادات", "Settings"), fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
                         colors = tgNavItemColors()
                     )
                 }
@@ -947,7 +952,7 @@ fun HomeScreen(
                                             modifier = Modifier
                                                 .size(48.dp)
                                                 .clip(CircleShape)
-                                                .background(Brush.linearGradient(listOf(AccentCyan, TgBlue))),
+                                                .background(colors.primary),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(Icons.Rounded.Bookmark, contentDescription = null, tint = Color.White)
@@ -1084,6 +1089,7 @@ fun HomeScreen(
                 }
 
                 AppTab.CONTACTS -> {
+                    var contactFilterMode by remember { mutableStateOf("ALL") } // ALL | ON_WASL | ONLINE | INVITE
                     val favoriteList = remember(filteredUsers, state.favoriteContacts) {
                         filteredUsers.filter { u -> state.favoriteContacts.any { CallStorage.phonesMatch(it, u.userId) } }
                     }
@@ -1096,6 +1102,9 @@ fun HomeScreen(
                             it.name.contains(q, ignoreCase = true) || it.userId.contains(q, ignoreCase = true)
                         }
                     }
+                    val showWaslJoined = contactFilterMode == "ALL" || contactFilterMode == "ON_WASL" || contactFilterMode == "ONLINE"
+                    val showOfflineJoined = contactFilterMode == "ALL" || contactFilterMode == "ON_WASL"
+                    val showInviteList = contactFilterMode == "ALL" || contactFilterMode == "INVITE"
 
                     LazyColumn(
                         modifier = Modifier
@@ -1165,17 +1174,51 @@ fun HomeScreen(
                             }
                         }
 
-                        if (state.syncedPhonebookCount > 0 || filteredUnjoined.isNotEmpty()) {
+                        if (state.syncedPhonebookCount > 0 || filteredUnjoined.isNotEmpty() || filteredUsers.isNotEmpty()) {
                             item {
-                                Text(
-                                    text = "المنضمون إلى وَصل: ${filteredUsers.size} • غير منضمين بعد: ${filteredUnjoined.size}",
-                                    color = colors.textSecondary,
-                                    fontSize = 11.sp
-                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = com.example.webrtccall.ui.tr(
+                                            "إجمالي جهات الاتصال: ${filteredUsers.size + filteredUnjoined.size} • على وَصل: ${filteredUsers.size} • غير منضمين: ${filteredUnjoined.size}",
+                                            "Total Contacts: ${filteredUsers.size + filteredUnjoined.size} • On Wasl: ${filteredUsers.size} • Invite: ${filteredUnjoined.size}"
+                                        ),
+                                        color = colors.textSecondary,
+                                        fontSize = 11.5.sp
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        listOf(
+                                            "ALL" to com.example.webrtccall.ui.tr("الكل (${filteredUsers.size + filteredUnjoined.size})", "All (${filteredUsers.size + filteredUnjoined.size})"),
+                                            "ON_WASL" to com.example.webrtccall.ui.tr("على وَصل (${filteredUsers.size})", "On Wasl (${filteredUsers.size})"),
+                                            "ONLINE" to com.example.webrtccall.ui.tr("متصلون (${onlineContacts.size})", "Online (${onlineContacts.size})"),
+                                            "INVITE" to com.example.webrtccall.ui.tr("دعوة (${filteredUnjoined.size})", "Invite (${filteredUnjoined.size})")
+                                        ).forEach { (id, label) ->
+                                            val sel = contactFilterMode == id
+                                            Surface(
+                                                shape = RoundedCornerShape(50),
+                                                color = if (sel) colors.primary else colors.surface,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .border(1.dp, if (sel) colors.primary else colors.divider, RoundedCornerShape(50))
+                                                    .clickable { contactFilterMode = id }
+                                            ) {
+                                                Text(
+                                                    text = label,
+                                                    color = if (sel) Color.White else colors.textSecondary,
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
 
-                        if (favoriteList.isNotEmpty()) {
+                        if (showWaslJoined && favoriteList.isNotEmpty()) {
                             item {
                                 Text("المفضلة ⭐ (${favoriteList.size})", color = WaslGold, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
@@ -1191,7 +1234,7 @@ fun HomeScreen(
                             }
                         }
 
-                        if (onlineContacts.isNotEmpty()) {
+                        if (showWaslJoined && onlineContacts.isNotEmpty()) {
                             item {
                                 Text("متصلون الآن (${onlineContacts.size})", color = AcceptGreen, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
@@ -1207,7 +1250,7 @@ fun HomeScreen(
                             }
                         }
 
-                        if (offlineContacts.isNotEmpty()) {
+                        if (showOfflineJoined && offlineContacts.isNotEmpty()) {
                             item {
                                 Spacer(Modifier.height(4.dp))
                                 Text("غير متصلين • على وَصل (${offlineContacts.size})", color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -1224,17 +1267,20 @@ fun HomeScreen(
                             }
                         }
 
-                        if (filteredUnjoined.isNotEmpty()) {
+                        if (showInviteList && filteredUnjoined.isNotEmpty()) {
                             item {
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    text = "جهات اتصال محفوظة غير منضمة بعد (${filteredUnjoined.size})",
+                                    text = com.example.webrtccall.ui.tr(
+                                        "جميع جهات الاتصال غير المنضمة (${filteredUnjoined.size})",
+                                        "All Unjoined Contacts (${filteredUnjoined.size})"
+                                    ),
                                     color = WaslGold,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
-                            items(filteredUnjoined.take(40), key = { "unjoined_${it.userId}" }) { contact ->
+                            items(filteredUnjoined, key = { "unjoined_${it.userId}" }) { contact ->
                                 Card(
                                     colors = CardDefaults.cardColors(containerColor = colors.card.copy(alpha = 0.72f)),
                                     shape = RoundedCornerShape(16.dp),
@@ -1343,6 +1389,8 @@ fun HomeScreen(
                         onRevokeSession = onRevokeSession,
                         onSetBackupSchedule = onSetBackupSchedule,
                         onToggle24HourFormat = onToggle24HourFormat,
+                        onSetAppLanguage = onSetAppLanguage,
+                        onSetAccentPalette = onSetAccentPalette,
                         onRotateQrToken = onRotateQrToken,
                         onResolveQrLink = onResolveQrLink,
                         onSaveProxyConfig = onSaveProxyConfig,
@@ -1851,6 +1899,50 @@ fun HomeScreen(
             subtitle = target.peerPhone,
             onDismiss = { threadOptionsTarget = null }
         ) {
+            // Telegram-style Peek Preview Card (view latest message without marking as read)
+            if (target.lastMessage.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.card,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .border(1.dp, colors.divider, RoundedCornerShape(14.dp))
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = com.example.webrtccall.ui.tr("معاينة سريعة (بدون تعليم مقروء)", "Quick Peek (stays unread)"),
+                                color = colors.accent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            if (target.unreadCount > 0) {
+                                Surface(shape = RoundedCornerShape(50), color = colors.primary) {
+                                    Text(
+                                        text = "${target.unreadCount}",
+                                        color = Color.White,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = target.lastMessage,
+                            color = colors.textPrimary,
+                            fontSize = 13.sp,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
             TextButton(
                 onClick = {
                     onTogglePinChat(target.peerPhone)
@@ -1880,6 +1972,7 @@ fun HomeScreen(
             TextButton(
                 onClick = {
                     onToggleArchiveChat(target.peerPhone)
+                    lastSwipedArchivedPhone = target.peerPhone to target.peerName
                     threadOptionsTarget = null
                 },
                 modifier = Modifier.fillMaxWidth()
@@ -1887,7 +1980,11 @@ fun HomeScreen(
                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.Archive, null, tint = WaslGold)
                     Spacer(Modifier.width(12.dp))
-                    Text(if (target.isArchived) "إخراج من الأرشيف" else "نقل إلى الأرشيف", color = colors.textPrimary)
+                    Text(
+                        if (target.isArchived) com.example.webrtccall.ui.tr("إخراج من الأرشيف", "Unarchive")
+                        else com.example.webrtccall.ui.tr("نقل إلى الأرشيف", "Archive Chat"),
+                        color = colors.textPrimary
+                    )
                 }
             }
             TextButton(
@@ -1940,12 +2037,7 @@ private fun TelegramPhoneLoginScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(Color(0xFF0E2C39), Color(0xFF091823), MidnightBg),
-                    radius = 1200f
-                )
-            )
+            .background(MidnightBg)
     ) {
         Column(
             modifier = Modifier
@@ -1955,28 +2047,15 @@ private fun TelegramPhoneLoginScreen(
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(contentAlignment = Alignment.Center) {
-                    Box(
-                        modifier = Modifier
-                            .size(106.dp)
-                            .clip(CircleShape)
-                            .background(AccentCyan.copy(alpha = 0.12f))
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(86.dp)
-                            .clip(CircleShape)
-                            .background(Brush.linearGradient(listOf(AccentCyan, TgBlue, Color(0xFF0EA5E9))))
-                            .border(2.dp, Color.White.copy(alpha = 0.25f), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Shield,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(44.dp)
-                        )
-                    }
+                Box(
+                    modifier = Modifier
+                        .size(76.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(TgBlue)
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(22.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    com.example.webrtccall.ui.theme.WaslBrandMark(size = 46.dp, tint = Color.White)
                 }
 
                 Spacer(Modifier.height(18.dp))
@@ -2154,6 +2233,21 @@ private fun TelegramChatThreadRow(
     val timeText = remember(thread.lastTimestampMillis, com.example.webrtccall.ui.TimeFormatHelper.use24Hour) {
         com.example.webrtccall.ui.TimeFormatHelper.formatThreadTime(thread.lastTimestampMillis)
     }
+    var liveNowTick by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(thread.peerPhone, thread.lastSeenMillis, thread.isOnline) {
+        while (true) {
+            liveNowTick = System.currentTimeMillis()
+            kotlinx.coroutines.delay(5_000L)
+        }
+    }
+    val presenceLabel = remember(thread.isOnline, thread.lastSeenMillis, liveNowTick, com.example.webrtccall.ui.TimeFormatHelper.use24Hour) {
+        when {
+            thread.isOnline -> "متصل الآن"
+            thread.lastSeenMillis != 0L -> CallStorage.formatSmartLastSeen(thread.lastSeenMillis, liveNowTick)
+                .removePrefix("آخر ظهور ")
+            else -> ""
+        }
+    }
 
     Row(
         modifier = Modifier
@@ -2227,6 +2321,34 @@ private fun TelegramChatThreadRow(
                             tint = colors.textSecondary,
                             modifier = Modifier.size(14.dp)
                         )
+                    }
+                    if (presenceLabel.isNotBlank()) {
+                        Spacer(Modifier.width(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (thread.isOnline) AcceptGreen.copy(alpha = 0.16f) else colors.surface
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(5.dp)
+                                        .clip(CircleShape)
+                                        .background(if (thread.isOnline) AcceptGreen else colors.textSecondary.copy(alpha = 0.7f))
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = presenceLabel,
+                                    color = if (thread.isOnline) AcceptGreen else colors.textSecondary,
+                                    fontSize = 10.sp,
+                                    fontWeight = if (thread.isOnline) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 }
                 Text(timeText, color = colors.textSecondary, fontSize = 11.sp)

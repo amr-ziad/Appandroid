@@ -63,6 +63,8 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
@@ -83,6 +85,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -241,7 +245,8 @@ fun ChatScreen(
     onLoadMoreOlderMessages: () -> Unit = {},
     onForwardMultipleMessages: (Set<String>, String, String) -> Unit = { _, _, _ -> },
     onDeleteMultipleMessages: (Set<String>) -> Unit = {},
-    onSendEditedImage: (String, String) -> Unit = { _, _ -> }
+    onSendEditedImage: (String, String) -> Unit = { _, _ -> },
+    onCancelUpload: (String) -> Unit = {}
 ) {
     val colors = LocalWaslColors.current
     val ctx = LocalContext.current
@@ -252,10 +257,11 @@ fun ChatScreen(
     var nowTickMillis by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
-            delay(30_000L)
+            delay(5_000L)
             nowTickMillis = System.currentTimeMillis()
         }
     }
+    var showChatOverflowMenu by remember { mutableStateOf(false) }
     var draft by remember(peerPhone) { mutableStateOf(initialDraft) }
     var showSecurityDialog by remember { mutableStateOf(false) }
     var showProfileDialog by remember { mutableStateOf(false) }
@@ -358,9 +364,22 @@ fun ChatScreen(
         )
     }
 
-    LaunchedEffect(displayedMessages.size) {
-        if (displayedMessages.isNotEmpty() && inChatQuery.isBlank()) {
-            listState.animateScrollToItem(displayedMessages.lastIndex)
+    var hasDoneInitialScroll by remember(peerPhone) { mutableStateOf(false) }
+    LaunchedEffect(peerPhone, paginatedMessages.size) {
+        if (paginatedMessages.isNotEmpty() && inChatQuery.isBlank()) {
+            val targetIdx = (listState.layoutInfo.totalItemsCount - 1)
+                .coerceAtLeast(paginatedMessages.size)
+            if (!hasDoneInitialScroll) {
+                listState.scrollToItem(targetIdx)
+                hasDoneInitialScroll = true
+            } else {
+                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                val isNearBottom = lastVisible >= (listState.layoutInfo.totalItemsCount - 4).coerceAtLeast(0)
+                val newestIsFromMe = paginatedMessages.lastOrNull()?.isFromMe == true
+                if (isNearBottom || newestIsFromMe) {
+                    listState.animateScrollToItem(targetIdx)
+                }
+            }
         }
     }
 
@@ -407,56 +426,166 @@ fun ChatScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        val offlineLabel = remember(peerLastSeenMillis, peerPhone) {
+                        val offlineLabel = remember(
+                            peerLastSeenMillis,
+                            peerPhone,
+                            nowTickMillis,
+                            com.example.webrtccall.ui.TimeFormatHelper.use24Hour
+                        ) {
                             if (peerLastSeenMillis != 0L) {
                                 CallStorage.formatSmartLastSeen(peerLastSeenMillis, nowTickMillis)
+                            } else if (peerPhone.startsWith("bt_") || peerPhone.startsWith("offline_")) {
+                                "متصل محلياً عبر الرادار 📡"
                             } else {
                                 peerPhone
                             }
                         }
-                        Text(
-                            text = when {
-                                isPeerBlocked -> "محظور"
-                                isPeerTyping -> "يكتب الآن..."
-                                isPeerOnline -> "متصل الآن"
-                                else -> offlineLabel
-                            },
-                            color = when {
-                                isPeerBlocked -> RejectRed
-                                isPeerTyping -> colors.accent
-                                isPeerOnline -> AcceptGreen
-                                else -> colors.textSecondary
-                            },
-                            fontSize = 11.sp,
-                            maxLines = 1
-                        )
+                        val statusColor = when {
+                            isPeerBlocked -> RejectRed
+                            isPeerTyping -> colors.accent
+                            isPeerOnline -> AcceptGreen
+                            else -> colors.textSecondary
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(statusColor)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = when {
+                                    isPeerBlocked -> com.example.webrtccall.ui.tr("محظور", "Blocked")
+                                    isPeerTyping -> com.example.webrtccall.ui.tr("يكتب الآن...", "Typing...")
+                                    isPeerOnline -> com.example.webrtccall.ui.tr("متصل الآن", "Online")
+                                    else -> offlineLabel
+                                },
+                                color = statusColor,
+                                fontSize = 11.sp,
+                                fontWeight = if (isPeerOnline || isPeerTyping) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
 
-                    IconButton(onClick = {
-                        showSearchBar = !showSearchBar
-                        if (!showSearchBar) inChatQuery = ""
-                    }) {
-                        Icon(
-                            if (showSearchBar) Icons.Rounded.Close else Icons.Rounded.Search,
-                            contentDescription = "بحث",
-                            tint = colors.textPrimary
-                        )
-                    }
-                    IconButton(onClick = { showSecurityDialog = true }) {
-                        Icon(
-                            Icons.Rounded.Shield,
-                            contentDescription = "الأمان",
-                            tint = if (safetyNumber != null) WaslGold else colors.textSecondary
-                        )
-                    }
                     IconButton(onClick = onStartAudioCall) {
-                        Icon(Icons.Rounded.Call, contentDescription = "صوت", tint = colors.accent)
-                    }
-                    IconButton(onClick = { showSharedMediaSheet = true }) {
-                        Icon(Icons.Rounded.PermMedia, contentDescription = "الوسائط المشتركة", tint = colors.accent)
+                        Icon(Icons.Rounded.Call, contentDescription = "مكالمة صوتية", tint = colors.accent)
                     }
                     IconButton(onClick = onStartVideoCall) {
-                        Icon(Icons.Rounded.Videocam, contentDescription = "فيديو", tint = colors.accent)
+                        Icon(Icons.Rounded.Videocam, contentDescription = "مكالمة فيديو", tint = colors.accent)
+                    }
+                    Box {
+                        IconButton(onClick = { showChatOverflowMenu = true }) {
+                            Icon(
+                                Icons.Rounded.MoreVert,
+                                contentDescription = "خيارات المحادثة",
+                                tint = colors.textPrimary
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showChatOverflowMenu,
+                            onDismissRequest = { showChatOverflowMenu = false },
+                            modifier = Modifier.background(colors.surface)
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (showSearchBar) com.example.webrtccall.ui.tr("إغلاق البحث", "Close Search")
+                                        else com.example.webrtccall.ui.tr("بحث في المحادثة", "Search in Chat"),
+                                        color = colors.textPrimary
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        if (showSearchBar) Icons.Rounded.Close else Icons.Rounded.Search,
+                                        contentDescription = null,
+                                        tint = colors.accent
+                                    )
+                                },
+                                onClick = {
+                                    showChatOverflowMenu = false
+                                    showSearchBar = !showSearchBar
+                                    if (!showSearchBar) inChatQuery = ""
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(com.example.webrtccall.ui.tr("الوسائط والملفات المشتركة", "Shared Media & Files"), color = colors.textPrimary) },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.PermMedia, contentDescription = null, tint = colors.accent)
+                                },
+                                onClick = {
+                                    showChatOverflowMenu = false
+                                    showSharedMediaSheet = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(com.example.webrtccall.ui.tr("الأمان والخصوصية", "Security & Privacy"), color = colors.textPrimary) },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Rounded.Shield,
+                                        contentDescription = null,
+                                        tint = if (safetyNumber != null) WaslGold else colors.textSecondary
+                                    )
+                                },
+                                onClick = {
+                                    showChatOverflowMenu = false
+                                    showSecurityDialog = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (isPeerMuted) com.example.webrtccall.ui.tr("إلغاء كتم الإشعارات", "Unmute Notifications")
+                                        else com.example.webrtccall.ui.tr("كتم الإشعارات", "Mute Notifications"),
+                                        color = colors.textPrimary
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        if (isPeerMuted) Icons.Rounded.Notifications else Icons.Rounded.NotificationsOff,
+                                        contentDescription = null,
+                                        tint = colors.textSecondary
+                                    )
+                                },
+                                onClick = {
+                                    showChatOverflowMenu = false
+                                    onToggleMute()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(com.example.webrtccall.ui.tr("عرض الملف الشخصي", "View Profile"), color = colors.textPrimary) },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.Person, contentDescription = null, tint = colors.textSecondary)
+                                },
+                                onClick = {
+                                    showChatOverflowMenu = false
+                                    showProfileDialog = true
+                                }
+                            )
+                            HorizontalDivider(color = colors.textSecondary.copy(alpha = 0.16f))
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (isPeerBlocked) com.example.webrtccall.ui.tr("إلغاء الحظر", "Unblock User")
+                                        else com.example.webrtccall.ui.tr("حظر المستخدم", "Block User"),
+                                        color = if (isPeerBlocked) colors.accent else RejectRed
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Rounded.Block,
+                                        contentDescription = null,
+                                        tint = if (isPeerBlocked) colors.accent else RejectRed
+                                    )
+                                },
+                                onClick = {
+                                    showChatOverflowMenu = false
+                                    onToggleBlock()
+                                }
+                            )
+                        }
                     }
                 }
 
@@ -508,7 +637,7 @@ fun ChatScreen(
                             Icon(Icons.Rounded.ContentCopy, contentDescription = "نسخ المحدد", tint = Color.White)
                         }
                         IconButton(onClick = { showMultiForwardSheet = true }) {
-                            Icon(Icons.Rounded.Forward, contentDescription = "إعادة توجيه المحدد", tint = Color.White)
+                            Icon(Icons.AutoMirrored.Rounded.Forward, contentDescription = com.example.webrtccall.ui.tr("إعادة توجيه المحدد", "Forward selected"), tint = Color.White)
                         }
                         IconButton(onClick = {
                             onDeleteMultipleMessages(multiSelectIds)
@@ -521,31 +650,64 @@ fun ChatScreen(
             }
         }
 
-        // Live Upload Progress Banner (especially helpful on weak/slow networks)
+        // Live Resumable Upload Progress Banner (persists exact % across offline drops & supports 1-tap cancel)
         if (uploadingMessageIds.isNotEmpty()) {
-            Surface(color = colors.primary.copy(alpha = 0.16f), modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(15.dp),
-                        strokeWidth = 2.dp,
-                        color = colors.accent
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = if (internetStatus == InternetStatus.WEAK || internetStatus == InternetStatus.NO_INTERNET) {
-                            "الشبكة ضعيفة — جارٍ تشفير ورفع المرفق (${uploadingMessageIds.size})..."
-                        } else {
-                            "جارٍ تشفير ورفع المرفق بأمان (${uploadingMessageIds.size})..."
-                        },
-                        color = colors.accent,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
+            val activeUploadId = uploadingMessageIds.first()
+            val activePct = (uploadProgressMap[activeUploadId] ?: 0).coerceIn(0, 100)
+            val isPausedOffline = internetStatus == InternetStatus.NO_INTERNET ||
+                com.example.webrtccall.media.EncryptedChunkedMediaClient.getCheckpoint(activeUploadId)?.isPausedOffline == true
+            Surface(
+                color = if (isPausedOffline) WaslGold.copy(alpha = 0.16f) else colors.primary.copy(alpha = 0.14f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(
+                            progress = { (activePct / 100f).coerceAtLeast(0.08f) },
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.2.dp,
+                            color = if (isPausedOffline) WaslGold else colors.accent
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = if (isPausedOffline) {
+                                com.example.webrtccall.ui.tr(
+                                    "متوقف عند $activePct% • سيكمل تلقائياً عند عودة الإنترنت",
+                                    "Paused at $activePct% • Auto-resumes when online"
+                                )
+                            } else {
+                                com.example.webrtccall.ui.tr(
+                                    "جاري رفع المرفق ($activePct%)...",
+                                    "Uploading attachment ($activePct%)..."
+                                )
+                            },
+                            color = if (isPausedOffline) WaslGold else colors.accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { onCancelUpload(activeUploadId) },
+                            modifier = Modifier.size(26.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = com.example.webrtccall.ui.tr("إلغاء الرفع", "Cancel upload"),
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                    LinearProgressIndicator(
+                        progress = { activePct / 100f },
+                        modifier = Modifier.fillMaxWidth().height(2.5.dp),
+                        color = if (isPausedOffline) WaslGold else colors.accent,
+                        trackColor = Color.Transparent
                     )
                 }
             }
@@ -722,6 +884,35 @@ fun ChatScreen(
             itemsIndexed(paginatedMessages, key = { _, it -> it.id }) { idx, msg ->
                 val prevMsg = paginatedMessages.getOrNull(idx - 1)
                 val showDateHeader = prevMsg == null || !isSameCalendarDay(prevMsg.timestampMillis, msg.timestampMillis)
+                val isGroupedWithPrev = prevMsg != null && !showDateHeader &&
+                    prevMsg.isFromMe == msg.isFromMe &&
+                    (msg.timestampMillis - prevMsg.timestampMillis) in 0L..90_000L
+                val isFirstUnread = !msg.isFromMe && !msg.isRead && (prevMsg == null || prevMsg.isFromMe || prevMsg.isRead)
+                if (isFirstUnread) {
+                    val unreadBelowCount = paginatedMessages.drop(idx).count { !it.isFromMe && !it.isRead }
+                    if (unreadBelowCount > 0) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = colors.primary.copy(alpha = 0.16f)
+                            ) {
+                                Text(
+                                    text = com.example.webrtccall.ui.tr(
+                                        "$unreadBelowCount رسائل غير مقروءة",
+                                        "$unreadBelowCount unread messages"
+                                    ),
+                                    color = colors.accent,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
                 if (showDateHeader) {
                     Box(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
@@ -741,6 +932,89 @@ fun ChatScreen(
                         }
                     }
                 }
+                if (msg.text.startsWith("[WASL_CALL_CARD]|")) {
+                    val parts = msg.text.split("|")
+                    val isVideoCard = parts.getOrNull(1).equals("video", ignoreCase = true)
+                    val dirRaw = parts.getOrNull(2).orEmpty()
+                    val durSec = parts.getOrNull(3)?.toLongOrNull() ?: 0L
+                    val isMissedOrRejected = dirRaw == "MISSED" || dirRaw == "REJECTED"
+                    val cardTint = if (isMissedOrRejected) RejectRed else AcceptGreen
+                    val titleText = when {
+                        dirRaw == "MISSED" && isVideoCard -> "مكالمة فيديو فائتة"
+                        dirRaw == "MISSED" -> "مكالمة صوتية فائتة"
+                        dirRaw == "REJECTED" -> "مكالمة مرفوضة"
+                        isVideoCard -> "مكالمة فيديو"
+                        else -> "مكالمة صوتية"
+                    }
+                    val durFormatted = if (durSec > 0L) {
+                        val m = durSec / 60
+                        val s = durSec % 60
+                        String.format(Locale.US, "%02d:%02d", m, s)
+                    } else if (dirRaw == "MISSED") "لم يتم الرد" else "ملغاة"
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = colors.surface.copy(alpha = 0.94f),
+                            shadowElevation = 2.dp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable {
+                                    if (isVideoCard) onStartVideoCall() else onStartAudioCall()
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(cardTint.copy(alpha = 0.16f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (isVideoCard) Icons.Rounded.Videocam else Icons.Rounded.Call,
+                                        contentDescription = null,
+                                        tint = cardTint,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Column {
+                                    Text(
+                                        text = titleText,
+                                        color = colors.textPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "$durFormatted • ${com.example.webrtccall.ui.TimeFormatHelper.formatClockTime(msg.timestampMillis)}",
+                                        color = colors.textSecondary,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = colors.accent.copy(alpha = 0.14f)
+                                ) {
+                                    Text(
+                                        text = "معاودة",
+                                        color = colors.accent,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    return@itemsIndexed
+                }
                 val isUploading = msg.id in uploadingMessageIds ||
                     (msg.isFromMe && !msg.isDelivered && msg.kind != MessageKind.TEXT && internetStatus != InternetStatus.GOOD)
                 val uploadPct = uploadProgressMap[msg.id]
@@ -749,6 +1023,7 @@ fun ChatScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(top = if (isGroupedWithPrev) 0.dp else 3.dp)
                         .background(
                             when {
                                 isSelected -> colors.primary.copy(alpha = 0.22f)
@@ -779,6 +1054,10 @@ fun ChatScreen(
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             actionTargetMsg = msg
                         },
+                        onDoubleTapReact = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onReactMessage(msg.id, "❤️")
+                        },
                         onSwipeReply = {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             editingMsg = null
@@ -808,30 +1087,55 @@ fun ChatScreen(
 
             val showScrollDown = paginatedMessages.size > 6 &&
                 (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) < (listState.layoutInfo.totalItemsCount - 2)
+            var lastSeenCountAtBottom by remember(peerPhone) { mutableStateOf(messages.size) }
+            if (!showScrollDown) {
+                lastSeenCountAtBottom = messages.size
+            }
+            val newMessagesWhileScrolled = (messages.size - lastSeenCountAtBottom).coerceAtLeast(0)
             if (showScrollDown) {
-                Surface(
-                    shape = CircleShape,
-                    color = colors.surface,
-                    shadowElevation = 6.dp,
+                Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(14.dp)
-                        .size(42.dp)
-                        .clip(CircleShape)
-                        .clickable {
-                            coroutineScope.launch {
-                                val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                                listState.animateScrollToItem(lastIdx)
-                            }
-                        }
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = "النزول لآخر رسالة",
-                            tint = colors.accent,
-                            modifier = Modifier.size(24.dp)
-                        )
+                    Surface(
+                        shape = CircleShape,
+                        color = colors.surface,
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                lastSeenCountAtBottom = messages.size
+                                coroutineScope.launch {
+                                    val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                                    listState.animateScrollToItem(lastIdx)
+                                }
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "النزول لآخر رسالة",
+                                tint = colors.accent,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
+                    if (newMessagesWhileScrolled > 0) {
+                        Surface(
+                            shape = CircleShape,
+                            color = colors.accent,
+                            modifier = Modifier.align(Alignment.TopEnd)
+                        ) {
+                            Text(
+                                text = if (newMessagesWhileScrolled > 99) "99+" else "$newMessagesWhileScrolled",
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1906,6 +2210,7 @@ private fun WaslMessageBubble(
     isUploading: Boolean,
     uploadPercent: Int?,
     onLongPress: () -> Unit,
+    onDoubleTapReact: () -> Unit = {},
     onSwipeReply: () -> Unit,
     onJumpToReply: (String) -> Unit = {},
     onOpenImageFullScreen: (Bitmap) -> Unit,
@@ -1946,7 +2251,8 @@ private fun WaslMessageBubble(
                                 else -> {}
                             }
                         },
-                        onLongClick = onLongPress
+                        onLongClick = onLongPress,
+                        onDoubleClick = onDoubleTapReact
                     )
             ) {
                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {

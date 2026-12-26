@@ -108,6 +108,7 @@ import com.example.webrtccall.ui.theme.AcceptGreen
 import com.example.webrtccall.ui.theme.LocalWaslColors
 import com.example.webrtccall.ui.theme.RejectRed
 import com.example.webrtccall.ui.theme.WaslGold
+import com.example.webrtccall.ui.theme.waslPressable
 
 @Composable
 fun TelegramFullSettingsScreen(
@@ -156,6 +157,8 @@ fun TelegramFullSettingsScreen(
     onRevokeSession: (String) -> Unit = {},
     onSetBackupSchedule: (String) -> Unit = {},
     onToggle24HourFormat: () -> Unit = {},
+    onSetAppLanguage: (com.example.webrtccall.ui.AppLanguage) -> Unit = {},
+    onSetAccentPalette: (com.example.webrtccall.ui.theme.WaslAccentPalette) -> Unit = {},
     onRotateQrToken: () -> Unit = {},
     onResolveQrLink: (String) -> Unit = {},
     onSaveProxyConfig: (Boolean, String, Int, String) -> Unit = { _, _, _, _ -> },
@@ -192,6 +195,8 @@ fun TelegramFullSettingsScreen(
     var showInstructionsSheet by remember { mutableStateOf(false) }
     var showLanMigrationSheet by remember { mutableStateOf(false) }
     var showLanMigrationScanner by remember { mutableStateOf(false) }
+    var showLanguageSheet by remember { mutableStateOf(false) }
+    var showAccentSheet by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
     var pinDraft by remember { mutableStateOf("") }
 
@@ -222,19 +227,14 @@ fun TelegramFullSettingsScreen(
             }
         }
 
-        // 1. Telegram-Style Profile Header with Floating Camera Button
+        // 1. Clean Brand Profile Header (Zero loud gradients, crisp elevated card + subtle border)
         Card(
-            colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-            shape = RoundedCornerShape(24.dp),
+            colors = CardDefaults.cardColors(containerColor = if (colors.isDark) colors.surface else colors.primary),
+            shape = RoundedCornerShape(22.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(24.dp))
-                .background(
-                    Brush.linearGradient(
-                        if (colors.isDark) listOf(Color(0xFF0E3440), Color(0xFF102438))
-                        else listOf(Color(0xFF0D9488), Color(0xFF0284C7))
-                    )
-                )
+                .clip(RoundedCornerShape(22.dp))
+                .border(1.dp, if (colors.isDark) colors.divider else Color.Transparent, RoundedCornerShape(22.dp))
         ) {
             Column(
                 modifier = Modifier
@@ -390,20 +390,41 @@ fun TelegramFullSettingsScreen(
         }
 
         // 3. Main Telegram Settings Block
-        SettingsGroupCard(title = "الإعدادات") {
+        SettingsGroupCard(title = com.example.webrtccall.ui.tr("الإعدادات", "Settings")) {
+            TelegramSettingsRow(
+                icon = Icons.Rounded.Public,
+                iconBg = Color(0xFF0EA5E9),
+                title = com.example.webrtccall.ui.tr("اللغة / Language", "Language / اللغة"),
+                subtitle = com.example.webrtccall.ui.WaslLocale.languageDisplayName(state.appLanguage, com.example.webrtccall.ui.LocalWaslIsArabic.current),
+                onClick = { showLanguageSheet = true }
+            )
+            HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
+            TelegramSettingsRow(
+                icon = Icons.Rounded.Palette,
+                iconBg = state.accentPalette.primaryDark,
+                title = com.example.webrtccall.ui.tr("لون الهوية المخصص", "App Accent Color"),
+                subtitle = if (com.example.webrtccall.ui.LocalWaslIsArabic.current) state.accentPalette.nameAr else state.accentPalette.nameEn,
+                onClick = { showAccentSheet = true }
+            )
+            HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
             TelegramSettingsRow(
                 icon = Icons.Rounded.Lock,
                 iconBg = Color(0xFF64748B),
-                title = "الخصوصية والأمان",
-                subtitle = "الصورة: ${state.photoVisibility.labelAr} • الظهور: ${state.lastSeenVisibility.labelAr}",
+                title = com.example.webrtccall.ui.tr("الخصوصية والأمان", "Privacy & Security"),
+                subtitle = com.example.webrtccall.ui.tr(
+                    "الصورة: ${state.photoVisibility.labelAr} • الظهور: ${state.lastSeenVisibility.labelAr}",
+                    "Photo: ${state.photoVisibility.labelAr} • Last Seen: ${state.lastSeenVisibility.labelAr}"
+                ),
                 onClick = { showPrivacyDialog = true }
             )
             HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
             TelegramSettingsRow(
                 icon = Icons.Rounded.Notifications,
                 iconBg = Color(0xFFEF4444),
-                title = "الإشعارات والأصوات",
-                subtitle = if (state.notificationsEnabled) "مفعّلة • الخدمة الخلفية نشطة" else "مكتومة",
+                title = com.example.webrtccall.ui.tr("الإشعارات والأصوات", "Notifications & Sounds"),
+                subtitle = if (state.notificationsEnabled)
+                    com.example.webrtccall.ui.tr("مفعّلة • الخدمة الخلفية نشطة", "Enabled • Background service active")
+                else com.example.webrtccall.ui.tr("مكتومة", "Muted"),
                 trailing = {
                     Switch(checked = state.notificationsEnabled, onCheckedChange = { onToggleNotifications() })
                 },
@@ -413,16 +434,19 @@ fun TelegramFullSettingsScreen(
             TelegramSettingsRow(
                 icon = Icons.Rounded.Palette,
                 iconBg = Color(0xFF06B6D4),
-                title = "إعدادات المحادثات والمظهر",
-                subtitle = "${if (state.isDarkTheme) "داكن" else "فاتح"} • خلفية ${state.chatWallpaper.labelAr}",
+                title = com.example.webrtccall.ui.tr("إعدادات المحادثات والمظهر", "Chat & Appearance"),
+                subtitle = com.example.webrtccall.ui.tr(
+                    "${if (state.isDarkTheme) "داكن" else "فاتح"} • خلفية ${state.chatWallpaper.labelAr}",
+                    "${if (state.isDarkTheme) "Dark" else "Light"} • ${state.chatWallpaper.labelAr} wallpaper"
+                ),
                 onClick = { showChatSettingsDialog = true }
             )
             HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
             TelegramSettingsRow(
                 icon = Icons.Rounded.Storage,
                 iconBg = Color(0xFF22C55E),
-                title = "البيانات والتخزين",
-                subtitle = "إدارة الوسائط والكاش وسجل المكالمات",
+                title = com.example.webrtccall.ui.tr("البيانات والتخزين", "Data & Storage"),
+                subtitle = com.example.webrtccall.ui.tr("إدارة الوسائط والكاش وسجل المكالمات", "Manage media, cache & call logs"),
                 onClick = {
                     onRefreshStorageStats()
                     showStorageDialog = true
@@ -473,27 +497,29 @@ fun TelegramFullSettingsScreen(
             TelegramSettingsRow(
                 icon = Icons.Rounded.Info,
                 iconBg = Color(0xFF0EA5E9),
-                title = "تعليمات",
-                subtitle = "شرح مختصر وبسيط لكل ميزات تطبيق وَصل",
+                title = com.example.webrtccall.ui.tr("تعليمات", "Guide & Help"),
+                subtitle = com.example.webrtccall.ui.tr("شرح مختصر وبسيط لكل ميزات تطبيق وَصل", "Simple overview of all Wasl features"),
                 onClick = { showInstructionsSheet = true }
             )
             HorizontalDivider(color = colors.divider, modifier = Modifier.padding(start = 62.dp))
             TelegramSettingsRow(
                 icon = Icons.Rounded.Devices,
                 iconBg = Color(0xFFF59E0B),
-                title = "الأجهزة وحالة التشفير",
-                subtitle = "${Build.MANUFACTURER} ${Build.MODEL} • Keystore نشط",
+                title = com.example.webrtccall.ui.tr("الأجهزة وحالة التشفير", "Devices & Encryption"),
+                subtitle = "${Build.MANUFACTURER} ${Build.MODEL} • Keystore",
                 onClick = { showDevicesDialog = true }
             )
         }
 
         // 4. Quick Security Toggles Card
-        SettingsGroupCard(title = "حماية سريعة") {
+        SettingsGroupCard(title = com.example.webrtccall.ui.tr("حماية سريعة", "Quick Security & Preferences")) {
             TelegramSettingsRow(
                 icon = Icons.Rounded.Key,
                 iconBg = WaslGold,
-                title = "قفل رمز المرور (PIN + البصمة)",
-                subtitle = if (state.isAppLockEnabled) "مفعّل • مع الفتح بالبصمة/الوجه" else "غير مفعّل",
+                title = com.example.webrtccall.ui.tr("قفل رمز المرور (PIN + البصمة)", "App Lock (PIN + Biometric)"),
+                subtitle = if (state.isAppLockEnabled)
+                    com.example.webrtccall.ui.tr("مفعّل • مع الفتح بالبصمة/الوجه", "Enabled • Biometric unlock active")
+                else com.example.webrtccall.ui.tr("غير مفعّل", "Disabled"),
                 onClick = {
                     if (state.isAppLockEnabled) onSetAppPin(null)
                     else {
@@ -532,8 +558,10 @@ fun TelegramFullSettingsScreen(
             TelegramSettingsRow(
                 icon = Icons.Rounded.Schedule,
                 iconBg = Color(0xFFF59E0B),
-                title = "نظام عرض الوقت (12 / 24 ساعة)",
-                subtitle = if (state.use24HourFormat) "نظام 24 ساعة (مثال: 13:25)" else "نظام 12 ساعة (مثال: 1:25 م)",
+                title = com.example.webrtccall.ui.tr("نظام عرض الوقت (12 / 24 ساعة)", "Time Format (12h / 24h)"),
+                subtitle = if (state.use24HourFormat)
+                    com.example.webrtccall.ui.tr("نظام 24 ساعة (مثال: 13:25)", "24-hour clock (e.g. 13:25)")
+                else com.example.webrtccall.ui.tr("نظام 12 ساعة (مثال: 1:25 م)", "12-hour clock (e.g. 1:25 PM)"),
                 trailing = { Switch(checked = state.use24HourFormat, onCheckedChange = { onToggle24HourFormat() }) },
                 onClick = onToggle24HourFormat
             )
@@ -1113,6 +1141,132 @@ fun TelegramFullSettingsScreen(
             },
             onDismiss = { showLanMigrationScanner = false }
         )
+    }
+
+    if (showAccentSheet) {
+        WaslBottomSheet(
+            title = com.example.webrtccall.ui.tr("اختر لون التطبيق المفضل", "Choose Accent Color"),
+            subtitle = com.example.webrtccall.ui.tr("يتغير لون الأزرار والفقاعات والشارات فورياً", "Updates buttons, bubbles, and badges instantly"),
+            onDismiss = { showAccentSheet = false }
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                com.example.webrtccall.ui.theme.WaslAccentPalette.entries.forEach { pal ->
+                    val selected = state.accentPalette == pal
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) pal.primaryDark.copy(alpha = 0.16f) else colors.card,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .border(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) pal.primaryDark else colors.divider,
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                            .clickable {
+                                onSetAccentPalette(pal)
+                                showAccentSheet = false
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(pal.primaryDark)
+                                    .border(2.dp, pal.accentDark, CircleShape)
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                text = if (com.example.webrtccall.ui.LocalWaslIsArabic.current) pal.nameAr else pal.nameEn,
+                                color = colors.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (selected) {
+                                Text("✓", color = pal.accentDark, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showLanguageSheet) {
+        WaslBottomSheet(
+            title = com.example.webrtccall.ui.tr("اختر لغة التطبيق", "Choose App Language"),
+            subtitle = com.example.webrtccall.ui.tr(
+                "يتبع التطبيق لغة الجهاز تلقائياً أو يمكنك اختيار اللغة يدوياً",
+                "Follows your device language automatically or choose manually"
+            ),
+            onDismiss = { showLanguageSheet = false }
+        ) {
+            val options = listOf(
+                Triple(
+                    com.example.webrtccall.ui.AppLanguage.SYSTEM,
+                    com.example.webrtccall.ui.tr("تلقائي (حسب لغة الجهاز)", "System Default (Device Language)"),
+                    com.example.webrtccall.ui.tr("يعرض العربية إذا كان الجهاز عربي والإنجليزية إذا كان إنجليزي", "Matches Arabic or English automatically from your phone")
+                ),
+                Triple(
+                    com.example.webrtccall.ui.AppLanguage.ARABIC,
+                    "العربية",
+                    "Arabic (RTL)"
+                ),
+                Triple(
+                    com.example.webrtccall.ui.AppLanguage.ENGLISH,
+                    "English",
+                    "الإنجليزية (LTR)"
+                )
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                options.forEach { (lang, title, desc) ->
+                    val selected = state.appLanguage == lang
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) colors.primary.copy(alpha = 0.16f) else colors.card,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .border(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) colors.primary else colors.divider,
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                            .clickable {
+                                onSetAppLanguage(lang)
+                                showLanguageSheet = false
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = title,
+                                    color = colors.textPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp
+                                )
+                                Text(
+                                    text = desc,
+                                    color = colors.textSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            if (selected) {
+                                Text("✓", color = colors.primary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if (showInstructionsSheet) {
@@ -1917,7 +2071,9 @@ private fun SettingsGroupCard(
     Card(
         colors = CardDefaults.cardColors(containerColor = colors.surface),
         shape = RoundedCornerShape(18.dp),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, colors.divider, RoundedCornerShape(18.dp))
     ) {
         Column(modifier = Modifier.padding(vertical = 8.dp)) {
             Text(
@@ -1945,23 +2101,37 @@ private fun TelegramSettingsRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 11.dp),
+            .waslPressable(haptic = true, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
-                .size(36.dp)
+                .size(38.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(iconBg),
             contentAlignment = Alignment.Center
         ) {
-            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+            Icon(icon, contentDescription = title, tint = Color.White, modifier = Modifier.size(20.dp))
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-            Text(subtitle, color = colors.textSecondary, fontSize = 11.sp, maxLines = 1)
+            Text(
+                text = title,
+                color = colors.textPrimary,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(1.dp))
+            Text(
+                text = subtitle,
+                color = colors.textSecondary,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+            )
         }
         if (trailing != null) {
             trailing()

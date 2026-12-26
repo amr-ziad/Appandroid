@@ -112,12 +112,7 @@ fun VoiceCallScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(Color(0xFF0F3544), MidnightBg, Color(0xFF040910)),
-                    radius = 1200f
-                )
-            )
+            .background(MidnightBg)
     ) {
         Column(
             modifier = Modifier
@@ -235,15 +230,35 @@ fun VoiceCallScreen(
                 } else {
                     Text(
                         text = when (state.phase) {
-                            CallPhase.INCOMING_RINGING -> "مكالمة صوتية واردة..."
-                            CallPhase.OUTGOING_RINGING -> "جارٍ الرنين..."
-                            CallPhase.CONNECTING -> "جارٍ تأمين الاتصال..."
-                            else -> state.statusMessage ?: "جارٍ الاتصال..."
+                            CallPhase.INCOMING_RINGING -> com.example.webrtccall.ui.tr("مكالمة صوتية واردة...", "Incoming Voice Call...")
+                            CallPhase.OUTGOING_CALLING -> state.connectionQualityLabel.ifBlank { com.example.webrtccall.ui.tr("جاري الاتصال...", "Calling...") }
+                            CallPhase.OUTGOING_RINGING -> com.example.webrtccall.ui.tr("يرن... 🔔", "Ringing... 🔔")
+                            CallPhase.CONNECTING -> com.example.webrtccall.ui.tr("جاري تأمين الاتصال...", "Securing call...")
+                            else -> state.statusMessage ?: com.example.webrtccall.ui.tr("جاري الاتصال...", "Calling...")
                         },
-                        color = if (isIncomingRinging) AcceptGreen else AccentCyan,
+                        color = when (state.phase) {
+                            CallPhase.INCOMING_RINGING, CallPhase.OUTGOING_RINGING -> AcceptGreen
+                            else -> AccentCyan
+                        },
                         fontSize = 16.sp,
-                        fontWeight = if (isIncomingRinging) FontWeight.SemiBold else FontWeight.Normal
+                        fontWeight = if (isIncomingRinging || state.phase == CallPhase.OUTGOING_RINGING) FontWeight.SemiBold else FontWeight.Normal
                     )
+                }
+
+                if (state.isIceRestarting) {
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color(0xFFF59E0B).copy(alpha = 0.2f)
+                    ) {
+                        Text(
+                            text = "جاري إعادة الاتصال...",
+                            color = Color(0xFFFDE68A),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                        )
+                    }
                 }
 
                 if (state.isRemoteMuted) {
@@ -567,8 +582,8 @@ private fun PulsingVoiceAvatar(name: String, active: Boolean) {
             modifier = Modifier
                 .size(120.dp)
                 .clip(CircleShape)
-                .background(Brush.linearGradient(listOf(AccentCyan, AccentIndigo)))
-                .border(3.dp, Color.White.copy(alpha = 0.3f), CircleShape),
+                .background(com.example.webrtccall.ui.theme.TgBlue)
+                .border(2.dp, Color.White.copy(alpha = 0.22f), CircleShape),
             contentAlignment = Alignment.Center
         ) {
             Text(

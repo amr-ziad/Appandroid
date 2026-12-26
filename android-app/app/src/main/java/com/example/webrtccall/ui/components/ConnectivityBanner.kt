@@ -44,17 +44,18 @@ fun ConnectivityStatusBanner(
             InternetStatus.NO_INTERNET -> Triple(
                 RejectRed.copy(alpha = 0.92f),
                 Icons.Rounded.WifiOff,
-                "لا يوجد اتصال بالإنترنت • سيتم إرسال رسائلك تلقائيًا عند العودة"
+                com.example.webrtccall.ui.tr("بلا إنترنت", "Offline")
             )
             InternetStatus.WEAK -> Triple(
                 WaslGold.copy(alpha = 0.92f),
                 Icons.Rounded.WarningAmber,
-                if (pingMs != null) "اتصال إنترنت ضعيف (${pingMs}ms) • قد تتأخر المزامنة" else "اتصال إنترنت ضعيف"
+                if (pingMs != null) com.example.webrtccall.ui.tr("اتصال ضعيف • ${pingMs}ms", "Weak • ${pingMs}ms")
+                else com.example.webrtccall.ui.tr("اتصال ضعيف", "Weak")
             )
             InternetStatus.CONNECTING -> Triple(
                 TgBlue.copy(alpha = 0.92f),
                 Icons.Rounded.Sync,
-                "جارٍ الاتصال والمزامنة مع خادم وَصل..."
+                com.example.webrtccall.ui.tr("جاري الاتصال...", "Connecting...")
             )
             InternetStatus.GOOD -> Triple(Color.Transparent, Icons.Rounded.Sync, "")
         }

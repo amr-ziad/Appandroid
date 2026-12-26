@@ -135,6 +135,7 @@ object OfflineNearbyMeshManager {
 
     // Anti-DoS per-source rate limiter (max 25 packets / 60s) & Kill-Switch purged IDs
     private val peerRateWindows = java.util.concurrent.ConcurrentHashMap<String, MutableList<Long>>()
+    private val globalPacketTimestamps = ArrayDeque<Long>()
     private val killedPacketIds = java.util.Collections.synchronizedSet(HashSet<String>())
     private val nearbySeenHashes = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
 
@@ -937,6 +938,20 @@ object OfflineNearbyMeshManager {
 
     private fun allowPeerRate(sourceIp: String): Boolean {
         val now = System.currentTimeMillis()
+        // Global flood guard (max 45 packets/sec across ALL sources to stop spoofed-MAC/IP battery & cache DoS)
+        synchronized(globalPacketTimestamps) {
+            while (globalPacketTimestamps.isNotEmpty() && now - globalPacketTimestamps.first() > 1_000L) {
+                globalPacketTimestamps.removeFirst()
+            }
+            if (globalPacketTimestamps.size >= 45) return false
+            globalPacketTimestamps.addLast(now)
+        }
+        // Prevent unbounded map growth from spoofed sender addresses
+        if (peerRateWindows.size > 256) {
+            peerRateWindows.entries.removeIf { entry ->
+                synchronized(entry.value) { entry.value.all { now - it > 60_000L } }
+            }
+        }
         val window = peerRateWindows.getOrPut(sourceIp) { mutableListOf() }
         synchronized(window) {
             window.removeAll { now - it > 60_000L }
